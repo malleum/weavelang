@@ -191,8 +191,8 @@ func TestPairwiseVerbs(t *testing.T) {
 		name, src, in, want string
 	}{
 		{
-			name: "zipwith stops at the shorter",
-			src:  "zipwith add [1 2 3 4] [10 20 30]\n",
+			name: "meld stops at the shorter",
+			src:  "meld add [1 2 3 4] [10 20 30]\n",
 			want: "11\n22\n33",
 		},
 		{
@@ -206,8 +206,8 @@ func TestPairwiseVerbs(t *testing.T) {
 			want: "[2]\n[4]",
 		},
 		{
-			name: "zipr combines two Threads of Threads",
-			src:  "zipr add [[1 2] [3 4]] [[10 20] [30 40]]\n",
+			name: "bondr combines two Threads of Threads",
+			src:  "bondr add [[1 2] [3 4]] [[10 20] [30 40]]\n",
 			want: "[11 22]\n[33 44]",
 		},
 		{

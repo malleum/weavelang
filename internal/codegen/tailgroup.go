@@ -40,12 +40,25 @@ func tailGroups(decls []*ast.Decl, arity map[string]int) []tailGroup {
 	}
 
 	// Edges, restricted to saturated calls of the file's own functions.
+	//
+	// A call into a `remember`ed definition is never an edge. A member of a
+	// merged group is entered by a jump, and a jump steps round the memo's
+	// lookup and its store alike: `value` and `signal` calling each other in
+	// tail position became one loop, every call into `value` from `signal`
+	// skipped the table, and a circuit that answers in milliseconds ran until
+	// it was killed at 14 GB. emitTopFunc already keeps a memoised
+	// definition's self-calls as calls for the same reason; this is that rule
+	// applied to calls from its neighbours.
+	own := map[string]bool{}
+	for _, d := range decls {
+		own[d.Name] = true
+	}
 	edges := make([][]int, len(fns))
 	selfEdge := make([]bool, len(fns))
 	for i, d := range fns {
-		for name, argc := range tailCallees(d) {
+		for name, argc := range tailCallees(d, own) {
 			j, ok := index[name]
-			if !ok || arity[name] != argc {
+			if !ok || arity[name] != argc || fns[j].Memo {
 				continue
 			}
 			edges[i] = append(edges[i], j)
@@ -194,26 +207,49 @@ func (g *gen) emitMergedGroup(group tailGroup) {
 		slots[i] = fmt.Sprintf("slots[%d]", i)
 	}
 
+	// Which shared slots may be written through. It is one answer for the whole
+	// group, since the slot is one C variable however many members there are.
+	owned := g.groupOwnedSlots(group.members, width)
+
 	b := &body{g: g}
 	b.open("static Value %s(int which, Value *slots) {", loop)
 	b.open("for (;;) {")
 	b.open("switch (which) {")
 	for i, d := range group.members {
 		b.open("case %d: {", i)
+		// Each member reads its slots into named locals first.
+		//
+		// It has to be a name rather than `slots[i]` for the ownership
+		// analysis to see anything: a binding to a plain C identifier is
+		// carried through by name — emitBound keeps the identity instead of
+		// copying — and `slots[1]` is not one, so the parameter arrived as an
+		// anonymous local the analysis could not recognise. The escape then
+		// went out without its `w_disown`, which is a wrong answer rather than
+		// a slow one: a Web handed back to a caller who keeps it, still marked
+		// writable.
+		//
+		// The locals are re-read at the top of every turn, since `continue`
+		// re-enters the case, and the jump writes the slots rather than these.
+		params := make([]string, d.Arity())
+		memberOwned := map[string]bool{}
+		for j := range params {
+			params[j] = fmt.Sprintf("p%d_%d", i, j)
+			b.line("Value %s = %s;", params[j], slots[j])
+			if owned[j] {
+				memberOwned[params[j]] = true
+			}
+		}
 		ti := &tailInfo{
-			name:   d.Name,
-			params: slots[:d.Arity()],
-			owned:  make([]bool, d.Arity()),
-			// In-place updating is not attempted across a merged group: proving
-			// a grid is threaded without duplication would have to hold for
-			// every path through every member, not one loop.
-			ownedVars: map[string]bool{},
+			name:      d.Name,
+			params:    params,
+			owned:     owned[:d.Arity()],
+			ownedVars: memberOwned,
 			which:     "which",
 			member:    member,
 			arity:     arity,
 			slots:     slots,
 		}
-		g.emitClauses(b, d, slots[:d.Arity()], ti)
+		g.emitClauses(b, d, params, ti)
 		b.close("}")
 	}
 	b.close("}")

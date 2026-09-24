@@ -224,9 +224,9 @@ func TestPipeContinuationLine(t *testing.T) {
 }
 
 func TestParticleContinuationLine(t *testing.T) {
-	src := "x is xs\n  where even\n  as len"
+	src := "x is xs\n  | sift even\n  as len"
 	got := sketch(lexOK(t, src))
-	want := "x is xs where even as len ; ."
+	want := "x is xs | sift even as len ; ."
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}

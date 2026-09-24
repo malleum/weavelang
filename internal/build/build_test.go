@@ -96,6 +96,88 @@ func TestLanguageBehaviour(t *testing.T) {
 		name, src, in, want string
 	}{
 		{
+			// A definition of the program's own hides the verb of the same
+			// name everywhere, including a partial application that happens
+			// to supply the verb's own number of arguments: `round 10` once
+			// compiled to the prelude's `round` and the fold called a number.
+			name: "a definition hides the verb it shares a name with",
+			src: "round k acc i is add acc (mul k i)\npick a b c is add a (add b c)\nsum xs is len xs\n" +
+				"[braid (round 10) 0 [1 2 3], pick 1 2 3, sum [5 5 5], [1 2] | sum]",
+			want: "60\n6\n3\n2",
+		},
+		{
+			// `and`, `or` and `else` evaluate their second side only when
+			// they need it, and that side is a tail position: this search
+			// is a loop, where a strict `or` recursed three million deep.
+			name: "and, or and else short-circuit",
+			src: "search [] is Shadow\nsearch [x ..rest] is or (eq x 3) (search rest)\n" +
+				"n is 3_000_000\n" +
+				"[search (under n as add 1), and Shadow (search (under n)), or Light (search []), " +
+				"first [Light] else search (under n)]",
+			want: "Light\nShadow\nLight\nLight",
+		},
+		{
+			// A named definition inlined as a fold's step is compiled where
+			// it was written, at the top level: the caller's `k` is not the
+			// top-level `k` the step reads. The fused loop once answered 21.
+			name: "an inlined step does not see the caller's locals",
+			src:  "k is 100\nstep acc x is add acc (add x k)\ntotal k is [1 2 3] | braid step 0\ntotal 5",
+			want: "306",
+		},
+		{
+			// A partly applied step is inlined with its first arguments
+			// worked out once; the answer must be the closure's answer.
+			name: "a partly applied fold step",
+			src: "Order is Order Earth Earth\napply rule grid (Order at v) is mend at (rule v) grid\n" +
+				"k is 1\nscale k n is mul k n\nrun k is [Order 0 5, Order 2 7] | braid (apply (scale 10)) [0 0 k]\nrun 3",
+			want: "50\n0\n70",
+		},
+		{
+			// A remembered function called from a stage of a fused fold fills
+			// its table inside the turn, so that turn's storage must not be
+			// given back. Only the step used to be checked, and the second
+			// pass read the table out of freed memory.
+			name: "a remembered call in a stage keeps its turn",
+			src: "remember big n is [n, add n 1, add n 2, air n | len]\n" +
+				"pass is span 1 200_000 | bend (n gives big n | sum) | braid (a x gives add a x) 0\n" +
+				"again is span 1 200_000 | bend (n gives big n | sum) | braid (a x gives add a x) 0\n" +
+				"[pass, again]",
+			want: "60001988895\n60001988895",
+		},
+		{
+			// A named field reads with its name and changes with `mend` and
+			// `twist`, as a position in a Thread does.
+			name: "named fields",
+			src: "State is State (me Earth) (mana Earth) (spell Air)\n" +
+				"s is State 50 500 \"missile\" | mend mana 250 | twist me (sub _ 8)\n" +
+				"[me s, mana s, len (spell s), [s, s] as twist mana inc as mana | sum]",
+			want: "42\n250\n7\n502",
+		},
+		{
+			// A name for an endless Thread is read through by every chain
+			// that stops it, and so can be used more than once.
+			name: "an endless Thread can be named",
+			src: "doubling is flow (n : mul 2 n) 1\n" +
+				"[doubling | nth 10 else 0, doubling | take 5 | sum, doubling | seek (gt 1000) else 0]",
+			want: "1024\n31\n1024",
+		},
+		{
+			// Each turn of these hands its storage back, and nothing read
+			// later points into it: a top-level value first reached from a
+			// stage is built before the region, and a function handed in is
+			// one every caller vouches for.
+			name: "folds that release their turns",
+			src: "table is under 1000 as (n : [n, n])\n" +
+				"stretch k is len (under (add (row k) (col k)))\n" +
+				"total :: (Knot -> Earth) -> Earth\n" +
+				"total rule is warp (k : 0) 30 30 | knots | bend (k : rule k) | sum\n" +
+				"[air (total stretch), air (under 2000 | bend (n : sum (nth (mod n 1000) table else [])) | sum), " +
+				"air (under 2000 | count (n : gt 1 (len [n, n, n]))), " +
+				"air (under 2000 | any (n : eq 1999 (len (under n)))), " +
+				"air (under 2000 | all (n : eq n (len (under n))))]",
+			want: "26100\n1998000\n2000\nLight\nLight",
+		},
+		{
 			name: "arithmetic without operators",
 			src:  "answer is mul (add 2 3) (sub 10 4)\nanswer",
 			want: "30",
@@ -111,8 +193,8 @@ func TestLanguageBehaviour(t *testing.T) {
 			want: "6",
 		},
 		{
-			name: "where particle filters",
-			src:  "answer is [1 2 3 4] where even | len\nanswer",
+			name: "sift filters a pipeline",
+			src:  "answer is [1 2 3 4] | sift even | len\nanswer",
 			want: "2",
 		},
 		{
@@ -162,13 +244,13 @@ func TestLanguageBehaviour(t *testing.T) {
 		},
 		{
 			name: "text handling",
-			src:  `answer is Source | lines | bend strip | join "-"` + "\nanswer",
+			src:  `answer is Source | lines | bend scour | join "-"` + "\nanswer",
 			in:   " a \n b \n",
 			want: "a-b",
 		},
 		{
 			name: "fires and counting",
-			src:  "answer is Source | fires | count isDigit\nanswer",
+			src:  "answer is Source | fires | count isdigit\nanswer",
 			in:   "a1b2c3",
 			want: "3",
 		},
@@ -178,8 +260,8 @@ func TestLanguageBehaviour(t *testing.T) {
 			want: "10",
 		},
 		{
-			name: "sort and zip",
-			src:  "answer is zip (sort [3 1 2]) [\"a\" \"b\" \"c\"] | first\nanswer",
+			name: "sort and bond",
+			src:  "answer is bond (sort [3 1 2]) [\"a\" \"b\" \"c\"] | first\nanswer",
 			want: `Held (1, "a")`,
 		},
 		{
@@ -332,6 +414,37 @@ func TestLanguageBehaviour(t *testing.T) {
 			want: "(Light, Shadow)",
 		},
 		{
+			// Where the run begins rather than whether it is there. Positions
+			// are counted in characters, so they feed `take` and `drop`.
+			name: "mark and marks say where a run is",
+			src:  `(mark "ab" "xxabxxab", marks "ab" "xxabxxab", mark "zz" "ab")`,
+			want: "(Held 2, [2 6], Stilled)",
+		},
+		{
+			// Matches never overlap, which is what makes `marks | len` the
+			// count of how many of a run a text holds — and the reason to
+			// answer nothing at all for the empty run, which would otherwise
+			// be found between every pair of characters.
+			name: "marks does not overlap, and finds no empty run",
+			src:  `(marks "aa" "aaaa", marks "aa" "aaaa" | len, marks "" "abc")`,
+			want: "([0 2], 2, [])",
+		},
+		{
+			// The other half of that choice. `allmarks` steps one character on
+			// rather than past the match, so every window that could start one
+			// is reported — which is what a repeated run inside a longer one
+			// needs, and what `marks` would silently halve.
+			name: "allmarks counts the overlaps",
+			src:  `(allmarks "aa" "aaaa", allmarks "aba" "abababa", allmarks "" "abc")`,
+			want: "([0 1 2], [0 2 4], [])",
+		},
+		{
+			// Characters and not bytes: the position is one a slice can use.
+			name: "a mark is a character position",
+			src:  `(mark "b" "aéb", take (mark "b" "aéb" else 0) "aéb")`,
+			want: `(Held 2, "aé")`,
+		},
+		{
 			name: "len works across collections",
 			src:  `(len [1 2], len (circle [1 1]), len {"a" : 1}, len (taveren [1 2 3]), len "héllo")`,
 			want: "(2, 1, 1, 3, 5)",
@@ -362,7 +475,7 @@ func TestLanguageBehaviour(t *testing.T) {
 		},
 		{
 			name: "knot as a value",
-			src:  "zip [1 2] [3 4] | bend (p : knot 0 0) | len",
+			src:  "bond [1 2] [3 4] | bend (p : knot 0 0) | len",
 			want: "2",
 		},
 
@@ -452,15 +565,18 @@ func TestLanguageBehaviour(t *testing.T) {
 		},
 		{
 			name: "destructuring lambda in a fused stage",
-			src:  "zip [1 2] [10 20] | bend ((a, b) : add a b) | sift (gt 5) | sum",
+			src:  "bond [1 2] [10 20] | bend ((a, b) : add a b) | sift (gt 5) | sum",
 			want: "33",
 		},
 		{
 			name: "short-circuiting skips work a strict chain would do",
-			// The third element would divide by zero. A lazy chain never
-			// reaches it, which is the behaviour SPEC.md describes.
-			src:  "[10 5 0] | bend (x : div 100 x) | seek (gt 5)",
-			want: "Held 10",
+			// `wheel` never ends, so a strict `bend` over it never returns.
+			// The chain answers because `seek` stops it at the first element
+			// that passes, which is the behaviour SPEC.md describes. (This
+			// used to divide by zero to make the point; division by zero is a
+			// value now, so only an endless producer still tells them apart.)
+			src:  "[1 2 3] | wheel | bend (x : mul x 10) | seek (gt 15)",
+			want: "Held 20",
 		},
 
 		// Tail calls. These recurse far deeper than the C stack would allow if
@@ -517,7 +633,7 @@ func TestLanguageBehaviour(t *testing.T) {
 		// The second position is what makes a cycle measurable: the length is
 		// the two subtracted, and before it was there the only way to it was a
 		// second pass over a Thread `dupe` exists to walk once.
-		{name: "dupe measures the cycle", src: "[1 2 3 2 1] | dupe | otherwise (0, 0, 0) | ((at, from, _) : sub at from)", want: "2"},
+		{name: "dupe measures the wheel", src: "[1 2 3 2 1] | dupe | otherwise (0, 0, 0) | ((at, from, _) : sub at from)", want: "2"},
 		{name: "dupe repeats the first element", src: "[7 1 2 7] | dupe", want: "Held (3, 0, 7)"},
 		{name: "dupe repeats at once", src: "[4 4] | dupe", want: "Held (1, 0, 4)"},
 		{name: "high and low", src: "(high [3 1 4], low [3 1 4])", want: "(Held 4, Held 1)"},
@@ -546,8 +662,8 @@ func TestLanguageBehaviour(t *testing.T) {
 		{name: "failing is snag", src: "[1 2 3] | gentle (a b : Gentled b) 0 failing 9", want: "1"},
 		{name: "dupe finds nothing", src: "[1 2 3] | dupe", want: "Stilled"},
 		{
-			name: "an endless cycle stopped by dupe",
-			src:  "[1, neg 2, 3, 1] | cycle | scan add 0 | dupe",
+			name: "an endless wheel stopped by dupe",
+			src:  "[1, neg 2, 3, 1] | wheel | scan add 0 | dupe",
 			want: "Held (5, 2, 2)",
 		},
 		{
@@ -564,13 +680,13 @@ func TestLanguageBehaviour(t *testing.T) {
 		{name: "pairs", src: "[1 2 3] | pairs | len", want: "2"},
 		{name: "cross", src: "cross [1 2] [3 4] | len", want: "4"},
 		{name: "combos", src: "span 1 4 | combos 2 | len", want: "6"},
-		{name: "compact", src: "[(Held 1) Stilled (Held 3)] | compact | sum", want: "4"},
+		{name: "heal", src: "[(Held 1) Stilled (Held 3)] | heal | sum", want: "4"},
 		{name: "takewhile dropwhile", src: "xs is [1 2 9 1]\n(takewhile (lt 5) xs | len, dropwhile (lt 5) xs | len)",
 			want: "(2, 2)"},
-		{name: "mapcat", src: "[1 2] | mapcat (n : [n n]) | sum", want: "6"},
+		{name: "spill", src: "[1 2] | spill (n : [n n]) | sum", want: "6"},
 		{name: "nth over rows", src: "[[1 2] [3 4]] | glean (nth 1) | sum", want: "6"},
 		{name: "nth and has", src: "([1 2 3] | nth 1, [1 2 3] | has 9)", want: "(Held 2, Shadow)"},
-		{name: "cycle bounded by take", src: "cycle [1 2 3] | take 7 | sum", want: "13"},
+		{name: "wheel bounded by take", src: "wheel [1 2 3] | take 7 | sum", want: "13"},
 		{name: "glean drops the Stilled", src: `["1" "x" "3"] | glean earth | sum`, want: "4"},
 		{name: "weft builds a Pattern of Earths", src: "[[1 2] [3]] | weft 0 | cells | sum", want: "6"},
 		{name: "digit", src: "'7' | digit | otherwise 0", want: "7"},
@@ -599,12 +715,12 @@ func TestLanguageBehaviour(t *testing.T) {
 			in: "..\n..\n", want: "((2, 2), Light, Shadow)"},
 		{name: "dirs and around", src: "g is Source through pattern\n(len dirs4, len dirs8, around4 g (knot 0 0) | len)",
 			in: "..\n..\n", want: "(4, 8, 2)"},
-		{name: "set algebra", src: "a is circle [1 2 3]\nb is circle [2 3 4]\n(len (union a b), len (inter a b), len (diff a b))",
+		{name: "place algebra", src: "a is circle [1 2 3]\nb is circle [2 3 4]\n(len (union a b), len (inter a b), len (diff a b))",
 			want: "(4, 2, 1)"},
 		{name: "mapvals", src: `w is {"a" : 1  "b" : 2}` + "\nmapvals (v : mul v 10) w | vals | sum",
 			want: "30"},
 		{name: "insert and remove", src: "c is circle [1 2]\n(len (insert c 3), len (remove c 1))", want: "(3, 1)"},
-		{name: "renamed verbs still work", src: `(len [1 2], prod [2 3], rev [1 2] | first, flat [[1] [2]] | sum, fires "ab" | len, strip "  x  ", earths "a1b22" | sum, idx 2 [1 2 3])`,
+		{name: "renamed verbs still work", src: `(len [1 2], prod [2 3], unwind [1 2] | first, unravel [[1] [2]] | sum, fires "ab" | len, scour "  x  ", earths "a1b22" | sum, idx 2 [1 2 3])`,
 			want: `(2, 6, Held 2, 3, 2, "x", 23, Held 1)`},
 
 		// Layout.
@@ -625,6 +741,288 @@ func TestLanguageBehaviour(t *testing.T) {
 			got := compileAndRun(t, tc.name+".weave", tc.src, tc.in)
 			if strings.TrimRight(got, "\n") != tc.want {
 				t.Errorf("got %q, want %q", strings.TrimRight(got, "\n"), tc.want)
+			}
+		})
+	}
+}
+
+// A `where` on a clause or a ward arm: the pattern says what shape the argument
+// has and the guard says what has to be true of it, which a pattern cannot ask.
+// A clause whose guard declines falls through to the next, exactly as a pattern
+// that did not match.
+func TestGuardsNarrowAMatch(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"clauses are tried in order",
+			"sign n where gt 0 n is \"up\"\n" +
+				"sign n where lt 0 n is \"down\"\n" +
+				"sign _ is \"flat\"\n\n" +
+				"[sign 5, sign (neg 5), sign 0] | join \" \"",
+			"up down flat"},
+
+		// The guard reads what the pattern bound, which is the point of it.
+		{"a guard names what the pattern took apart",
+			"kind (a, b) where gt a b is \"rising\"\n" +
+				"kind _ is \"not\"\n\n" +
+				"[kind (1, 2), kind (2, 1)] | join \" \"",
+			"rising not"},
+
+		// A pattern and a guard together, so the guard is only reached once the
+		// pattern has matched — reading a field of the wrong constructor is
+		// what it must not do.
+		{"a guard under a constructor pattern",
+			"pick2 (Held n) where gt 3 n is \"big\"\n" +
+				"pick2 (Held _) is \"small\"\n" +
+				"pick2 Stilled is \"none\"\n\n" +
+				"[pick2 (Held 9), pick2 (Held 1), pick2 Stilled] | join \" \"",
+			"big small none"},
+
+		{"a ward arm carries one too",
+			"band n is\n" +
+				"  ward n\n" +
+				"    x where gt 100 x gives \"big\"\n" +
+				"    x where gt 10 x gives \"middling\"\n" +
+				"    _ gives \"small\"\n\n" +
+				"[band 500, band 50, band 5] | join \" \"",
+			"big middling small"},
+
+		// A guarded arm that declines has to reach the arms below it, including
+		// a literal one further down.
+		{"a declined arm falls through to a later literal",
+			"band n is\n" +
+				"  ward n\n" +
+				"    x where gt 100 x gives \"big\"\n" +
+				"    7 gives \"seven\"\n" +
+				"    _ gives \"small\"\n\n" +
+				"[band 500, band 7, band 5] | join \" \"",
+			"big seven small"},
+
+		{"a bracketed arm carries one",
+			"g n is ward n (x where gt 3 x : \"big\") (_ : \"small\")\n\n" +
+				"[g 5, g 1] | join \" \"",
+			"big small"},
+
+		// The guard is an ordinary expression, so it may call the program's own
+		// definitions — which means the dependency graph has to see it.
+		{"a guard calls a definition of its own",
+			"tall n is gt 100 n\n\n" +
+				"band n where tall n is \"big\"\n" +
+				"band _ is \"small\"\n\n" +
+				"[band 500, band 5] | join \" \"",
+			"big small"},
+
+		// Guards do not stop a loop being a loop: this one is tail recursive
+		// and threads a Web through, which is the shape in-place updating is
+		// for.
+		{"a guarded clause still tail recurses",
+			"fill n w where gt 0 n is fill (sub n 1) (put w n n)\n" +
+				"fill _ w is w\n\n" +
+				"len (fill 2000 (web []))",
+			"2000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.TrimRight(compileAndRun(t, "guard.weave", tc.src+"\n", ""), "\n")
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A regular expression. The pattern is parsed by the compiler, so what a match
+// answers is decided there too: no groups or one gives the text, two or more a
+// Twine that wide — which is what lets `(a, b) gives …` take one apart.
+func TestARegexMatches(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"whether it matches at all",
+			`[like "mul" "a mul b", like "zz" "a mul b"] | bend air | join " "`,
+			"Light Shadow"},
+		{"no groups answers the whole match",
+			`snare "\\d+" "ab 123 cd" | otherwise ""`, "123"},
+		{"one group answers that group",
+			`snare "=(\\d+)" "x=42" | otherwise ""`, "42"},
+		{"two groups answer a Twine",
+			`(k, v) is snare "(\\w+)=(\\d+)" "ab=42" | otherwise ("", "")` + "\n" + `join ":" [k, v]`,
+			"ab:42"},
+		{"a miss is Stilled",
+			`air (snare "\\d+" "no digits")`, "Stilled"},
+		{"every match, in order",
+			`snares "\\d+" "1 22 333" | join ","`, "1,22,333"},
+		{"the Twines of every match",
+			`snares "(\\d+)x(\\d+)" "2x3 4x5" | bend ((a, b) gives join "*" [a, b]) | join " "`,
+			"2*3 4*5"},
+
+		// The dialect, one shape per case.
+		{"alternation", `snares "a|bb" "abba" | join ","`, "a,bb,a"},
+		{"anchors", `[like "^he" "hello", like "^el" "hello"] | bend air | join " "`, "Light Shadow"},
+		{"a negated class", `snares "[^aeiou ]+" "hello world" | join ","`, "h,ll,w,rld"},
+		{"a bounded repeat", `snares "a{2,3}" "aaaaa" | join ","`, "aaa,aa"},
+		{"the lazy form", `snare "<.*?>" "<a><b>" | otherwise ""`, "<a>"},
+		{"the greedy form", `snare "<.*>" "<a><b>" | otherwise ""`, "<a><b>"},
+		{"a group that does not capture",
+			`snare "(?:ab)+(c)" "ababc" | otherwise ""`, "c"},
+
+		// Characters and not bytes, the same as everywhere else in the language.
+		{"a match steps by character",
+			`snares "\\d+" "héllo 12 wörld 34" | join ","`, "12,34"},
+
+		// A repetition that can match nothing must not go round for ever, and
+		// an empty match must not be found at the same place twice.
+		{"a repetition that matches nothing still finishes",
+			`air (like "(a*)*b" "aaac")`, "Shadow"},
+		{"empty matches step along",
+			`snares "x*" "axb" | len | air`, "4"},
+
+		// The pattern is a value once it is compiled, so it closes over like
+		// anything else.
+		{"a partly applied regex is a function",
+			`["a=1" "b=22"] | glean (snare "=(\\d+)") | join ","`, "1,22"},
+
+		// Written twice, compiled once: the same pattern is one program.
+		{"the same pattern twice",
+			`[snare "\\d+" "a1" | otherwise "", snare "\\d+" "b2" | otherwise ""] | join ","`,
+			"1,2"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.TrimRight(compileAndRun(t, "regex.weave", tc.src+"\n", ""), "\n")
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// Division rounds down and the remainder takes the sign of the divisor, which
+// is Python's rule and not C's. Every case here is one Python answers the same
+// way, and the difference from C shows the moment a number goes negative.
+func TestDivisionRoundsDown(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"both positive is unchanged", "(div 7 3, mod 7 3)", "(2, 1)"},
+
+		// C gives (-2, -1) here, and the -1 is the one that bites: `mod` is
+		// what anything wrapping round a cycle is written with.
+		{"a negative dividend", "(div (neg 7) 3, mod (neg 7) 3)", "(-3, 2)"},
+		{"a negative divisor", "(div 7 (neg 3), mod 7 (neg 3))", "(-3, -2)"},
+		{"both negative", "(div (neg 7) (neg 3), mod (neg 7) (neg 3))", "(2, -1)"},
+		{"an exact division is exact either way", "(div (neg 9) 3, mod (neg 9) 3)", "(-3, 0)"},
+
+		// The identity that has to survive: a is div a b times b plus mod a b,
+		// for every b but zero.
+		{"the identity holds across the signs",
+			"check a b is eq a (add (mul (div a b) b) (mod a b))\n" +
+				"cross (span (neg 9) 9) (span (neg 4) 4)\n" +
+				"  | sift ((_, b) gives neq 0 b)\n" +
+				"  | all ((a, b) gives check a b)",
+			"Light"},
+
+		// A residue is always in range, which is the property that makes it
+		// worth changing: an index stepped backwards round a grid lands inside.
+		{"a residue is always in range",
+			"span (neg 20) 20 | bend (i gives mod i 7) | all (i gives and (gte 0 i) (lt 7 i)) | air",
+			"Light"},
+		{"stepping backwards round a cycle",
+			"span 0 6 | bend (i gives mod (sub i 9) 5) | bend air | join \" \"",
+			"1 2 3 4 0 1 2"},
+
+		// Zero is still zero on both, and the verb that would have said
+		// something silly about it still does not.
+		{"by zero", "(div 7 0, mod 7 0, div (neg 7) 0, mod (neg 7) 0)", "(0, 0, 0, 0)"},
+		{"divisibility is unchanged",
+			"[divby 3 (neg 9), divby 3 (neg 7), divby 0 0, divby 0 5] | bend air | join \" \"",
+			"Light Shadow Light Shadow"},
+
+		// The one division the hardware traps on, which must answer rather
+		// than stop the program.
+		{"the smallest Earth divided by minus one",
+			"lowest is neg 9_223_372_036_854_775_807\n" +
+				"[div lowest (neg 1), mod lowest (neg 1)] | bend air | join \" \"",
+			"9223372036854775807 0"},
+
+		// even, odd and the number-theory verbs read a remainder against zero,
+		// so they are the same under either rule — but say so.
+		{"even and odd are unchanged",
+			"[even (neg 4), odd (neg 3), even (neg 3)] | bend air | join \" \"",
+			"Light Light Shadow"},
+		{"gcd and lcm are unchanged",
+			"[gcd (neg 12) 18, lcm (neg 4) 6] | bend air | join \" \"", "6 12"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.TrimRight(compileAndRun(t, "divmod.weave", tc.src+"\n", ""), "\n")
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The Waters that are not ordinary numbers, and the questions about them.
+// These arrive from IEEE rather than from a mistake — dividing an Earth by zero
+// answers zero, and a Water follows IEEE — so they are values a program meets.
+func TestNotANumberAndTheInfinities(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		// The reason `isnan` has to exist at all: NaN is the one value that is
+		// not equal to itself, so no comparison can ask the question.
+		{"nan is not equal to itself",
+			"[isnan nan, eq nan nan, neq nan nan] | bend air | join \" \"",
+			"Light Shadow Light"},
+		{"where a nan comes from",
+			"[isnan (div 0.0 0.0), isnan (sqrt (neg 1.0)), isnan (log (neg 1.0)), isnan 1.5]\n" +
+				"  | bend air | join \" \"",
+			"Light Light Light Shadow"},
+		{"the infinities, either sign",
+			"[isinf inf, isinf (neg inf), isinf (div 1.0 0.0), isinf 1.5, isinf nan]\n" +
+				"  | bend air | join \" \"",
+			"Light Light Light Shadow Shadow"},
+		// They are distinct questions: an infinity is not a nan.
+		{"an infinity is not a nan",
+			"[isnan inf, isinf nan] | bend air | join \" \"", "Shadow Shadow"},
+		{"they print as words, since there is no literal for them",
+			"[air inf, air (neg inf), air nan] | join \" \"",
+			"Infinity -Infinity NaN"},
+
+		// The logarithms, including the two edges that answer rather than fail.
+		{"the logarithms",
+			"[log e, log2 1024, log10 1000, log 1] | bend air | join \" \"",
+			"1.0 10.0 3.0 0.0"},
+		{"an Earth is fine, since they take a Reckon",
+			"[log2 256, log10 100_000] | bend air | join \" \"", "8.0 5.0"},
+		{"the edges answer rather than fail",
+			"[air (log 0.0), air (isnan (log (neg 2.0)))] | join \" \"",
+			"-Infinity Light"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.TrimRight(compileAndRun(t, "nan.weave", tc.src+"\n", ""), "\n")
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The same as a program's answer rather than as a tree. A ward's arms are an
+// indented block; the juxtaposition around it used to go on reading arguments
+// past the dedent and take the next top-level line as one, so the program lost
+// its output expression and printed nothing at all.
+func TestAWardOnTheDefinitionLineStillAnswers(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"the output survives the arms",
+			"g is ward 1\n  1 gives 7\n  _ gives 0\n\ng", "7"},
+		{"and so does an output that is a literal",
+			"g is ward 1\n  1 gives 7\n  _ gives 0\n\n5", "5"},
+		{"a pipeline in an arm",
+			"g is ward 1\n  1 gives [1, 2] | sum\n  _ gives 0\n\ng", "3"},
+		{"arms that answer functions",
+			"pick2 n is ward n\n  0 gives (x gives add x 1)\n  _ gives (x gives mul x 2)\n\n" +
+				"[pick2 0 10, pick2 1 10] | bend air | join \" \"", "11 20"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.TrimRight(compileAndRun(t, "wardline.weave", tc.src+"\n", ""), "\n")
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
 	}

@@ -33,13 +33,17 @@ typedef struct Chunk {
   char data[];
 } Chunk;
 
-static Chunk *g_chunk = NULL;
+// Not static: w_mark is inlined in weave.h and needs the current chunk.
+Chunk *w_chunk = NULL;
 static const size_t CHUNK_MIN = 1u << 20;
-static uint64_t g_serial;
+// Both live here rather than being static so that w_release's fast path can be
+// inlined in weave.h: a region that took no chunk and freed no block has
+// nothing to do but put the bump pointer back.
+uint64_t w_serial;
 // How many blocks have been handed back. A region only has to empty the free
 // lists if something was freed while it was open — a block freed before it was
 // opened lives outside it and is still good.
-static uint64_t g_frees;
+uint64_t w_frees;
 
 // Blocks up to 8 KiB are indexed directly by size/16. The list heads and the
 // bump pointer live in weave.h so that the fast path can be inlined: left as a
@@ -59,6 +63,20 @@ typedef struct {
 } LargeBin;
 static LargeBin g_large[LARGE_BINS];
 
+// Which lists have had a block pushed on since they were last emptied. A region
+// that saw a block freed has to forget every list that block could be on, and
+// those are exactly these: a list nobody pushed to holds only blocks freed
+// before the region opened, which live outside it and are still good. Emptying
+// all 1,536 heads instead was 20 KB of memset per turn, and in a loop whose
+// every turn frees something — Advent of Code 2015 day 13, scoring 362,880
+// seatings — it was more than half the running time.
+static uint16_t g_dirty_small[W_SMALL_CLASSES];
+static size_t g_ndirty_small;
+static bool g_is_dirty_small[W_SMALL_CLASSES];
+static uint16_t g_dirty_large[LARGE_BINS];
+static size_t g_ndirty_large;
+static bool g_is_dirty_large[LARGE_BINS];
+
 // A ceiling on what the program may take from the operating system, in bytes,
 // and what it has taken so far. Zero is no ceiling, which is what every
 // ordinary run has: a batch job that is given an input is entitled to whatever
@@ -71,8 +89,9 @@ static LargeBin g_large[LARGE_BINS];
 // through the environment rather than through the program, and the tracer sets
 // it. See W_EXIT_OVER_MEMORY.
 //
-// A chunk is never handed back, so what has been taken is also the high-water
-// mark, and one comparison per megabyte is not a cost worth measuring.
+// A region hands whole chunks back, so this rises and falls with what the
+// program is actually holding rather than with what it has ever asked for. One
+// comparison per megabyte is not a cost worth measuring.
 static size_t g_mem_cap;
 static size_t g_mem_taken;
 
@@ -126,6 +145,11 @@ static Chunk *new_chunk(size_t cap) {
   if (!c)
     w_fail("out of memory");
   c->cap = cap;
+  // Stamped here and nowhere else. A region frees exactly the chunks taken
+  // after its mark, and this is what "after" means — the list order cannot say,
+  // since a block too big for a chunk gets one spliced in behind the current
+  // one rather than in front of it.
+  c->serial = ++w_serial;
 #ifdef WEAVE_TALLY
   w_tally_chunk(sizeof(Chunk) + cap);
 #endif
@@ -137,12 +161,12 @@ static Chunk *new_chunk(size_t cap) {
 // up to the next chunk size instead would waste more than the block costs.
 static void *w_alloc_own_chunk(size_t bytes) {
   Chunk *c = new_chunk(bytes);
-  if (g_chunk) {
-    c->prev = g_chunk->prev;
-    g_chunk->prev = c;
+  if (w_chunk) {
+    c->prev = w_chunk->prev;
+    w_chunk->prev = c;
   } else {
     c->prev = NULL;
-    g_chunk = c;
+    w_chunk = c;
   }
   return c->data;
 }
@@ -174,8 +198,8 @@ void *w_alloc_slow(size_t bytes) {
   // one allocation's worth, and the bookkeeping to keep it would cost more
   // than it saves.
   Chunk *c = new_chunk(CHUNK_MIN);
-  c->prev = g_chunk;
-  g_chunk = c;
+  c->prev = w_chunk;
+  w_chunk = c;
   w_bump = c->data + bytes;
   w_bump_end = c->data + c->cap;
   return c->data;
@@ -187,7 +211,7 @@ void *w_alloc_slow(size_t bytes) {
 void w_free_impl(void *p, size_t bytes) {
   if (!p)
     return;
-  g_frees++;
+  w_frees++;
   bytes = (bytes + 15) & ~(size_t)15;
   if (bytes == 0)
     return;
@@ -195,6 +219,10 @@ void w_free_impl(void *p, size_t bytes) {
   if (words < W_SMALL_CLASSES) {
     *(void **)p = w_small[words];
     w_small[words] = p;
+    if (!g_is_dirty_small[words]) {
+      g_is_dirty_small[words] = true;
+      g_dirty_small[g_ndirty_small++] = (uint16_t)words;
+    }
     return;
   }
   LargeBin *b = large_bin(words, true);
@@ -202,6 +230,11 @@ void w_free_impl(void *p, size_t bytes) {
     return; // more distinct large sizes than bins: keep the old behaviour
   *(void **)p = b->head;
   b->head = p;
+  size_t at = (size_t)(b - g_large);
+  if (!g_is_dirty_large[at]) {
+    g_is_dirty_large[at] = true;
+    g_dirty_large[g_ndirty_large++] = (uint16_t)at;
+  }
 }
 
 // ------------------------------------------------------------------ regions
@@ -221,42 +254,383 @@ void w_free_impl(void *p, size_t bytes) {
 // may be reachable after it — and that is a question about the loop, not about
 // the arena. See regions.go in the compiler for what it takes to answer yes.
 
-WMark w_mark(void) {
-  WMark m;
-  m.chunk = g_chunk;
-  m.bump = w_bump;
-  m.bump_end = w_bump_end;
-  m.serial = g_serial;
-  m.frees = g_frees;
-  return m;
-}
-
-void w_release(WMark m) {
+void w_release_slow(WMark m) {
   // Every chunk taken since the mark goes back, wherever it sits in the list:
   // a block too big for a chunk gets one of its own spliced in behind the
   // current one, so position says nothing about age and the serial does.
-  Chunk **link = &g_chunk;
+  Chunk **link = &w_chunk;
   while (*link) {
     Chunk *c = *link;
     if (c->serial > m.serial) {
       *link = c->prev;
+      // Given back to the operating system, so it is no longer part of what
+      // the ceiling is counting.
+      g_mem_taken -= sizeof(Chunk) + c->cap;
       free(c);
       continue;
     }
     link = &c->prev;
   }
-  g_chunk = m.chunk;
+  w_chunk = m.chunk;
   w_bump = m.bump;
   w_bump_end = m.bump_end;
 
   // A free list holding a block inside the region would hand out storage that
   // has just been forgotten, and hand it out twice. Only worth emptying when
   // something was actually freed while the region was open.
-  if (g_frees != m.frees) {
-    memset(w_small, 0, sizeof(w_small));
-    memset(g_large, 0, sizeof(g_large));
-    g_frees = m.frees;
+  if (w_frees != m.frees) {
+    for (size_t i = 0; i < g_ndirty_small; i++) {
+      w_small[g_dirty_small[i]] = NULL;
+      g_is_dirty_small[g_dirty_small[i]] = false;
+    }
+    g_ndirty_small = 0;
+    for (size_t i = 0; i < g_ndirty_large; i++) {
+      g_large[g_dirty_large[i]].head = NULL;
+      g_is_dirty_large[g_dirty_large[i]] = false;
+    }
+    g_ndirty_large = 0;
+    w_frees = m.frees;
   }
+}
+
+// ------------------------------------------------------------ evacuation
+//
+// See weave.h for what this is for. The mechanics are a copying collector's,
+// run over exactly one root set — the values a loop is about to carry — and
+// told which storage is about to go away: the region since the loop's mark,
+// and the staging block the previous copy lives in. A pointer into anything
+// else is older than the loop and is kept as it stands, not followed. That is
+// sound for the same reason a region is: nothing built during a turn is written
+// into older storage, which is the condition regions.go already proves.
+
+void w_evac_init(WEvac *e) {
+  memset(e, 0, sizeof(*e));
+  e->base = g_mem_taken;
+}
+
+// Due once the region has grown to twice what the last copy came to, and never
+// for less than a few megabytes: a loop that allocates little would otherwise
+// copy its whole state every turn to give back almost nothing.
+bool w_evac_due(WEvac *e) {
+  size_t grown = g_mem_taken > e->base ? g_mem_taken - e->base : 0;
+  size_t floor = (size_t)4 << 20;
+  size_t want = 2 * e->copied > floor ? 2 * e->copied : floor;
+  return grown >= want;
+}
+
+static void evac_span(WEvac *e, char *lo, char *hi) {
+  if (lo >= hi)
+    return;
+  if (e->nspans == e->capspans) {
+    e->capspans = e->capspans ? e->capspans * 2 : 64;
+    e->lo = (char **)realloc(e->lo, sizeof(char *) * e->capspans);
+    e->hi = (char **)realloc(e->hi, sizeof(char *) * e->capspans);
+    if (!e->lo || !e->hi)
+      w_fail("out of memory");
+  }
+  e->lo[e->nspans] = lo;
+  e->hi[e->nspans] = hi;
+  e->nspans++;
+}
+
+void w_evac_begin(WEvac *e, WMark m) {
+  // The region: every chunk taken since the mark, and the part of the mark's
+  // own chunk the bump pointer has covered since.
+  e->nspans = 0;
+  for (Chunk *c = w_chunk; c; c = c->prev) {
+    if (c->serial > m.serial)
+      evac_span(e, c->data, c->data + c->cap);
+  }
+  if (m.chunk)
+    evac_span(e, m.bump, m.bump_end);
+  // Sorted by start, so that a lookup is a binary search.
+  for (size_t i = 1; i < e->nspans; i++) {
+    char *lo = e->lo[i], *hi = e->hi[i];
+    size_t j = i;
+    for (; j > 0 && e->lo[j - 1] > lo; j--) {
+      e->lo[j] = e->lo[j - 1];
+      e->hi[j] = e->hi[j - 1];
+    }
+    e->lo[j] = lo;
+    e->hi[j] = hi;
+  }
+  e->old = e->gen;
+  e->gen = NULL;
+  e->staged = 0;
+  e->fwdlen = 0;
+  if (e->fwdcap)
+    memset(e->from, 0, sizeof(void *) * e->fwdcap);
+}
+
+bool w_evac_moves(WEvac *e, const void *p) {
+  const char *q = (const char *)p;
+  size_t lo = 0, hi = e->nspans;
+  while (lo < hi) {
+    size_t mid = (lo + hi) / 2;
+    if (q < e->lo[mid])
+      hi = mid;
+    else if (q >= e->hi[mid])
+      lo = mid + 1;
+    else
+      return true;
+  }
+  for (WEvacBlock *b = e->old; b; b = b->next) {
+    if (q >= b->data && q < b->data + b->cap)
+      return true;
+  }
+  return false;
+}
+
+void *w_evac_alloc(WEvac *e, size_t bytes) {
+  bytes = (bytes + 15) & ~(size_t)15;
+  if (bytes == 0)
+    bytes = 16;
+  WEvacBlock *b = e->gen;
+  if (!b || b->cap - b->used < bytes) {
+    size_t cap = b ? b->cap * 2 : (size_t)1 << 20;
+    if (cap < bytes)
+      cap = bytes;
+    g_mem_taken += cap;
+    if (g_mem_cap && g_mem_taken > g_mem_cap)
+      w_over_memory(cap);
+    WEvacBlock *n = (WEvacBlock *)malloc(sizeof(WEvacBlock));
+    char *data = (char *)aligned_alloc(16, cap);
+    if (!n || !data)
+      w_fail("out of memory");
+    n->next = b;
+    n->cap = cap;
+    n->used = 0;
+    n->data = data;
+    e->gen = b = n;
+  }
+  void *p = b->data + b->used;
+  b->used += bytes;
+  e->staged += bytes;
+  return p;
+}
+
+static size_t evac_hash(const void *p, size_t cap) {
+  return (size_t)(((uintptr_t)p >> 4) * 11400714819323198485ull) & (cap - 1);
+}
+
+void *w_evac_seen(WEvac *e, const void *p) {
+  if (!e->fwdcap)
+    return NULL;
+  for (size_t i = evac_hash(p, e->fwdcap);; i = (i + 1) & (e->fwdcap - 1)) {
+    if (e->from[i] == p)
+      return e->to[i];
+    if (e->from[i] == NULL)
+      return NULL;
+  }
+}
+
+void w_evac_note(WEvac *e, const void *from, void *to) {
+  if (2 * (e->fwdlen + 1) > e->fwdcap) {
+    size_t cap = e->fwdcap ? e->fwdcap * 2 : 1024;
+    const void **nf = (const void **)calloc(cap, sizeof(void *));
+    void **nt = (void **)calloc(cap, sizeof(void *));
+    if (!nf || !nt)
+      w_fail("out of memory");
+    for (size_t i = 0; i < e->fwdcap; i++) {
+      if (!e->from[i])
+        continue;
+      size_t j = evac_hash(e->from[i], cap);
+      while (nf[j])
+        j = (j + 1) & (cap - 1);
+      nf[j] = e->from[i];
+      nt[j] = e->to[i];
+    }
+    free(e->from);
+    free(e->to);
+    e->from = nf;
+    e->to = nt;
+    e->fwdcap = cap;
+  }
+  size_t i = evac_hash(from, e->fwdcap);
+  while (e->from[i])
+    i = (i + 1) & (e->fwdcap - 1);
+  e->from[i] = from;
+  e->to[i] = to;
+  e->fwdlen++;
+}
+
+// evac_values copies an array of Values that is itself moving.
+static Value *evac_values(WEvac *e, const Value *src, size_t n) {
+  Value *out = (Value *)w_evac_alloc(e, sizeof(Value) * (n ? n : 1));
+  for (size_t i = 0; i < n; i++)
+    out[i] = w_evac(e, src[i]);
+  return out;
+}
+
+// evac_raw copies bytes that are moving, and keeps them where they are if not.
+static void *evac_raw(WEvac *e, const void *src, size_t bytes) {
+  if (!src || !w_evac_moves(e, src))
+    return (void *)src;
+  void *out = w_evac_alloc(e, bytes);
+  memcpy(out, src, bytes);
+  return out;
+}
+
+Value w_evac(WEvac *e, Value v) {
+  switch (v.tag) {
+  case W_EARTH:
+  case W_WATER:
+  case W_FIRE:
+  case W_SPIRIT:
+  case W_KNOT:
+    return v;
+  case W_HOLD:
+    if (v.aux != W_HOLD_BOXED)
+      return v; // Stilled, or an immediate held in the Value itself
+    break;
+  default:
+    break;
+  }
+  if (!v.obj || !w_evac_moves(e, v.obj))
+    return v;
+  void *seen = w_evac_seen(e, v.obj);
+  if (seen) {
+    v.obj = (WObj *)seen;
+    return v;
+  }
+  switch (v.tag) {
+  case W_AIR: {
+    WAir *a = (WAir *)v.obj;
+    WAir *n = (WAir *)w_evac_alloc(e, sizeof(WAir));
+    w_evac_note(e, a, n);
+    *n = *a;
+    n->obj.rc = W_SHARED;
+    if (a->bytes && w_evac_moves(e, a->bytes)) {
+      char *b = (char *)w_evac_alloc(e, a->len + 1);
+      memcpy(b, a->bytes, a->len);
+      b[a->len] = 0;
+      n->bytes = b;
+    }
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_THREAD: {
+    WThread *t = (WThread *)v.obj;
+    WThread *n = (WThread *)w_evac_alloc(e, sizeof(WThread));
+    w_evac_note(e, t, n);
+    *n = *t;
+    n->obj.rc = W_SHARED;
+    if (t->elems) {
+      if (w_evac_moves(e, t->elems))
+        n->elems = evac_values(e, t->elems, t->len);
+    } else if (t->raw && w_evac_moves(e, t->raw)) {
+      // A window on another Thread's payloads is copied as its own: the rest
+      // of that storage is not being carried.
+      n->raw = (int64_t *)w_evac_alloc(e, sizeof(int64_t) * (t->len ? t->len : 1));
+      memcpy(n->raw, t->raw, sizeof(int64_t) * t->len);
+      n->obj.kind &= ~W_THR_BORROWED;
+    }
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_HOLD: {
+    WHold *h = (WHold *)v.obj;
+    WHold *n = (WHold *)w_evac_alloc(e, sizeof(WHold));
+    w_evac_note(e, h, n);
+    *n = *h;
+    n->obj.rc = W_SHARED;
+    n->inner = w_evac(e, h->inner);
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_TWINE: {
+    WTwine *t = (WTwine *)v.obj;
+    bool packed = (t->obj.kind & W_TWN_PACKED) != 0;
+    size_t each = packed ? sizeof(int64_t) : sizeof(Value);
+    WTwine *n = (WTwine *)w_evac_alloc(e, sizeof(WTwine) + each * t->len);
+    w_evac_note(e, t, n);
+    memcpy(n, t, sizeof(WTwine) + each * t->len);
+    n->obj.rc = W_SHARED;
+    if (!packed) {
+      Value *els = (Value *)(n + 1);
+      for (size_t i = 0; i < t->len; i++)
+        els[i] = w_evac(e, els[i]);
+    }
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_DATA: {
+    WData *d = (WData *)v.obj;
+    WData *n = (WData *)w_evac_alloc(e, sizeof(WData));
+    w_evac_note(e, d, n);
+    *n = *d;
+    n->obj.rc = W_SHARED;
+    if (d->fields && w_evac_moves(e, d->fields))
+      n->fields = evac_values(e, d->fields, d->nfields);
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_PATTERN: {
+    WPattern *p = (WPattern *)v.obj;
+    WPattern *n = (WPattern *)w_evac_alloc(e, sizeof(WPattern));
+    w_evac_note(e, p, n);
+    *n = *p;
+    n->obj.rc = W_SHARED;
+    if (p->cells && w_evac_moves(e, p->cells))
+      n->cells = evac_values(e, p->cells, p->rows * p->cols);
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_CLOSURE: {
+    WClosure *c = (WClosure *)v.obj;
+    WClosure *n = (WClosure *)w_evac_alloc(e, sizeof(WClosure));
+    w_evac_note(e, c, n);
+    *n = *c;
+    n->obj.rc = W_SHARED;
+    if (c->slots && w_evac_moves(e, c->slots)) {
+      size_t all = (size_t)(c->nenv + c->arity), live = (size_t)(c->nenv + c->nargs);
+      n->slots = (Value *)w_evac_alloc(e, sizeof(Value) * (all ? all : 1));
+      memcpy(n->slots, c->slots, sizeof(Value) * all);
+      for (size_t i = 0; i < live; i++)
+        n->slots[i] = w_evac(e, c->slots[i]);
+    }
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_LINK: {
+    WLink *l = (WLink *)v.obj;
+    WLink *n = (WLink *)w_evac_alloc(e, sizeof(WLink));
+    w_evac_note(e, l, n);
+    *n = *l;
+    n->obj.rc = W_SHARED;
+    n->slots = w_evac(e, l->slots);
+    size_t len = l->len ? l->len : 1;
+    if (l->nodes && w_evac_moves(e, l->nodes))
+      n->nodes = evac_values(e, l->nodes, l->len);
+    n->parent = (int32_t *)evac_raw(e, l->parent, sizeof(int32_t) * len);
+    n->rank = (int32_t *)evac_raw(e, l->rank, sizeof(int32_t) * len);
+    v.obj = &n->obj;
+    return v;
+  }
+  case W_WEB:
+  case W_CIRCLE:
+    return w_evac_map(e, v);
+  case W_TAVEREN:
+    return w_evac_heap(e, v);
+  default:
+    // Nothing else is ever carried by a loop compiled this way; see
+    // regions.go. Should that change, keeping the storage is the safe answer.
+    w_fail("evacuating a value of an unknown kind");
+  }
+}
+
+void w_evac_end(WEvac *e) {
+  WEvacBlock *b = e->old;
+  while (b) {
+    WEvacBlock *next = b->next;
+    g_mem_taken -= b->cap;
+    free(b->data);
+    free(b);
+    b = next;
+  }
+  e->old = NULL;
+  e->copied = e->staged;
+  e->base = g_mem_taken;
 }
 
 _Noreturn void w_fail(const char *msg) {
@@ -272,6 +646,7 @@ Value w_air(const char *bytes, size_t len) {
   a->obj.kind = W_AIR;
   a->len = len;
   a->bytes = bytes;
+  a->hash = 0;
   Value v;
   v.tag = W_AIR;
   v.obj = &a->obj;
@@ -479,15 +854,35 @@ Value w_hold_inner(Value v) {
 
 // -------------------------------------------------------------------- tuple
 
-Value w_twine(Value *items, size_t len) {
-  WTwine *t = (WTwine *)w_alloc(sizeof(WTwine));
+// twine_new allocates a Twine with room for its elements after the header, and
+// hands back both. `packed` decides whether that room is payloads or Values.
+static WTwine *twine_new(size_t len, bool packed, Value *out) {
+  size_t each = packed ? sizeof(int64_t) : sizeof(Value);
+  WTwine *t = (WTwine *)w_alloc(sizeof(WTwine) + each * len);
   t->obj.rc = W_SHARED;
-  t->obj.kind = W_TWINE;
+  t->obj.kind = packed ? (W_TWINE | W_TWN_PACKED) : W_TWINE;
   t->len = len;
-  t->items = items;
+  out->tag = W_TWINE;
+  out->aux = 0;
+  out->obj = &t->obj;
+  return t;
+}
+
+// A pair, which is nearly every Twine a program makes: `zip`, `items`, `enum`,
+// `pairs`, `couples`, `sever`, `pop`, and every destructuring lambda's argument.
+Value w_twine2(Value a, Value b) {
   Value v;
-  v.tag = W_TWINE;
-  v.obj = &t->obj;
+  if (a.tag == W_EARTH && b.tag == W_EARTH) {
+    WTwine *t = twine_new(2, true, &v);
+    int64_t *raw = (int64_t *)(t + 1);
+    raw[0] = a.earth;
+    raw[1] = b.earth;
+    return v;
+  }
+  WTwine *t = twine_new(2, false, &v);
+  Value *items = (Value *)(t + 1);
+  items[0] = a;
+  items[1] = b;
   return v;
 }
 
@@ -534,12 +929,22 @@ Value w_data(const char *name, uint32_t index, const Value *fields, size_t n) {
 }
 
 Value w_twine_copy(const Value *items, size_t len) {
-  Value *copy = (Value *)w_alloc(sizeof(Value) * (len ? len : 1));
-  memcpy(copy, items, sizeof(Value) * len);
-  return w_twine(copy, len);
+  if (len == 2)
+    return w_twine2(items[0], items[1]);
+  bool packed = len > 0;
+  for (size_t i = 0; i < len && packed; i++)
+    packed = items[i].tag == W_EARTH;
+  Value v;
+  WTwine *t = twine_new(len, packed, &v);
+  if (packed) {
+    int64_t *raw = (int64_t *)(t + 1);
+    for (size_t i = 0; i < len; i++)
+      raw[i] = items[i].earth;
+  } else if (len) {
+    memcpy((Value *)(t + 1), items, sizeof(Value) * len);
+  }
+  return v;
 }
-
-Value w_twine_at(Value t, size_t i) { return ((WTwine *)t.obj)->items[i]; }
 
 // ------------------------------------------------------------------ closure
 
@@ -633,7 +1038,65 @@ Value w_call(Value f, Value *args, int n) {
 
 // -------------------------------------------------------- equality & order
 
-bool w_equal(Value a, Value b) { return w_compare(a, b) == 0; }
+// w_equal answers exactly what `w_compare(a, b) == 0` would, and answers it
+// sooner: a Web lookup asks whether a key is *the* key, never which way round
+// they sort, and most of the answers are decided before a byte is compared —
+// the same text object, texts of different lengths, or two texts whose
+// digests are already known to differ. Comparing keys was a quarter of Advent
+// of Code 2015 day 13, whose Web is keyed on pairs of names.
+bool w_equal(Value a, Value b) {
+  if (a.tag != b.tag)
+    return false;
+  switch (a.tag) {
+  case W_EARTH:
+    return a.earth == b.earth;
+  case W_FIRE:
+    return a.fire == b.fire;
+  case W_SPIRIT:
+    return a.spirit == b.spirit;
+  case W_KNOT:
+    return a.knot.row == b.knot.row && a.knot.col == b.knot.col;
+  case W_AIR: {
+    WAir *x = (WAir *)a.obj, *y = (WAir *)b.obj;
+    if (x == y)
+      return true;
+    if (x->len != y->len)
+      return false;
+    if (x->hash && y->hash && x->hash != y->hash)
+      return false;
+    return x->len == 0 || memcmp(x->bytes, y->bytes, x->len) == 0;
+  }
+  case W_HOLD:
+    if (!w_is_held(a) || !w_is_held(b))
+      return w_is_held(a) == w_is_held(b);
+    return w_equal(w_hold_inner(a), w_hold_inner(b));
+  case W_DATA: {
+    WData *x = (WData *)a.obj, *y = (WData *)b.obj;
+    if (x->index != y->index)
+      return false;
+    for (uint32_t i = 0; i < x->nfields && i < y->nfields; i++)
+      if (!w_equal(x->fields[i], y->fields[i]))
+        return false;
+    return true;
+  }
+  case W_THREAD:
+  case W_TWINE: {
+    size_t alen = a.tag == W_THREAD ? w_thread_len(a) : w_twine_len(a);
+    size_t blen = b.tag == W_THREAD ? w_thread_len(b) : w_twine_len(b);
+    if (alen != blen)
+      return false;
+    for (size_t i = 0; i < alen; i++) {
+      Value x = a.tag == W_THREAD ? w_thread_at(a, i) : w_twine_at(a, i);
+      Value y = b.tag == W_THREAD ? w_thread_at(b, i) : w_twine_at(b, i);
+      if (!w_equal(x, y))
+        return false;
+    }
+    return true;
+  }
+  default:
+    return w_compare(a, b) == 0;
+  }
+}
 
 static int cmp_i64(int64_t x, int64_t y) { return x < y ? -1 : (x > y ? 1 : 0); }
 
@@ -702,15 +1165,15 @@ int w_compare(Value a, Value b) {
   }
   case W_THREAD:
   case W_TWINE: {
-    size_t alen = a.tag == W_THREAD ? w_thread_len(a) : ((WTwine *)a.obj)->len;
-    size_t blen = b.tag == W_THREAD ? w_thread_len(b) : ((WTwine *)b.obj)->len;
+    size_t alen = a.tag == W_THREAD ? w_thread_len(a) : w_twine_len(a);
+    size_t blen = b.tag == W_THREAD ? w_thread_len(b) : w_twine_len(b);
     size_t n = alen < blen ? alen : blen;
     // Element at a time rather than array at a time, so that comparing a
     // packed Thread does not unpack it: an ordering is a question about the
     // elements and has no business changing how they are stored.
     for (size_t i = 0; i < n; i++) {
-      Value x = a.tag == W_THREAD ? w_thread_at(a, i) : ((WTwine *)a.obj)->items[i];
-      Value y = b.tag == W_THREAD ? w_thread_at(b, i) : ((WTwine *)b.obj)->items[i];
+      Value x = a.tag == W_THREAD ? w_thread_at(a, i) : w_twine_at(a, i);
+      Value y = b.tag == W_THREAD ? w_thread_at(b, i) : w_twine_at(b, i);
       int r = w_compare(x, y);
       if (r)
         return r;
@@ -959,12 +1422,11 @@ static void render(SBuf *b, Value v) {
     break;
   }
   case W_TWINE: {
-    WTwine *t = (WTwine *)v.obj;
     sb_char(b, '(');
-    for (size_t i = 0; i < t->len; i++) {
+    for (size_t i = 0, n = w_twine_len(v); i < n; i++) {
       if (i)
         sb_cstr(b, ", ");
-      render_item(b, t->items[i]);
+      render_item(b, w_twine_at(v, i));
     }
     sb_char(b, ')');
     break;

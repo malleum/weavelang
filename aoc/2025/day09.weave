@@ -1,0 +1,99 @@
+# Advent of Code 2025, day 9: red tiles at given coordinates. Part one takes the
+# largest rectangle with two red tiles at opposite corners.
+#
+# Part two only allows rectangles lying wholly on red or green tiles, and the
+# green ones are the straight runs joining consecutive red tiles — a closed
+# rectilinear loop — together with everything the loop encloses.
+#
+# The coordinates run to six figures, so the plane cannot be drawn: it would be
+# ten thousand million tiles. Nothing changes between one corner and the next,
+# though, so the plane is *compressed* first — every distinct coordinate keeps a
+# line of its own and each gap between two of them collapses to a single line
+# standing for the whole run. Five hundred corners make a grid of about a
+# thousand a side, and on that the loop can be drawn, the outside flooded, and
+# every rectangle answered from a table of running sums.
+spots is Source through lines through sift (neq "" this) as earths
+
+xOf p is first p else 0
+
+yOf p is second p else 0
+
+n is len spots
+
+at i is nth i spots else []
+
+sides a b is
+  mul (add 1 (abs (sub (xOf a) (xOf b)))) (add 1 (abs (sub (yOf a) (yOf b))))
+
+spotPairs is couples (under n)
+
+part1 is spotPairs as ((i, j) gives sides (at i) (at j)) through high else 0
+
+# ---------------------------------------------------------------- compression
+# `squeeze` gives one line per distinct coordinate and one more for each run of
+# values between two of them, which the loop cannot cross without a corner.
+xAxis is spots as xOf through squeeze
+
+yAxis is spots as yOf through squeeze
+
+# Where a coordinate sits on its axis. Only the exact ones are ever looked up:
+# a gap line starts one past a corner, so nothing collides.
+xAt is index xAxis
+
+yAt is index yAxis
+
+xI v is get xAt v else 0
+
+yI v is get yAt v else 0
+
+wide is len xAxis
+
+tall is len yAxis
+
+# ------------------------------------------------------------------ the loop
+# Both endpoints of a segment are corners, so they are lines of their own and
+# everything the segment covers lies between their two indices.
+run a b is
+  pick (eq (xOf a) (xOf b))
+    (span (min (yI (yOf a)) (yI (yOf b))) (max (yI (yOf a)) (yI (yOf b)))
+      as (r gives knot (add r 1) (add (xI (xOf a)) 1)))
+    (span (min (xI (xOf a)) (xI (xOf b))) (max (xI (xOf a)) (xI (xOf b)))
+      as (c gives knot (add (yI (yOf a)) 1) (add c 1)))
+
+loop is
+  under n
+    through spill (i gives run (at i) (at (mod (add i 1) n)))
+    through circle
+
+# One line of padding all round, so the flood has somewhere to start that is
+# certainly outside.
+board is warp (k gives pick (member loop k) '#' '.') (add tall 2) (add wide 2)
+
+open k is eq (Held '.') (cell board k)
+
+outside is reach (around4 board this through sift open) (knot 0 0)
+
+# Asked once, so that each of the hundred thousand rectangles below is a single
+# subtraction rather than a walk over its own area.
+table is
+  warp (k gives pick (member outside k) 1 0) (add tall 2) (add wide 2)
+    through tallies
+
+# A rectangle is allowed when no line of it was flooded. The padding shifts an
+# axis index by one; nothing else has to be shifted, because `tallied` owns the
+# corners.
+blocked a b is
+  weave r1 is add (min (yI (yOf a)) (yI (yOf b))) 1
+  weave r2 is add (max (yI (yOf a)) (yI (yOf b))) 1
+  weave c1 is add (min (xI (xOf a)) (xI (xOf b))) 1
+  weave c2 is add (max (xI (xOf a)) (xI (xOf b))) 1
+  neq 0 (tallied table (knot r1 c1) (knot r2 c2))
+
+part2 is
+  spotPairs
+    through sift ((i, j) gives not (blocked (at i) (at j)))
+    as ((i, j) gives sides (at i) (at j))
+    through high
+    else 0
+
+[part1 part2] as air through join "\n"

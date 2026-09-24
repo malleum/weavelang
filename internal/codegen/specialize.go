@@ -32,7 +32,7 @@ var specialisations = map[string]map[string]string{
 		"div": "w_div_e", "mod": "w_mod_e",
 		"neg": "w_neg_e", "abs": "w_abs_e",
 		"min": "w_min_e", "max": "w_max_e",
-		"even": "w_even_e", "odd": "w_odd_e", "divBy": "w_divby_e",
+		"even": "w_even_e", "odd": "w_odd_e", "divby": "w_divby_e",
 		"eq": "w_eq_e", "neq": "w_neq_e",
 		"lt": "w_lt_e", "lte": "w_lte_e", "gt": "w_gt_e", "gte": "w_gte_e",
 	},
@@ -81,6 +81,28 @@ func (g *gen) primitiveType(e ast.Expr) string {
 	switch con.Name {
 	case types.Earth, types.Water, types.Fire, types.Spirit:
 		return con.Name
+	}
+	return ""
+}
+
+// primitiveElem names the primitive a Thread's elements have, or "" when they
+// are not one or the type was never inferred.
+func (g *gen) primitiveElem(e ast.Expr) string {
+	t, ok := g.info.Types[e]
+	if !ok {
+		return ""
+	}
+	con, ok := types.Resolve(t).(*types.Con)
+	if !ok || con.Name != types.ThreadCon || len(con.Args) != 1 {
+		return ""
+	}
+	el, ok := types.Resolve(con.Args[0]).(*types.Con)
+	if !ok || len(el.Args) != 0 {
+		return ""
+	}
+	switch el.Name {
+	case types.Earth, types.Water, types.Fire, types.Spirit:
+		return el.Name
 	}
 	return ""
 }

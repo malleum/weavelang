@@ -10,7 +10,10 @@ A pipeline
   (output
     (pipeline
       (pipeline
-        (thread (integer) (integer) (integer))
+        (thread
+          (integer)
+          (integer)
+          (integer))
         (application
           function: (identifier)
           arguments: (identifier)))
@@ -38,7 +41,9 @@ f
           arguments: (identifier)
           arguments: (integer)))
       arguments: (thread
-        (twine (integer) (integer)))))
+        (twine
+          (integer)
+          (integer)))))
   (output
     (identifier)))
 
@@ -46,7 +51,7 @@ f
 A hole in brackets and in a pipeline stage
 ================================================================================
 
-evens is xs where (mod _ 2 | eq 0)
+evens is xs | sift (mod _ 2 | eq 0)
 
 got is w | get _ "a"
 
@@ -59,14 +64,16 @@ got is w | get _ "a"
     name: (identifier)
     body: (pipeline
       (identifier)
-      (pipeline
-        (application
-          function: (identifier)
-          arguments: (hole)
-          arguments: (integer))
-        (application
-          function: (identifier)
-          arguments: (integer)))))
+      (application
+        function: (identifier)
+        arguments: (pipeline
+          (application
+            function: (identifier)
+            arguments: (hole)
+            arguments: (integer))
+          (application
+            function: (identifier)
+            arguments: (integer))))))
   (definition
     name: (identifier)
     body: (pipeline
@@ -76,7 +83,9 @@ got is w | get _ "a"
         arguments: (hole)
         arguments: (text))))
   (output
-    (twine (identifier) (identifier))))
+    (twine
+      (identifier)
+      (identifier))))
 
 ================================================================================
 A Web literal
@@ -92,8 +101,12 @@ w
   (definition
     name: (identifier)
     body: (web
-      (web_pair key: (text) value: (integer))
-      (web_pair key: (text) value: (integer))))
+      (web_pair
+        key: (text)
+        value: (integer))
+      (web_pair
+        key: (text)
+        value: (integer))))
   (output
     (identifier)))
 
@@ -111,8 +124,12 @@ answer
   (definition
     name: (identifier)
     body: (inline_let
-      (inline_binding name: (identifier) value: (integer))
-      (inline_binding name: (identifier) value: (integer))
+      (inline_binding
+        name: (identifier)
+        value: (integer))
+      (inline_binding
+        name: (identifier)
+        value: (integer))
       (application
         function: (identifier)
         arguments: (identifier)
@@ -201,7 +218,9 @@ sums is pairs | bend (add fore aft)
     (twine
       (identifier)
       (pipeline
-        (thread (integer) (integer))
+        (thread
+          (integer)
+          (integer))
         (application
           function: (identifier)
           arguments: (application

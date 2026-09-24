@@ -1,0 +1,35 @@
+# Advent of Code 2025, day 11: count the paths through a network of devices.
+# Data only ever flows along a device's outputs, so the network is acyclic and
+# a path count is a sum over the outputs — the same device asked about again
+# and again, which is what `remember` is for. Listing the paths instead would
+# be hopeless; there are far more of them than there are devices.
+#
+# Part two wants the paths from `svr` that pass through both `dac` and `fft`,
+# so the question asked of a device carries which of the two have been seen. It
+# is the same recursion with two extra bits of state.
+graph is
+  Source
+    through lines
+    through sift (neq "" this)
+    as
+      ( split ":" this through first else "" through scour
+      , split ":" this through second else "" through words
+      )
+    through web
+
+out v is get graph v else []
+
+remember paths v is pick (eq "out" v) 1 (out v as paths through sum)
+
+part1 is paths "you"
+
+# One bit for `dac` and one for `fft`, set as each is passed through.
+seen v is add (pick (eq "dac" v) 1 0) (pick (eq "fft" v) 2 0)
+
+remember via v mark is
+  pick (eq "out" v) (pick (eq 3 mark) 1 0)
+    (out v as (w gives via w (bor mark (seen w))) through sum)
+
+part2 is via "svr" (seen "svr")
+
+[part1 part2] as air through join "\n"

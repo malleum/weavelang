@@ -446,6 +446,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "guard",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -477,6 +487,86 @@
           "named": true
         }
       ]
+    }
+  },
+  {
+    "type": "guard",
+    "named": true,
+    "fields": {
+      "condition": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "(",
+            "named": false
+          },
+          {
+            "type": ")",
+            "named": false
+          },
+          {
+            "type": "application",
+            "named": true
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "float",
+            "named": true
+          },
+          {
+            "type": "hole",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "inline_let",
+            "named": true
+          },
+          {
+            "type": "integer",
+            "named": true
+          },
+          {
+            "type": "lambda",
+            "named": true
+          },
+          {
+            "type": "pipeline",
+            "named": true
+          },
+          {
+            "type": "text",
+            "named": true
+          },
+          {
+            "type": "thread",
+            "named": true
+          },
+          {
+            "type": "twine",
+            "named": true
+          },
+          {
+            "type": "ward",
+            "named": true
+          },
+          {
+            "type": "web",
+            "named": true
+          }
+        ]
+      }
     }
   },
   {
@@ -1131,10 +1221,6 @@
             "named": false
           },
           {
-            "type": "where",
-            "named": false
-          },
-          {
             "type": "|",
             "named": false
           }
@@ -1296,6 +1382,10 @@
         },
         {
           "type": "type_declaration",
+          "named": true
+        },
+        {
+          "type": "use",
           "named": true
         }
       ]
@@ -1668,6 +1758,22 @@
     "fields": {}
   },
   {
+    "type": "use",
+    "named": true,
+    "fields": {
+      "name": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
     "type": "ward",
     "named": true,
     "fields": {
@@ -1897,6 +2003,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "guard",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -2031,6 +2147,16 @@
           }
         ]
       }
+    },
+    "children": {
+      "multiple": false,
+      "required": false,
+      "types": [
+        {
+          "type": "guard",
+          "named": true
+        }
+      ]
     }
   },
   {
@@ -2273,6 +2399,10 @@
     "extra": true
   },
   {
+    "type": "daes",
+    "named": false
+  },
+  {
     "type": "else",
     "named": false
   },
@@ -2294,6 +2424,10 @@
   },
   {
     "type": "gives",
+    "named": false
+  },
+  {
+    "type": "glimpse",
     "named": false
   },
   {

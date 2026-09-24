@@ -82,7 +82,7 @@ only (Gentled "e")
 	}
 }
 
-// `dijkstra` takes a step function and answers with the cost of reaching every
+// `skim` takes a step function and answers with the cost of reaching every
 // node, so a graph never has to be built.
 func TestDijkstra(t *testing.T) {
 	cases := []struct {
@@ -92,7 +92,7 @@ func TestDijkstra(t *testing.T) {
 			name: "weighted steps along a line",
 			src: `steps n is pick (gte 4 n) [] [(mul n 2, add n 1)]
 
-dijkstra steps 1 | items | sort
+skim steps 1 | items | sort
 `,
 			// 1 -> 2 costs 2, 2 -> 3 costs 4, 3 -> 4 costs 6.
 			want: "(1, 0)\n(2, 2)\n(3, 6)\n(4, 12)",
@@ -104,7 +104,7 @@ steps 'b' is [(1, 'c')]
 steps 'c' is [(1, 'd')]
 steps _ is []
 
-get (dijkstra steps 'a') 'd' | otherwise (neg 1)
+get (skim steps 'a') 'd' | otherwise (neg 1)
 `,
 			want: "3",
 		},
@@ -113,15 +113,15 @@ get (dijkstra steps 'a') 'd' | otherwise (neg 1)
 			src: `steps 1 is [(1, 2)]
 steps _ is []
 
-[known (dijkstra steps 1) 2, known (dijkstra steps 1) 9]
+[known (skim steps 1) 2, known (skim steps 1) 9]
 `,
 			want: "Light\nShadow",
 		},
 		{
-			name: "a cycle terminates",
+			name: "a wheel terminates",
 			src: `steps n is [(1, mod (add n 1) 5)]
 
-dijkstra steps 0 | len
+skim steps 0 | len
 `,
 			want: "5",
 		},
@@ -134,7 +134,7 @@ steps Study is [(2, Cellar)]
 steps Cellar is [(1, Attic)]
 steps Attic is []
 
-get (dijkstra steps Hall) Attic | otherwise (neg 1)
+get (skim steps Hall) Attic | otherwise (neg 1)
 `,
 			want: "4",
 		},
@@ -150,7 +150,7 @@ get (dijkstra steps Hall) Attic | otherwise (neg 1)
 	}
 }
 
-// The maze example uses `dijkstra` now, so the hand-written form it replaced —
+// The maze example uses `skim` now, so the hand-written form it replaced —
 // a recursive walk over a Taveren — is kept here rather than lost.
 func TestTaverenByHand(t *testing.T) {
 	src := `walk queue seen is
@@ -171,7 +171,7 @@ walk (taveren [(0, 1)]) (circle [])
 	}
 }
 
-// dijkstra owns its frontier and its distance map outright, and updates both
+// skim owns its frontier and its distance map outright, and updates both
 // in place. These are the shapes that would go wrong if that ownership were
 // ever untrue — a map handed back and then added to, and two searches over the
 // same graph.
@@ -181,7 +181,7 @@ func TestDijkstraOwnershipIsSound(t *testing.T) {
 			"the result survives being added to",
 			`steps n is pick (gte 5 n) [] [(1, add n 1)]
 
-d is dijkstra steps 1
+d is skim steps 1
 e is put d 99 99
 
 (len d, len e, get d 99 | otherwise (neg 1))
@@ -192,8 +192,8 @@ e is put d 99 99
 			"two searches over the same graph agree",
 			`steps n is pick (gte 20 n) [] [(2, add n 1)]
 
-a is dijkstra steps 1
-b is dijkstra steps 1
+a is skim steps 1
+b is skim steps 1
 
 (len a, len b, eq (items a) (items b))
 `,
@@ -203,7 +203,7 @@ b is dijkstra steps 1
 			"a result used as a key in another map",
 			`steps n is pick (gte 3 n) [] [(1, add n 1)]
 
-d is dijkstra steps 1
+d is skim steps 1
 w is put (web []) (items d | sort) 1
 
 (len d, len w)
@@ -221,7 +221,7 @@ steps k is
     | sift inb2
     | bend (n : (1, n))
 
-d is dijkstra steps (knot 0 0)
+d is skim steps (knot 0 0)
 
 (len d, get d (knot 59 59) | otherwise (neg 1))
 `,

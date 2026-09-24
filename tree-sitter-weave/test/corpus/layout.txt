@@ -72,7 +72,7 @@ nums is
   Source
     | lines
     | bend (parse Earth)
-    where holds
+    | sift holds
 
 nums
 
@@ -91,7 +91,9 @@ nums
           arguments: (application
             function: (identifier)
             arguments: (constructor))))
-      (identifier)))
+      (application
+        function: (identifier)
+        arguments: (identifier))))
   (output
     (identifier)))
 
@@ -267,3 +269,112 @@ add 1 (ward Light (Light : 2) (_ : 3))
         (ward_arm_inline
           pattern: (wildcard)
           body: (integer))))))
+
+================================================================================
+`glimpse` opens the same two forms `ward` does
+================================================================================
+
+name c is glimpse c (Light : 1)
+
+score n is
+  glimpse n
+    0 : "zero"
+    1 : "one"
+
+name Light
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    body: (ward
+      subject: (identifier)
+      (ward_arm_inline
+        pattern: (constructor)
+        body: (integer))))
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    body: (ward
+      subject: (identifier)
+      (ward_arm
+        pattern: (integer)
+        body: (text))
+      (ward_arm
+        pattern: (integer)
+        body: (text))))
+  (output
+    (application
+      function: (identifier)
+      arguments: (constructor))))
+
+================================================================================
+A block ward as the body of `is`, and as the program's answer
+================================================================================
+
+f k is ward k
+  1 gives 2
+  _ gives 0
+
+ward f 1
+  2 gives "two"
+  _ gives "other"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    body: (ward
+      subject: (identifier)
+      (ward_arm
+        pattern: (integer)
+        body: (integer))
+      (ward_arm
+        pattern: (wildcard)
+        body: (integer))))
+  (output
+    (ward
+      subject: (application
+        function: (identifier)
+        arguments: (integer))
+      (ward_arm
+        pattern: (integer)
+        body: (text))
+      (ward_arm
+        pattern: (wildcard)
+        body: (text)))))
+
+================================================================================
+A block ward whose subject took a bracketed argument
+================================================================================
+
+f taken gems is ward eq (len taken) (len gems)
+  Light gives "all"
+  Shadow gives "some"
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    parameters: (identifier)
+    body: (ward
+      subject: (application
+        function: (identifier)
+        arguments: (application
+          function: (identifier)
+          arguments: (identifier))
+        arguments: (application
+          function: (identifier)
+          arguments: (identifier)))
+      (ward_arm
+        pattern: (constructor)
+        body: (text))
+      (ward_arm
+        pattern: (constructor)
+        body: (text)))))

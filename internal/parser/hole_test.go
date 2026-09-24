@@ -33,7 +33,7 @@ func TestHoleInAPipelineStageBindsThePipedValue(t *testing.T) {
 func TestHoleAfterWhereMakesAPredicate(t *testing.T) {
 	// `where` feeds the predicate, so a `_` there is a function, not the
 	// filtered value.
-	dumpEq(t, dumpOutput(t, "xs where mod _ 2"),
+	dumpEq(t, dumpOutput(t, "xs | sift (mod _ 2)"),
 		"(app sift (lambda (_) (app mod _ 2)) xs)")
 }
 

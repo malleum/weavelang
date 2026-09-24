@@ -52,6 +52,12 @@ type Options struct {
 	DisableRegions bool
 	// DisableInPlace makes every grid update copy.
 	DisableInPlace bool
+	// Why collects, and hands back in Result, an explanation for every
+	// collection the in-place analysis had to refuse. It changes nothing about
+	// the program that comes out — it is the compiler saying what it decided
+	// and why, for a reader who would otherwise have to read the generated C to
+	// find out that a whole buffer is being copied every turn.
+	Why bool
 	// DisableRelease keeps every Thread a function builds instead of handing
 	// the dead ones back when it returns.
 	DisableRelease bool
@@ -76,6 +82,10 @@ type Result struct {
 	Executable string
 	WorkDir    string
 	CFile      string
+	// Why holds the explanations asked for by Options.Why, already rendered
+	// with their source lines. Empty when nothing was refused, or when nothing
+	// asked.
+	Why string
 }
 
 // Compile builds src (already read from path) into an executable.
@@ -91,7 +101,12 @@ func Compile(path, src string, opts Options, bag *diag.Bag) (*Result, error) {
 		return nil, fmt.Errorf("check failed")
 	}
 
+	var why *diag.Bag
+	if opts.Why {
+		why = diag.New(path, src)
+	}
 	csrc := codegen.Generate(file, info, bag, codegen.Options{
+		Why:               why,
 		DisableFusion:     opts.DisableFusion,
 		DisableSpecialize: opts.DisableSpecialize,
 		DisableInPlace:    opts.DisableInPlace,
@@ -172,7 +187,11 @@ func Compile(path, src string, opts Options, bag *diag.Bag) (*Result, error) {
 	if !opts.KeepC {
 		defer cleanup()
 	}
-	return &Result{Executable: out, WorkDir: work, CFile: cfile}, nil
+	res := &Result{Executable: out, WorkDir: work, CFile: cfile}
+	if why != nil && why.Len() > 0 {
+		res.Why = why.String()
+	}
+	return res, nil
 }
 
 // runtimeFor makes the runtime available to the C compiler, returning the

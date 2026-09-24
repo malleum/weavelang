@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/malleum/weave/internal/docs"
+	"github.com/malleum/weave/internal/prelude"
+	"github.com/malleum/weave/internal/token"
 )
 
 // session drives the server with framed requests and returns every message it
@@ -551,5 +553,115 @@ func TestAPanicIsAnsweredRatherThanFatal(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"id":4`) || !strings.Contains(out.String(), "error") {
 		t.Errorf("the panicking request was not answered:\n%s", out.String())
+	}
+}
+
+// The game module's names are known to the editor whether or not the file has
+// asked for the module, and what is shown says what to write to be allowed to
+// use them. An editor that hides `play` until you have typed `daes daemar`
+// cannot tell you that `daes daemar` is the thing to type.
+func TestAModuleNameIsDescribedAndSaysWhatItNeeds(t *testing.T) {
+	for _, word := range []string{"play", "parley", "paint", "Glyph", "Hue", "Key", "Stroke"} {
+		t.Run(word, func(t *testing.T) {
+			src := "air 1\n"
+			s := &server{docs: map[string]string{}}
+			got := s.describe(src, "t.weave", word, token.Pos{Line: 1, Col: 1})
+			if got == "" {
+				t.Fatalf("nothing to say about `%s`", word)
+			}
+			if !strings.Contains(got, "daes daemar") {
+				t.Errorf("`%s` does not say what it needs:\n%s", word, got)
+			}
+		})
+	}
+}
+
+// And a built-in type says what it is for, which is the one kind of name a
+// reader is likeliest to be meeting for the first time.
+func TestABuiltInTypeIsDescribed(t *testing.T) {
+	s := &server{docs: map[string]string{}}
+	for _, tc := range []struct{ word, want string }{
+		{"Thread", "the sequence"},
+		{"Hold", "there or not there"},
+		{"Glyph", "one cell of the screen"},
+		{"Key", "what the player pressed"},
+	} {
+		got := s.describe("air 1\n", "t.weave", tc.word, token.Pos{Line: 1, Col: 1})
+		if !strings.Contains(got, tc.want) {
+			t.Errorf("hovering `%s` gave:\n%s\n\nwanted it to mention %q", tc.word, got, tc.want)
+		}
+	}
+}
+
+// A type the file declares wins over a built-in of the same name, because it is
+// the one the reader is looking at.
+func TestAFileDeclaredTypeWinsOverABuiltIn(t *testing.T) {
+	s := &server{docs: map[string]string{}}
+	got := s.describe("Key is Brass | Iron\n\nBrass\n", "t.weave", "Key", token.Pos{Line: 1, Col: 1})
+	if !strings.Contains(got, "declared in this file") {
+		t.Errorf("expected the file's own type, got:\n%s", got)
+	}
+}
+
+// A game verb hovers as a manual page rather than a type. `play :: Earth -> (w
+// -> Sense -> Weaving w Air) -> …` says everything about the shape and nothing
+// about the meaning — which Earth is the frame rate, which function thinks and
+// which draws — and remembering that is exactly what an editor is for.
+func TestHoverOnAGameVerbNamesItsArguments(t *testing.T) {
+	uri := "file:///a.weave"
+	msgs := session(t, open(uri, "daes daemar\n\nplay 20 step draw 0\n"),
+		request(2, "textDocument/hover", at(uri, 2, 1)))
+	got := fmt.Sprint(seek(t, msgs, "", 2)["result"])
+
+	for _, want := range []string{
+		"play fps step draw world", // the call, with its arguments named
+		"`fps`",                    // and each one said out loud
+		"how many times a second",
+		"`draw`",
+		"**Gives**",               // what comes back
+		"Needs `daes daemar`",     // and what the file has to say first
+		"Earth -> (w -> Sense ->", // the type is still there, under the prose
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("play's hover is missing %q, got:\n%s", want, got)
+		}
+	}
+}
+
+// Every game verb, so that adding one and forgetting its page shows up here as
+// well as in the docs package's own test.
+func TestEveryGameVerbHoversWithItsManual(t *testing.T) {
+	for _, e := range prelude.Modules["daemar"].Values {
+		t.Run(e.Name, func(t *testing.T) {
+			uri := "file:///a.weave"
+			src := "daes daemar\n\n" + e.Name + "\n"
+			msgs := session(t, open(uri, src),
+				request(2, "textDocument/hover", at(uri, 2, 1)))
+			got := fmt.Sprint(seek(t, msgs, "", 2)["result"])
+			m, ok := docs.ManualOf(e.Name)
+			if !ok {
+				t.Fatalf("`%s` has no manual page", e.Name)
+			}
+			if !strings.Contains(got, m.Call) {
+				t.Errorf("hover on `%s` does not carry its call line %q, got:\n%s",
+					e.Name, m.Call, got)
+			}
+		})
+	}
+}
+
+// The ordinary vocabulary is unchanged: a verb with no manual page still
+// hovers as its signature and its gloss, which is right for the ones that are
+// what they look like.
+func TestHoverOnAnOrdinaryVerbIsUnchanged(t *testing.T) {
+	uri := "file:///a.weave"
+	msgs := session(t, open(uri, "a is sum [1 2]\na\n"),
+		request(2, "textDocument/hover", at(uri, 0, 6)))
+	got := fmt.Sprint(seek(t, msgs, "", 2)["result"])
+	if !strings.Contains(got, docs.Gloss("sum")) {
+		t.Errorf("expected sum's gloss, got %s", got)
+	}
+	if strings.Contains(got, "**Gives**") {
+		t.Errorf("sum picked up a manual page it should not have, got %s", got)
 	}
 }

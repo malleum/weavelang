@@ -1,0 +1,15 @@
+# Advent of Code 2015, day 10: Elves Look, Elves Say.
+#
+# `strands` cuts the digits into runs of the same digit, and each run is said
+# as how long it is and what it is.
+
+say digits is
+  digits through strands same through spill ([len this, first this else 0])
+
+start is Source through scour through fires through glean digit
+
+saying is flow say start
+
+said n is saying through nth n else [] through len
+
+[said 40, said 50] as air through join "\n"

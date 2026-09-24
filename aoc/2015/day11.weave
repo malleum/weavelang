@@ -1,0 +1,37 @@
+# Advent of Code 2015, day 11: Corporate Policy.
+#
+# Incrementing is counting in letters. Read from the right, a `z` wraps round to
+# `a` and carries, and anything else just steps on.
+
+carry ['z' ..rest] is ['a'] through weld (carry rest)
+carry [c ..rest] is [(spark (inc (ord c)))] through weld rest
+carry [] is []
+
+next pw is pw through unwind through carry through unwind
+
+straight [a b c] is and (eq (inc (ord a)) (ord b)) (eq (inc (ord b)) (ord c))
+straight _ is Shadow
+
+doubles pw is
+  pw
+    through strands same
+    through sift (run gives gte 2 (len run))
+    as (first this else ' ')
+    through uniq
+    through len
+
+valid pw is
+  and (any straight (windows 3 pw))
+    (and (none (has this (fires "iol")) pw) (gte 2 (doubles pw)))
+
+following pw is pick (valid pw) pw (following (next pw))
+
+start is Source through scour through fires
+
+renewed pw is following (next pw)
+
+part1 is renewed start
+
+part2 is renewed part1
+
+[part1 part2] as spell through join "\n"

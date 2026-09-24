@@ -64,6 +64,18 @@ func pipeStages(e ast.Expr) (ast.Expr, []link) {
 func (g *gen) traced(b *body, e ast.Expr, sc *scope, name string, nameLine int) string {
 	head, stages := pipeStages(e)
 
+	// Innermost first, so the values come out in the order they are computed.
+	lines := []int{head.Pos().Line}
+	for i := len(stages) - 1; i >= 0; i-- {
+		lines = append(lines, stages[i].line)
+	}
+	single := true
+	for _, l := range lines {
+		if l != lines[0] {
+			single = false
+		}
+	}
+
 	if g.endlessChain(head, stages, sc) {
 		// An endless producer is never built: the loop that consumes it holds
 		// one element at a time, and only something downstream ends it. So the
@@ -80,16 +92,21 @@ func (g *gen) traced(b *body, e ast.Expr, sc *scope, name string, nameLine int) 
 		return tmp
 	}
 
-	// Innermost first, so the values come out in the order they are computed.
-	lines := []int{head.Pos().Line}
-	for i := len(stages) - 1; i >= 0; i-- {
-		lines = append(lines, stages[i].line)
-	}
-	single := true
-	for _, l := range lines {
-		if l != lines[0] {
-			single = false
-		}
+	// A chain that sits on one line has exactly one place to report, so taking
+	// it apart gains nothing and costs everything: standing each stage in a
+	// local is what stops the chain fusing, and a traced program then runs an
+	// order of magnitude slower than the same program under `weave run` for no
+	// extra ghost text at all. Two thirds of the definitions in the Advent of
+	// Code corpus are this shape.
+	//
+	// So it is compiled whole, exactly as `weave run` compiles it, and reports
+	// the one value it has to report.
+	if single {
+		out := g.expr(b, e, sc)
+		tmp := b.tmp()
+		b.line("%s = %s;", tmp, out)
+		b.line("w_trace(%d, \"%s\", %s);", nameLine, escape(name), tmp)
+		return tmp
 	}
 
 	cur := g.expr(b, head, sc)
@@ -138,7 +155,7 @@ func (g *gen) traced(b *body, e ast.Expr, sc *scope, name string, nameLine int) 
 
 // endlessChain reports whether any part of a chain is an endless producer.
 //
-// `flow` and `cycle` exist only as fused loops — there is no value for one to
+// `flow` and `wheel` exist only as fused loops — there is no value for one to
 // have — so a chain holding either is compiled as a whole or not at all.
 func (g *gen) endlessChain(head ast.Expr, stages []link, sc *scope) bool {
 	if isEndless(g, head, sc) {
@@ -158,5 +175,5 @@ func isEndless(g *gen, e ast.Expr, sc *scope) bool {
 		return false
 	}
 	name, ok := g.verbCallee(app, sc)
-	return ok && (name == "flow" || name == "cycle")
+	return ok && (name == "flow" || name == "wheel")
 }

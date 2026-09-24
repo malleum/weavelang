@@ -102,13 +102,13 @@ func TestTheCameosAreEachThereOnce(t *testing.T) {
 	cameos := map[string]string{
 		"Sømmen synes ikke":                    "weld",
 		"unua okazo":                           "uniq",
-		"רווח":                                 "strip",
+		"רווח":                                 "scour",
 		"ο κύκλος":                             "pi",
 		"Ú-veth":                               "flow",
 		"ghobe'":                               "none",
 		"Crescit ut necesse est":               "perms",
 		"an Air of 31 and 30":                  "unbase",
-		"there is none through the death gate": "route",
+		"there is none through the death gate": "waygate",
 	}
 	all := strings.Join(allGlosses(), "\n")
 	for phrase, verb := range cameos {

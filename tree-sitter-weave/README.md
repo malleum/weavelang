@@ -36,8 +36,8 @@ a block can begin exactly where `_indent` is a valid symbol. That leaves no
 state to drift out of step with the parser, and it is why `src/scanner.c` is
 about a hundred lines rather than a reimplementation of `internal/lexer`.
 
-A line opening with `|`, `where`, `as` or `through` continues the line above
-too, so a long pipeline can breathe. The scanner looks ahead for those before
+A line opening with `|`, `as`, `through`, `else` or `failing` continues the
+line above too, so a long pipeline can breathe. The scanner looks ahead for those before
 deciding to end a line.
 
 ## One deliberate difference from the compiler

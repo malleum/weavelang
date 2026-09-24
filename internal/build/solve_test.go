@@ -25,27 +25,27 @@ func TestSolve(t *testing.T) {
 		{"more equations than unknowns, agreeing",
 			"weft 0 [[1, 1, 5], [1, neg 1, 1], [2, 0, 6]] | solve\n", "Woven [3 2]"},
 
-		// Pinned down, but not to whole numbers. No point and no directions:
-		// there is nothing here to hand back.
-		{"a fractional solution", "weft 0 [[2, 3, 8], [1, neg 1, 1]] | solve\n", "Gentled ([], [])"},
-		{"equations that disagree", "weft 0 [[1, 1, 1], [1, 1, 2]] | solve\n", "Gentled ([], [])"},
-		{"one unknown, no whole answer", "weft 0 [[3, 11]] | solve\n", "Gentled ([], [])"},
+		// Pinned down, but not to whole numbers. No point, nothing loose and no
+		// directions: there is nothing here to hand back.
+		{"a fractional solution", "weft 0 [[2, 3, 8], [1, neg 1, 1]] | solve\n", "Gentled ([], [], [])"},
+		{"equations that disagree", "weft 0 [[1, 1, 1], [1, 1, 2]] | solve\n", "Gentled ([], [], [])"},
+		{"one unknown, no whole answer", "weft 0 [[3, 11]] | solve\n", "Gentled ([], [], [])"},
 
 		// Not pinned down: a point and the directions the answers run in.
 		{"one unknown too few",
 			"weft 0 [[1, 1, 1, 6], [1, neg 1, 0, 0]] | solve\n",
-			"Gentled ([3 3 0], [[-1 -1 2]])"},
+			"Gentled ([3 3 0], [2], [[-1 -1 2]])"},
 		{"two unknowns too few",
 			"weft 0 [[1, 1, 1, 1, 10]] | solve\n",
-			"Gentled ([10 0 0 0], [[-1 1 0 0] [-1 0 1 0] [-1 0 0 1]])"},
+			"Gentled ([10 0 0 0], [1 2 3], [[-1 1 0 0] [-1 0 1 0] [-1 0 0 1]])"},
 		{"nothing said at all",
-			"weft 0 [[0, 0, 0]] | solve\n", "Gentled ([0 0], [[1 0] [0 1]])"},
+			"weft 0 [[0, 0, 0]] | solve\n", "Gentled ([0 0], [0 1], [[1 0] [0 1]])"},
 		// Solutions over the rationals, none of them whole where every free
 		// unknown is zero. The empty point says so; the directions are still
 		// worth having, which is why this is not the same answer as a system
 		// that has no solutions at all.
-		{"a solution set with no whole point at the origin",
-			"weft 0 [[2, 2, 3]] | solve\n", "Gentled ([], [[-1 1]])"},
+		{"a solution place with no whole point at the origin",
+			"weft 0 [[2, 2, 3]] | solve\n", "Gentled ([], [1], [[-1 1]])"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -65,8 +65,8 @@ func TestSolveDirectionsStayOnTheSolutionSet(t *testing.T) {
 
 holds is
   weave answer is solve m
-  weave (point, dirs) is answer failing ([], [])
-  weave at is (k gives zipwith add point (bend (mul k) (nth 0 dirs else [])))
+  weave (point, free, dirs) is answer failing ([], [], [])
+  weave at is (k gives meld add point (bend (mul k) (nth 0 dirs else [])))
   span (neg 3) 3
     | bend at
     | all (v : and (eq 6 (sum v)) (eq 0 (sub (nth 0 v else 0) (nth 1 v else 0))))

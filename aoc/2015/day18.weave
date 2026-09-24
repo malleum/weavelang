@@ -1,0 +1,34 @@
+# Advent of Code 2015, day 18: Like a GIF For Your Yard.
+#
+# The Game of Life: a light is on next step if three of its neighbours are on,
+# or two are and it already is.
+
+steps is 100
+
+on g k is eq (cell g k) (Held '#')
+
+alive g k is
+  weave lit is around8 g k through count (on g)
+  or (eq 3 lit) (and (eq 2 lit) (on g k))
+
+step g is warp (k gives pick (alive g k) '#' '.') (rows g) (cols g)
+
+# In part two the four corners are stuck on, before the first step and after
+# every one.
+corner g k is
+  and (has (row k) [0, dec (rows g)]) (has (col k) [0, dec (cols g)])
+
+stuck g is
+  warp (k gives pick (or (corner g k) (on g k)) '#' '.') (rows g) (cols g)
+
+lights rule is
+  Source
+    through pattern
+    through rule
+    through flow (step this through rule)
+    through nth steps
+    else pattern ""
+    through cells
+    through count (eq '#')
+
+[lights same, lights stuck] as air through join "\n"

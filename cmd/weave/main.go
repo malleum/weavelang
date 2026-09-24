@@ -256,6 +256,7 @@ func cmdCheck(args []string) error {
 	if err := report(bag); err != nil {
 		return err
 	}
+	warn(bag)
 
 	if *showTypes || os.Getenv("WEAVE_TYPES") != "" {
 		printTypes(file, info)
@@ -375,8 +376,33 @@ func cmdBuild(args []string) error {
 		}
 		return err
 	}
+	warn(bag)
+	printKeptC(opts, res)
+	printWhy(res)
 	fmt.Println(res.Executable)
 	return nil
+}
+
+// printKeptC says where `-keep-c` kept the generated C. It goes to stderr, so
+// that `weave build` still prints only the executable's path on stdout.
+func printKeptC(opts *build.Options, res *build.Result) {
+	if opts.KeepC && res != nil && res.CFile != "" {
+		fmt.Fprintf(os.Stderr, "weave: the generated C is in %s\n", res.CFile)
+	}
+}
+
+// printWhy prints the in-place report `-why` asked for.
+//
+// It goes to stderr beside the diagnostics, in the same shape, because it is
+// the same kind of thing to read — a position, the line, and a caret under the
+// mention that matters — and because the executable's path goes to stdout and a
+// script piping one should not be handed the other. It is not an error and does
+// not say it is: a program with nothing to explain prints nothing.
+func printWhy(res *build.Result) {
+	if res == nil || res.Why == "" {
+		return
+	}
+	fmt.Fprintln(os.Stderr, res.Why)
 }
 
 func cmdRun(args []string) error {
@@ -402,6 +428,10 @@ func cmdRun(args []string) error {
 		}
 		return err
 	}
+
+	warn(bag)
+	printKeptC(opts, res)
+	printWhy(res)
 
 	// The program reads Source from stdin and writes its output expression to
 	// stdout, so it inherits this process's streams directly.
@@ -435,9 +465,11 @@ func cmdRun(args []string) error {
 func cmdTrace(args []string) error {
 	fs := flag.NewFlagSet("trace", flag.ContinueOnError)
 	opts := buildFlags(fs)
-	// The program is run once and thrown away, so the C compiler's own
-	// optimiser is time that buys nothing.
-	opts.Opt = "-O0"
+	// Start at the bottom of traceOptLadder: a traced program is run once and
+	// thrown away, so for the small file this is for, the C compiler's own
+	// optimiser is time that buys nothing. A file that turns out to do real
+	// work climbs — see traceUnderLimit.
+	opts.Opt = traceOptLadder[0]
 	opts.Trace = true
 	limit := fs.Duration("timeout", 0,
 		"give up on a definition that runs longer than this and trace the rest without it")
@@ -504,21 +536,48 @@ func cmdTrace(args []string) error {
 }
 
 // What a line that was cut short reports instead of a value: the hourglass for
-// one that ran out of time, and the slashed circle for one that asked for more
-// memory than it was going to get.
+// one that ran out of time, the slashed circle for one that asked for more
+// memory than it was going to get, and the crossed square for one the
+// operating system ended outright — a stack overflow past what SPEC promises a
+// tail call is not, most often, since nothing else in a checked program has a
+// signal to send.
 //
-// Neither is an emoji. An editor that renders one double-width pushes every
-// other line's ghost text out of alignment, which rules out the stopwatch, the
-// alarm clock and everything in that block.
+// None of the three is an emoji. An editor that renders one double-width
+// pushes every other line's ghost text out of alignment, which rules out the
+// stopwatch, the alarm clock and everything in that block.
 const (
 	traceTimedOut   = "⧖"
 	traceOverMemory = "⊘"
+	traceCrashed    = "⊠"
 )
 
 // traceTurns is how many times the program may be run. The first go plus three
 // more: a file with more slow definitions than that is one where the answer is
 // to look at the program, not to spend the afternoon waiting on it.
 const traceTurns = 4
+
+// traceOptLadder is the optimisation levels a traced run climbs before it gives
+// up on a line, and it exists because `-O0` is the right choice for the program
+// trace was built for and the wrong one for any program that does work.
+//
+// Measured on Advent of Code 2025 day 12, cold, compiling and running:
+//
+//	                a trivial file   day 12
+//	-O0                    0.49 s   23.75 s
+//	-O1                    2.94 s    4.21 s
+//	-O3                    3.66 s    4.90 s
+//
+// So `-O0` saves two and a half seconds of compiling and can cost twenty-two
+// seconds of running, and nothing can say which of those a file is without
+// trying it. Trying it is what this loop already does for a line that will not
+// finish, so a timeout climbs a rung and runs again before it blames anybody:
+// the fast compile is kept for the files it suits, and a file that does real
+// work stops paying for it after one timeout.
+//
+// Only a *timeout* climbs. Running out of memory is the arena's business and
+// the optimiser has no say in it, so escalating there would spend the compile
+// and cut at the same place.
+var traceOptLadder = []string{"-O0", "-O1", "-O3"}
 
 // traceUnderLimit runs the traced program under limits, and keeps going when
 // one of them stops it. Everything that reported is kept, the first item that
@@ -546,7 +605,8 @@ func traceUnderLimit(path, src string, opts build.Options, exe string, limit tim
 	var out strings.Builder
 	reported := map[int]bool{}
 	after := 0
-	for turn := 0; ; turn++ {
+	rung := 0 // how far up traceOptLadder this program has been compiled
+	for turn := 0; ; {
 		stdout, cut, err := runFor(exe, in, limit, memory)
 		if err != nil {
 			return err
@@ -585,6 +645,28 @@ func traceUnderLimit(path, src string, opts build.Options, exe string, limit tim
 		if cut == "" {
 			break
 		}
+
+		// Out of time, and there is a faster build to be had: take it and run
+		// the same program again rather than giving up on a line. This does not
+		// spend a turn — a turn is a definition abandoned, and nothing has been
+		// abandoned yet.
+		if cut == traceTimedOut && rung+1 < len(traceOptLadder) {
+			rung++
+			next := opts
+			next.Opt = traceOptLadder[rung]
+			trimmed, _ := build.Salvage(path, src)
+			bag := diag.New(path, trimmed)
+			res, err := build.Compile(path, trimmed, next, bag)
+			if err == nil {
+				opts, exe = next, res.Executable
+				continue
+			}
+			// It compiled at the level below, so this is the C compiler having
+			// an opinion about the harder one. Carry on with what works.
+			rung = len(traceOptLadder)
+		}
+
+		turn++
 		item, found := build.Unreported(build.Items(src), reported, after)
 		if !found {
 			// The program was cut short with every item accounted for, so there
@@ -593,7 +675,7 @@ func traceUnderLimit(path, src string, opts build.Options, exe string, limit tim
 		}
 		fmt.Fprintf(&out, "%d\t%s\t%s\n", item.Line, item.Name, cut)
 		after = item.Line
-		if turn+1 >= traceTurns {
+		if turn >= traceTurns {
 			break
 		}
 
@@ -669,6 +751,18 @@ func runFor(exe string, in []byte, limit time.Duration, memory int64) (string, s
 			if exit.ExitCode() == wOverMemory {
 				return stdout.String(), traceOverMemory, nil
 			}
+			if exit.ExitCode() == -1 {
+				// Killed by a signal rather than an exit call of its own — most
+				// often a stack overflow, since SPEC promises a tail call costs
+				// what a loop costs and a recursion that is not one has no such
+				// promise. Nothing on stderr says why, because nothing in the
+				// runtime gets to run: the operating system ends the process
+				// before any of Weave's own error paths do. Without this the
+				// line that needed the crashed definition reported nothing at
+				// all, with nothing anywhere to say a crash was why.
+				fmt.Fprintf(os.Stderr, "weave trace: %s\n", exit)
+				return stdout.String(), traceCrashed, nil
+			}
 			// A program that stopped for a reason of its own has said why on
 			// stderr, and what it reported before stopping is still worth
 			// showing. It is not a line anybody can mark.
@@ -720,6 +814,8 @@ func buildFlags(fs *flag.FlagSet) *build.Options {
 		"keep every Thread a function builds instead of freeing the dead ones")
 	fs.BoolVar(&opts.Tally, "tally", false,
 		"report, on exit, what was holding the heap at its largest and where it came from")
+	fs.BoolVar(&opts.Why, "why", false,
+		"report, while compiling, every collection that has to be copied every turn rather than written through, and what lost it")
 	return opts
 }
 
@@ -733,6 +829,15 @@ func report(bag *diag.Bag) error {
 	n := bag.Len()
 	fmt.Fprintf(os.Stderr, "\n%s\n", st.Red(fmt.Sprintf("%d error%s", n, plural(n))))
 	return errReported
+}
+
+// warn prints the warnings of a compilation that succeeded. They go to stderr,
+// like the diagnostics, so that a program's own output is untouched.
+func warn(bag *diag.Bag) {
+	if len(bag.Warnings()) == 0 {
+		return
+	}
+	fmt.Fprintln(os.Stderr, bag.RenderedWarnings(style.For(os.Stderr)))
 }
 
 func plural(n int) string {
@@ -811,7 +916,11 @@ func cmdVerbs(args []string) error {
 
 	st := style.For(os.Stdout)
 	shown := 0
-	for _, g := range prelude.Groups() {
+	// A module's verbs are searched too. They are not in scope until a file
+	// says `daes daemar`, but somebody asking `weave verbs` what draws a screen
+	// is asking exactly so they can find that out.
+	groups := append(prelude.Groups(), prelude.ModuleGroups()...)
+	for _, g := range groups {
 		var lines []prelude.Entry
 		for _, e := range g.Entries {
 			if prelude.Matches(e, query) {
@@ -834,7 +943,7 @@ func cmdVerbs(args []string) error {
 		fmt.Printf("no built-in matches %q\n", query)
 		return errReported
 	}
-	fmt.Printf("\n%s\n", st.Dim(fmt.Sprintf("%d of %d built-ins", shown, len(prelude.Values))))
+	fmt.Printf("\n%s\n", st.Dim(fmt.Sprintf("%d of %d built-ins", shown, len(prelude.AllValues()))))
 	return nil
 }
 

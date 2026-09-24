@@ -17,7 +17,11 @@ import (
 // (Tree a)` mentions itself. The passes are: names and arities, then field
 // types, then the Talents the types derive.
 func (c *checker) loadTypes(decls []*ast.TypeDecl) {
-	c.derived = map[string]types.TalentSet{}
+	// Not reset: a module loaded before this has already recorded what its own
+	// types derive, and those are not up for revision by the file's.
+	if c.derived == nil {
+		c.derived = map[string]types.TalentSet{}
+	}
 	if len(decls) == 0 {
 		return
 	}

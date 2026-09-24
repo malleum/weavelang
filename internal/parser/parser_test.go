@@ -90,7 +90,7 @@ func TestPipeChain(t *testing.T) {
 }
 
 func TestWhereParticleDesugarsToSift(t *testing.T) {
-	f := parseOK(t, "x is xs where even")
+	f := parseOK(t, "x is xs | sift even")
 	dumpEq(t, ast.DumpFile(f), `
 (decl x
   (clause
@@ -193,7 +193,7 @@ func TestBlockWithLocals(t *testing.T) {
 		"solve is",
 		"  weave nums is Source | lines",
 		"  channel big n is gt 100 n",
-		"  nums where big | len",
+		"  nums | sift big | len",
 	}, "\n")
 	f := parseOK(t, src)
 	dumpEq(t, ast.DumpFile(f), `
@@ -486,5 +486,101 @@ func TestAChannelStillNeedsAName(t *testing.T) {
 	}
 	if !strings.Contains(bag.String(), "expected a name after `channel`") {
 		t.Errorf("got:\n%s", bag)
+	}
+}
+
+// A bracket left open is reported at the bracket. "expected ), found newline"
+// with the caret on a blank line is true and no help at all: finding which of
+// the brackets above it was left open is the whole of the work.
+func TestAnUnclosedBracketIsReportedAtTheBracket(t *testing.T) {
+	cases := []struct{ name, src, says string }{
+		{"a paren", "x is add (mul 2 3 4\n\nx\n", "this ( is never closed"},
+		{"a thread", "x is [1 2 3\n\nx\n", "this [ is never closed"},
+		{"a web", "x is {\"a\" : 1\n\nx\n", "this { is never closed"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			bag := diag.New("test.weave", tc.src)
+			Parse(tc.src, bag)
+			got := bag.String()
+			if !strings.Contains(got, tc.says) {
+				t.Errorf("expected %q, got:\n%s", tc.says, got)
+			}
+			// And *first*. Layout is suspended inside brackets, so the parser
+			// cannot see that the line ended and goes on reading the lines
+			// below as more of the literal — which for a Web means it asks for
+			// a `:` that is not there. Those follow-on complaints are not worth
+			// suppressing at the price of a worse message for a genuinely
+			// missing `:`; what matters is that the first thing the reader sees
+			// is the bracket.
+			if first := strings.SplitN(got, "\n", 2)[0]; !strings.Contains(first, tc.says) {
+				t.Errorf("the bracket should be the first thing reported, got:\n%s", got)
+			}
+		})
+	}
+}
+
+// A punctuation word misspelt is still a word, so it arrives as a name and the
+// error used to read as though a name were the problem.
+func TestAMisspeltPunctuationWordIsNamed(t *testing.T) {
+	src := "f n is\n  ward n\n    0 give \"zero\"\n    _ gvies \"other\"\n\nf 1\n"
+	bag := diag.New("test.weave", src)
+	Parse(src, bag)
+	if got := bag.String(); !strings.Contains(got, "did you mean `gives`?") {
+		t.Errorf("expected the word suggested, got:\n%s", got)
+	}
+}
+
+// A `where` condition is one call so that the `is` after it can be found, and
+// a chain there is the first thing anyone writes. Saying the rule beats
+// reporting the `is` that went missing three tokens later — and the clause is
+// abandoned rather than producing a second complaint about the same line.
+func TestAChainInAGuardSaysTheRule(t *testing.T) {
+	src := "f n where n | gt 0 is \"yes\"\nf _ is \"no\"\n\nf 1\n"
+	bag := diag.New("test.weave", src)
+	Parse(src, bag)
+	got := bag.String()
+	if !strings.Contains(got, "one call, not a chain") {
+		t.Errorf("expected the rule, got:\n%s", got)
+	}
+	if strings.Contains(got, "expected is") {
+		t.Errorf("one mistake should not report twice:\n%s", got)
+	}
+}
+
+// A ward's arms are an indented block, and a block ends whatever it was part
+// of. Without that the juxtaposition around the ward went on reading arguments
+// past the dedent and took the *next top-level line* as one.
+//
+// The bad case is not the one that fails to compile. It is this:
+//
+//	pick2 n is ward n
+//	  0 gives (x gives add x 1)
+//	  _ gives (x gives mul x 2)
+//
+//	5
+//
+// The `5` was read as an argument to the ward, so the program had no output
+// expression left — and it compiled, ran, exited 0 and printed nothing.
+func TestABlockWardEndsTheApplicationAroundIt(t *testing.T) {
+	cases := []struct{ name, src string }{
+		{"the output is a literal", "g is ward 1\n  1 gives 7\n  _ gives 0\n\n5\n"},
+		{"the output is a name", "g is ward 1\n  1 gives 7\n  _ gives 0\n\ng\n"},
+		{"the arm body is a pipeline", "g is ward 1\n  1 gives [1, 2] | sum\n  _ gives 0\n\ng\n"},
+		{"the arms answer functions",
+			"pick2 n is ward n\n  0 gives (x gives add x 1)\n  _ gives (x gives mul x 2)\n\n5\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := parseOK(t, tc.src)
+			if len(f.Outputs) != 1 {
+				t.Fatalf("the output expression was swallowed: %d outputs\n%s",
+					len(f.Outputs), ast.Dump(f.Decls[0].Clauses[0].Body))
+			}
+			if _, isApp := f.Decls[0].Clauses[0].Body.(*ast.App); isApp {
+				t.Errorf("the ward is the whole body, not a call:\n%s",
+					ast.Dump(f.Decls[0].Clauses[0].Body))
+			}
+		})
 	}
 }

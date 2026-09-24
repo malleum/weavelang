@@ -1,0 +1,33 @@
+# Advent of Code 2025, day 1: a safe dial numbered 0 to 99, starting at 50.
+#
+# Part one counts the rotations that *end* pointing at 0. Part two counts every
+# click that passes over it, which is arithmetic rather than simulation: from a
+# position p, a rotation of d clicks crosses 0 once for every whole lap plus
+# one more if the first crossing is within reach.
+moves is Source through lines through sift (neq "" this)
+
+dist l is drop 1 l through earth else 0
+
+left l is starts "L" l
+
+# Where the dial ends up after one rotation. `mod` takes the sign of its
+# divisor, so a leftward turn lands back inside 0..99 with nothing added to it.
+after p l is mod (add p (pick (left l) (neg (dist l)) (dist l))) 100
+
+# How many clicks of this rotation land on 0. `firstHit` is how far the very
+# first crossing is; a dial already at 0 has to go all the way round to reach it
+# again, which is why it is 100 rather than 0.
+crossings p l is
+  weave gap is pick (left l) p (mod (neg p) 100)
+  weave firstHit is pick (eq 0 gap) 100 gap
+  weave d is dist l
+  pick (gt d firstHit) 0 (add 1 (div (sub d firstHit) 100))
+
+part1 is moves through scan after 50 through count (eq 0)
+
+# `priors` is one longer than the turns, so bonding the two pairs each turn with
+# the position it started from and drops the one left over.
+part2 is
+  bond (priors after 50 moves) moves as (crossings former latter) through sum
+
+[part1 part2] as air through join "\n"

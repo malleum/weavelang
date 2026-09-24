@@ -66,13 +66,15 @@ func Markdown(title, preamble string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n%s\n", title, preamble)
 
-	groups := Groups()
+	// A module's verbs get their own section, after the vocabulary every
+	// program has and marked as needing the word that brings them in.
+	groups := append(Groups(), ModuleGroups()...)
 
 	b.WriteString("\n## Contents\n\n")
 	for _, g := range groups {
 		fmt.Fprintf(&b, "- [%s](#%s) — %d\n", g.Name, anchor(g.Name), len(g.Entries))
 	}
-	fmt.Fprintf(&b, "- [Constructors](#constructors) — %d\n", len(Ctors))
+	fmt.Fprintf(&b, "- [Constructors](#constructors) — %d\n", len(AllCtors()))
 
 	for _, g := range groups {
 		fmt.Fprintf(&b, "\n## %s\n\n", g.Name)
@@ -87,7 +89,7 @@ func Markdown(title, preamble string) string {
 
 	b.WriteString("\n## Constructors\n\nHow a value of a built-in sum type is made, and how a pattern takes it apart.\n\n")
 	b.WriteString("| | | |\n|---|---|---|\n")
-	for _, c := range Ctors {
+	for _, c := range AllCtors() {
 		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", c.Name+" :: "+c.Sig, c.Owner, c.Doc)
 	}
 
@@ -102,7 +104,11 @@ func Markdown(title, preamble string) string {
 // groupDocs is the one line of prose each heading gets. Keeping it here rather
 // than on every entry means it is written once.
 var groupDocs = map[string]string{
-	"Input":     "Read once, whatever the program does with it.",
+	"Input": "Read once, whatever the program does with it.",
+	"Games": "**Needs `daes daemar` at the top of the file** — these are not in scope without it. " +
+		"The module owns the loop: you write a `step` and a `draw` that are ordinary pure functions, " +
+		"and one verb runs them. A `step` answers `Woven world` to carry on and `Gentled reason` to stop, " +
+		"and a screen is a `Pattern Glyph`, so `place` writes one cell and `warp` lays a whole screen out.",
 	"Sequences": "`Thread a`. A chain of these fuses into a single pass with no intermediate Thread, and one that can answer early — `seek`, `first`, `any`, `all` — stops the whole chain there.",
 	"Text":      "`Air`. Text is a `Bulk` type, so `len` counts its characters.",
 	"Absence and failure": "`Hold a` is `Held a | Stilled` and `Weaving a e` is `Woven a | Gentled e`. " +
@@ -127,10 +133,10 @@ func anchor(name string) string {
 // vocabulary and nothing else.
 func Names() []string {
 	out := make([]string, 0, len(Values)+len(Ctors))
-	for _, e := range Values {
+	for _, e := range AllValues() {
 		out = append(out, e.Name)
 	}
-	for _, c := range Ctors {
+	for _, c := range AllCtors() {
 		out = append(out, c.Name)
 	}
 	sort.Strings(out)

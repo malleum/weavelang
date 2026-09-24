@@ -1,0 +1,47 @@
+# Rain, in colour. Every cell is worked out from its knot and the frame number,
+# so the world is one Earth and nothing is carried between frames but a count —
+# which is what keeps a loop like this flat however long it runs.
+#
+# It also shows the other half of a `Glyph`: `glyph` takes a background as well
+# as a colour, where `paint` leaves whatever was behind alone.
+daes daemar
+
+height is 14
+
+breadth is 44
+
+# Each column falls at its own speed and starts at its own offset, both worked
+# out from the column rather than stored.
+speed c is add 1 (mod (mul c 7) 3)
+
+phase c is mod (mul c 13) 29
+
+# How far below the head of this column's drop a row is: 0 is the head itself,
+# and anything past the tail is not lit at all.
+depth r c f is mod (sub (add r (phase c)) (mul f (speed c))) 29
+
+hue d is
+  ward lte 3 d
+    Light  gives Bright Cyan
+    Shadow gives
+      ward lte 6 d
+        Light  gives Cyan
+        Shadow gives Blue
+
+look f k is
+  weave d is depth (row k) (col k) f
+  ward lte 8 d
+    Light  gives glyph '|' (hue d) Black
+    Shadow gives glyph ' ' Plain Black
+
+step f s is
+  ward gte 120 (tick s)
+    Light  gives Gentled "the rain stopped"
+    Shadow gives
+      ward otherwise Space (key s)
+        Escape gives Gentled "you went inside"
+        _      gives Woven (add f 1)
+
+draw f is warp (look f this) height breadth
+
+play 24 step draw 0

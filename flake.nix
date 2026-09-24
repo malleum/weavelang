@@ -72,6 +72,57 @@
           meta.description = "Weave in Neovim: every definition's value beside its line";
         };
 
+        # Everything mvim (github:malleum/nixos, mvim/) needs for Weave, shaped
+        # like a runtimepath directory: the plugin, the grammar under the name
+        # neovim looks it up by, and a server config. Named on $MVIM_RTP by the
+        # `aoc` dev shell below; see `:help $MVIM_RTP`.
+        mvim-weave = pkgs.symlinkJoin {
+          name = "mvim-weave";
+          # weave.nvim already carries lua/, plugin/, ftplugin/ and
+          # queries/weave/; only the parser has to be renamed into place.
+          paths = [
+            weave-nvim
+            (pkgs.linkFarm "weave-parser" [
+              {
+                name = "parser/weave.so";
+                path = "${tree-sitter-weave}/parser";
+              }
+            ])
+          ];
+          postBuild = ''
+            mkdir -p $out/lsp $out/plugin
+
+            # `weave` by bare name: the same dev shell that names this directory
+            # puts the compiler on PATH, and mvim starts a server only once its
+            # binary is there.
+            cat >$out/lsp/weave.lua <<'EOF'
+            return {
+              cmd = { "weave", "lsp" },
+              filetypes = { "weave" },
+              root_markers = { ".git" },
+            }
+            EOF
+
+            # Sourced after the plugin's own plugin/weave.lua (sorted), so the
+            # commands exist by the time this configures them. The language
+            # server is left to mvim -- lsp/weave.lua above is the same client,
+            # and two on one buffer is two sets of diagnostics.
+            cat >$out/plugin/zz-weave-mvim.lua <<'EOF'
+            require("weave").setup({
+              auto = true,
+              on_save = true,
+              lsp = false,
+              input_patterns = { "*.txt", "*.in", "*.input", "input*" },
+              timeout_ms = 5000,
+              prefix = "  = ",
+              highlight = "WeaveTrace",
+              max_width = 120,
+            })
+            EOF
+          '';
+          meta.description = "Weave support for mvim, as one runtimepath directory";
+        };
+
         default = weave;
       });
 
@@ -84,6 +135,14 @@
       });
 
       devShells = forAllSystems (system: pkgs: {
+        # For writing Weave, not for working on the compiler: the compiler as a
+        # binary, and editor support for mvim under $MVIM_RTP. Used by the
+        # Advent of Code repo, whose flake takes this shell whole.
+        aoc = pkgs.mkShell {
+          packages = [ self.packages.${system}.weave ];
+          MVIM_RTP = "${self.packages.${system}.mvim-weave}";
+        };
+
         default = pkgs.mkShell {
           packages = with pkgs; [
             go
@@ -103,7 +162,7 @@
       });
 
       checks = forAllSystems (system: pkgs: {
-        inherit (self.packages.${system}) weave tree-sitter-weave weave-nvim;
+        inherit (self.packages.${system}) weave tree-sitter-weave weave-nvim mvim-weave;
 
         tests = pkgs.stdenv.mkDerivation {
           name = "weave-tests";

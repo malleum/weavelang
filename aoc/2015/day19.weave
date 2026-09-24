@@ -1,0 +1,51 @@
+# Advent of Code 2015, day 19: Medicine for Rudolph.
+#
+# The input is two blocks: the replacements, then the molecule.
+
+rule line is
+  ward delve "{} => {}" line
+    Held [from to] gives [(from, to)]
+    _ gives []
+
+rules is
+  Source through blocks through first else "" through lines through spill rule
+
+molecule is Source through blocks through second else "" through scour
+
+# Every molecule one use of a rule makes: one for each place its left side is
+# found, overlapping places included.
+swap from to (before, after) is
+  before through weld to through weld (drop (len from) after)
+
+swaps (from, to) is
+  allmarks from molecule as (sever this molecule) as swap from to
+
+part1 is rules through spill swaps through uniq through len
+
+# Part two, by counting rather than searching. Every rule in the real input,
+# with X for any atom, is one of
+#
+# X => X X    X => X Rn X Ar    X => X Rn X Y X Ar    X => X Rn X Y X Y X Ar
+#
+# so weigh Rn and Ar as nothing and Y as minus one, and every rule adds exactly
+# one to a molecule's weight. (The example's rules are all X => X X, which holds
+# too.) Every way of making the medicine is then the same length: one step out of
+# `e`, and one more for each unit it weighs past what that first step made.
+atoms text is snares "e|[A-Z][a-z]?" text
+
+weight "Rn" is 0
+weight "Ar" is 0
+weight "Y" is neg 1
+weight _ is 1
+
+mass text is atoms text as weight through sum
+
+seed is
+  rules
+    through seek ((from, _) gives eq "e" from)
+    else ("e", "e")
+    through latter
+
+part2 is add 1 (sub (mass molecule) (mass seed))
+
+[part1 part2] as air through join "\n"

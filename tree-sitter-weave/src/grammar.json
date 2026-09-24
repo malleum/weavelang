@@ -15,6 +15,10 @@
       "members": [
         {
           "type": "SYMBOL",
+          "name": "use"
+        },
+        {
+          "type": "SYMBOL",
           "name": "signature"
         },
         {
@@ -28,6 +32,27 @@
         {
           "type": "SYMBOL",
           "name": "output"
+        }
+      ]
+    },
+    "use": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "daes"
+        },
+        {
+          "type": "FIELD",
+          "name": "name",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_newline"
         }
       ]
     },
@@ -73,8 +98,51 @@
                   "type": "CHOICE",
                   "members": [
                     {
-                      "type": "STRING",
-                      "value": "remember"
+                      "type": "CHOICE",
+                      "members": [
+                        {
+                          "type": "SEQ",
+                          "members": [
+                            {
+                              "type": "STRING",
+                              "value": "remember"
+                            },
+                            {
+                              "type": "CHOICE",
+                              "members": [
+                                {
+                                  "type": "STRING",
+                                  "value": "glimpse"
+                                },
+                                {
+                                  "type": "BLANK"
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "type": "SEQ",
+                          "members": [
+                            {
+                              "type": "STRING",
+                              "value": "glimpse"
+                            },
+                            {
+                              "type": "CHOICE",
+                              "members": [
+                                {
+                                  "type": "STRING",
+                                  "value": "remember"
+                                },
+                                {
+                                  "type": "BLANK"
+                                }
+                              ]
+                            }
+                          ]
+                        }
+                      ]
                     },
                     {
                       "type": "BLANK"
@@ -113,6 +181,18 @@
           ]
         },
         {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "guard"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
           "type": "SYMBOL",
           "name": "_is"
         },
@@ -130,15 +210,29 @@
       "type": "PREC_DYNAMIC",
       "value": -1,
       "content": {
-        "type": "SEQ",
+        "type": "CHOICE",
         "members": [
           {
-            "type": "SYMBOL",
-            "name": "_expression"
+            "type": "SEQ",
+            "members": [
+              {
+                "type": "SYMBOL",
+                "name": "_expression"
+              },
+              {
+                "type": "SYMBOL",
+                "name": "_newline"
+              }
+            ]
           },
           {
-            "type": "SYMBOL",
-            "name": "_newline"
+            "type": "ALIAS",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_ward_block"
+            },
+            "named": true,
+            "value": "ward"
           }
         ]
       }
@@ -291,6 +385,15 @@
               "name": "_dedent"
             }
           ]
+        },
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_ward_block"
+          },
+          "named": true,
+          "value": "ward"
         }
       ]
     },
@@ -457,10 +560,6 @@
                 {
                   "type": "STRING",
                   "value": "|"
-                },
-                {
-                  "type": "STRING",
-                  "value": "where"
                 },
                 {
                   "type": "STRING",
@@ -827,50 +926,72 @@
       ]
     },
     "_ward_block": {
-      "type": "SEQ",
-      "members": [
-        {
-          "type": "STRING",
-          "value": "ward"
-        },
-        {
-          "type": "FIELD",
-          "name": "subject",
-          "content": {
+      "type": "PREC_DYNAMIC",
+      "value": 2,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "ward"
+              },
+              {
+                "type": "STRING",
+                "value": "glimpse"
+              }
+            ]
+          },
+          {
+            "type": "FIELD",
+            "name": "subject",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_ward_subject"
+            }
+          },
+          {
             "type": "SYMBOL",
-            "name": "_expression"
-          }
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_indent"
-        },
-        {
-          "type": "REPEAT1",
-          "content": {
+            "name": "_indent"
+          },
+          {
+            "type": "REPEAT1",
+            "content": {
+              "type": "SYMBOL",
+              "name": "ward_arm"
+            }
+          },
+          {
             "type": "SYMBOL",
-            "name": "ward_arm"
+            "name": "_dedent"
           }
-        },
-        {
-          "type": "SYMBOL",
-          "name": "_dedent"
-        }
-      ]
+        ]
+      }
     },
     "_ward_inline": {
       "type": "SEQ",
       "members": [
         {
-          "type": "STRING",
-          "value": "ward"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "ward"
+            },
+            {
+              "type": "STRING",
+              "value": "glimpse"
+            }
+          ]
         },
         {
           "type": "FIELD",
           "name": "subject",
           "content": {
             "type": "SYMBOL",
-            "name": "_application_or_atom"
+            "name": "_ward_app_or_atom"
           }
         },
         {
@@ -882,6 +1003,120 @@
         }
       ]
     },
+    "_ward_subject": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_ward_pipeline"
+          },
+          "named": true,
+          "value": "pipeline"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "inline_let"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_ward_app_or_atom"
+        }
+      ]
+    },
+    "_ward_pipeline": {
+      "type": "PREC_LEFT",
+      "value": 0,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "SYMBOL",
+            "name": "_ward_subject"
+          },
+          {
+            "type": "FIELD",
+            "name": "particle",
+            "content": {
+              "type": "CHOICE",
+              "members": [
+                {
+                  "type": "STRING",
+                  "value": "|"
+                },
+                {
+                  "type": "STRING",
+                  "value": "as"
+                },
+                {
+                  "type": "STRING",
+                  "value": "through"
+                },
+                {
+                  "type": "STRING",
+                  "value": "else"
+                },
+                {
+                  "type": "STRING",
+                  "value": "failing"
+                }
+              ]
+            }
+          },
+          {
+            "type": "SYMBOL",
+            "name": "_application_or_atom"
+          }
+        ]
+      }
+    },
+    "_ward_app_or_atom": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "ALIAS",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_ward_application"
+          },
+          "named": true,
+          "value": "application"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_atom"
+        }
+      ]
+    },
+    "_ward_application": {
+      "type": "PREC_DYNAMIC",
+      "value": -1,
+      "content": {
+        "type": "SEQ",
+        "members": [
+          {
+            "type": "FIELD",
+            "name": "function",
+            "content": {
+              "type": "SYMBOL",
+              "name": "_atom"
+            }
+          },
+          {
+            "type": "FIELD",
+            "name": "arguments",
+            "content": {
+              "type": "REPEAT1",
+              "content": {
+                "type": "SYMBOL",
+                "name": "_atom"
+              }
+            }
+          }
+        ]
+      }
+    },
     "ward_arm": {
       "type": "SEQ",
       "members": [
@@ -892,6 +1127,18 @@
             "type": "SYMBOL",
             "name": "_pattern"
           }
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "guard"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
         },
         {
           "type": "CHOICE",
@@ -935,6 +1182,18 @@
           "type": "CHOICE",
           "members": [
             {
+              "type": "SYMBOL",
+              "name": "guard"
+            },
+            {
+              "type": "BLANK"
+            }
+          ]
+        },
+        {
+          "type": "CHOICE",
+          "members": [
+            {
               "type": "STRING",
               "value": ":"
             },
@@ -955,6 +1214,23 @@
         {
           "type": "STRING",
           "value": ")"
+        }
+      ]
+    },
+    "guard": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "where"
+        },
+        {
+          "type": "FIELD",
+          "name": "condition",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_application_or_atom"
+          }
         }
       ]
     },
@@ -1672,6 +1948,13 @@
     ],
     [
       "_ward_inline"
+    ],
+    [
+      "_ward_app_or_atom",
+      "_ward_application"
+    ],
+    [
+      "_ward_application"
     ]
   ],
   "precedences": [],

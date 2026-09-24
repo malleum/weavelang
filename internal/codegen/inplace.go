@@ -1,15 +1,17 @@
 package codegen
 
 import (
+	"fmt"
 	"strings"
 
 	"github.com/malleum/weave/internal/ast"
+	"github.com/malleum/weave/internal/token"
 	"github.com/malleum/weave/internal/types"
 )
 
 // In-place collection updates (SPEC.md section 13).
 //
-// `set g k v` returns a new grid, and the runtime honours that by copying the
+// `place g k v` returns a new grid, and the runtime honours that by copying the
 // whole cell array. In a loop that is quadratic: twenty thousand single-cell
 // updates to a 200x200 grid copy eight hundred million cells. `put w k v` and
 // `insert c x` have the same shape: they path-copy the trie, and a map built
@@ -31,7 +33,7 @@ import (
 //   - Dynamically, that the grid did not arrive already shared. The first call
 //     usually passes a grid the caller still holds — `step sheet 2000` hands
 //     over the memoised `sheet` — so the runtime marks a grid shared when it is
-//     built and owned only when it is the copy that `set` itself just made. The
+//     built and owned only when it is the copy that `place` itself just made. The
 //     first update in the loop copies; every later one writes through.
 //
 // The result is that a loop of updates costs one copy rather than one per turn,
@@ -51,7 +53,7 @@ type ownable struct {
 	arity int
 	// dataLast marks a collection whose verbs take it as their *last*
 	// argument rather than their first. That is the sequence convention, and
-	// what lets `mend i x xs` sit in a pipeline: `set g k v` names the grid
+	// what lets `mend i x xs` sit in a pipeline: `place g k v` names the grid
 	// first, `mend` names the Thread last.
 	dataLast bool
 	// also are further verbs that update the collection the same way, each
@@ -68,7 +70,7 @@ type ownable struct {
 // a *window* on the argument's array — `w_thread(t->items + k, …)` — so writing
 // through the original would be seen through the window. Three more hand the
 // argument itself straight back when there is nothing to do: `mend` and `twist`
-// at a position that is not there, `set` at a knot off the grid.
+// at a position that is not there, `place` at a knot off the grid.
 //
 // This replaced a per-type whitelist of about seventeen verbs. The whitelist
 // was the wrong shape: every verb it did not mention was refused, which is
@@ -82,7 +84,7 @@ var sharesStorage = map[string]bool{
 	"takewhile": true, "dropwhile": true, "chunk": true, "windows": true,
 	"cells": true,
 	// The argument itself, when the update had nowhere to go.
-	"mend": true, "twist": true, "set": true, "wind": true,
+	"mend": true, "twist": true, "place": true, "wind": true,
 }
 
 // ownableVerb is one more way to update a collection: the verb, the C function
@@ -109,11 +111,14 @@ func (o ownable) at(n int) int {
 
 var ownables = map[string]ownable{
 	types.PatternCon: {
-		update: "set", owned: "wp_set_owned", arity: 3,
+		update: "place", owned: "wp_place_owned", arity: 3,
 	},
 	types.WebCon: {
 		update: "put", owned: "wp_put_owned", arity: 3,
-		also: []ownableVerb{{"forget", "wp_forget_owned", 2}},
+		also: []ownableVerb{
+			{"forget", "wp_forget_owned", 2},
+			{"tend", "wp_tend_owned", 4},
+		},
 	},
 	// A Link's `slots` and `nodes` never change, so binding copies only the two
 	// int32 arrays — eight bytes a node. That makes the shared path cheap
@@ -152,6 +157,89 @@ func (g *gen) ownedParams(d *ast.Decl) []bool {
 	return out
 }
 
+// groupOwnedSlots reports which shared slots of a merged group of mutually tail
+// recursive definitions may be updated in place.
+//
+// This used to answer nothing at all — "proving a grid is threaded without
+// duplication would have to hold for every path through every member, not one
+// loop". It does have to, and that is the whole of it: the members are one loop
+// over one slot array, so slot i is the same C variable in every member, and a
+// jump between them rebinds it exactly as a self-call rebinds a parameter. The
+// proof is the same proof run once per member, and it holds for the group only
+// if it holds for all of them.
+//
+// What it was worth: a Web threaded through two mutually recursive functions
+// went 630 ms and 1102 MB to 9 ms and 10 MB, because without this every one of
+// the 400,000 turns path-copied the whole map.
+func (g *gen) groupOwnedSlots(members []*ast.Decl, width int) []bool {
+	out := make([]bool, width)
+	if g.opts.DisableInPlace || len(members) == 0 {
+		return out
+	}
+	byName := map[string]int{}
+	for _, d := range members {
+		byName[d.Name] = d.Arity()
+	}
+	for i := 0; i < width; i++ {
+		// Every member must hold the same kind of collection in this slot.
+		// A member that does not reach the slot at all cannot be trusted with
+		// it: it may be jumped to with the slot live and leave it alone.
+		kind := ""
+		fits := true
+		for _, d := range members {
+			kinds := g.ownableParams(d)
+			if i >= len(kinds) || kinds[i] == "" || (kind != "" && kinds[i] != kind) {
+				fits = false
+				break
+			}
+			kind = kinds[i]
+		}
+		if !fits {
+			continue
+		}
+		out[i] = g.slotIsSingleThreaded(members, byName, i, kind)
+	}
+	return out
+}
+
+// slotIsSingleThreaded runs the single-threading proof over one slot, in every
+// clause of every member of the group.
+func (g *gen) slotIsSingleThreaded(members []*ast.Decl, byName map[string]int, i int, con string) bool {
+	kind := ownables[con]
+	updated := false
+	for _, d := range members {
+		for _, cl := range d.Clauses {
+			if i >= len(cl.Params) {
+				return false
+			}
+			p, isVar := cl.Params[i].(*ast.PVar)
+			if !isVar {
+				// Destructured or ignored: no name to thread through, and
+				// nothing this clause could duplicate either.
+				continue
+			}
+			v := &visitor{g: g, con: con, name: p.Name, self: d.Name, group: byName,
+				index: i, arity: d.Arity(), kind: kind, twineAt: -1}
+			// A guard is read before the body and is not the answer, so it is
+			// walked out of tail position: naming the collection there is a
+			// read like any other, and handing it to something that keeps it
+			// fails the proof exactly as it would in the body.
+			if cl.Guard != nil && !v.walk(cl.Guard, false) {
+				g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+				return false
+			}
+			if !v.walk(cl.Body, true) {
+				g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+				return false
+			}
+			updated = updated || v.updated
+		}
+	}
+	// Worth nothing unless some clause writes: without an update the owned form
+	// is never emitted and the mark only costs a disown on the way out.
+	return updated
+}
+
 // ownableParams names, for each parameter, the collection type it holds, or the
 // empty string when it is not one that can be updated in place. w_disown must
 // never be applied to anything else.
@@ -177,8 +265,28 @@ func (g *gen) ownableParams(d *ast.Decl) []string {
 	return out
 }
 
+// isLoopCall reports whether a call goes back round the loop this parameter is
+// threaded through: the definition itself, or — for a group of mutually tail
+// recursive definitions compiled as one loop — any member of it.
+//
+// The group case is the same fact about one loop. The members share a slot
+// array, so parameter i of every member is the same C variable, and a jump
+// between them rebinds it exactly as a self-call does.
+func (v *visitor) isLoopCall(name string, argc int) bool {
+	if v.group != nil {
+		arity, member := v.group[name]
+		return member && argc == arity
+	}
+	return name == v.self && argc == v.arity
+}
+
 // paramIsSingleThreaded checks every clause for a use of parameter i that could
 // leave a second reference behind.
+//
+// When it refuses, it also says why, into g.opts.Why if anyone is listening.
+// The answer the compiler acts on is the bool; the explanation is for the
+// reader, who otherwise has to read the generated C to find out that a whole
+// buffer is being copied every turn. See `weave build -why`.
 func (g *gen) paramIsSingleThreaded(d *ast.Decl, i int, con string) bool {
 	kind := ownables[con]
 	updated := false
@@ -194,25 +302,59 @@ func (g *gen) paramIsSingleThreaded(d *ast.Decl, i int, con string) bool {
 			continue
 		}
 		v := &visitor{g: g, con: con, name: p.Name, self: d.Name, index: i, arity: d.Arity(), kind: kind, twineAt: -1}
+		if cl.Guard != nil && !v.walk(cl.Guard, false) {
+			g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+			return false
+		}
 		if !v.walk(cl.Body, true) {
+			g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
 			return false
 		}
 		updated = updated || v.updated
 	}
 
 	// Only worth anything if some clause actually updates the collection in its
-	// tail call; otherwise nothing would use the owned form.
+	// tail call; otherwise nothing would use the owned form. That is not a
+	// refusal and is not reported: there was nothing to gain.
 	return updated
+}
+
+// whyCopied records, for `weave build -why`, that a collection has to be copied
+// rather than written through, and where the mention that lost it is.
+//
+// A visitor with no blame refused nothing — the walk succeeded and the answer
+// was no for some other reason, most often that nothing updated the collection
+// at all, which costs nothing and is not worth a line.
+func (g *gen) whyCopied(v *visitor, format string, args ...any) {
+	if g.opts.Why == nil || v.blame == "" {
+		return
+	}
+	// One mention, one line. Several analyses walk the same body — a parameter
+	// is asked whether it can be written through and whether it can be taken
+	// over from the caller, and a fold's accumulator is asked twice more — so
+	// one lambda that captures the collection can lose it four times over.
+	// They are all the same sentence to the reader, and the same caret.
+	for _, seen := range g.opts.Why.All() {
+		if seen.Pos == v.blameP {
+			return
+		}
+	}
+	g.opts.Why.AddHint(v.blameP, v.blame, format, args...)
 }
 
 // visitor walks a clause body checking that `name` is used only in ways that
 // cannot leave another reference to it.
 type visitor struct {
-	g       *gen   // for the recorded types, and for which definitions are memoised
-	con     string // the collection's type constructor, e.g. types.ThreadCon
-	name    string // the parameter being traced
-	self    string // the enclosing definition
-	index   int    // which parameter it is
+	g    *gen   // for the recorded types, and for which definitions are memoised
+	con  string // the collection's type constructor, e.g. types.ThreadCon
+	name string // the parameter being traced
+	self string // the enclosing definition
+	// group is every member of a mutually tail-recursive set and its arity,
+	// when this parameter is threaded through the loop they were merged into.
+	// A call to any of them is the loop going round again. Nil for a plain
+	// self-recursive definition, where `self` and `arity` say the same thing.
+	group   map[string]int
+	index   int // which parameter it is
 	arity   int
 	kind    ownable // what sort of collection it is
 	updated bool    // a tail call updates it in place
@@ -223,6 +365,25 @@ type visitor struct {
 	// twineAt is the slot the collection occupies when the accumulator is a
 	// Twine of state, or -1 when the accumulator is the collection itself.
 	twineAt int
+	// unchangedOnly asks tailArgStaysPut a narrower question: whether every
+	// tail call hands the parameter back as it is, not merely updated.
+	unchangedOnly bool
+	// blame is the first mention that lost the collection, and where it is.
+	// Only `weave build -why` reads it: the analysis answers a bool, and this
+	// is what it would say if asked to explain the answer. The *first* refusal
+	// is kept because the walk goes outside-in and the innermost refusal is the
+	// one that names an expression the reader wrote.
+	blame  string
+	blameP token.Pos
+}
+
+// refuse records why the collection cannot be held, and answers false so that
+// it reads as the `return false` it replaces.
+func (v *visitor) refuse(pos token.Pos, format string, args ...any) bool {
+	if v.blame == "" {
+		v.blame, v.blameP = fmt.Sprintf(format, args...), pos
+	}
+	return false
 }
 
 // walk reports whether every use of the parameter in e is safe. tail says
@@ -236,7 +397,10 @@ func (v *visitor) walk(e ast.Expr, tail bool) bool {
 		// Returning the grid is allowed: it escapes to the caller, and codegen
 		// marks it shared on the way out. Anywhere else a bare mention copies
 		// the reference, which is what must not happen.
-		return tail
+		if !tail {
+			return v.refuse(e.P, "`%s` is named here, where a second reference to it could outlive the call", v.name)
+		}
+		return true
 
 	case *ast.IntLit, *ast.FloatLit, *ast.CharLit, *ast.TextLit, *ast.Ctor, *ast.Bad:
 		return true
@@ -256,10 +420,37 @@ func (v *visitor) walk(e ast.Expr, tail bool) bool {
 			ast.BindPatternVars(p, bound)
 		}
 		ast.FreeVars(e.Body, bound, free)
-		return !free[v.name]
+		if free[v.name] {
+			return v.refuse(e.P, "this lambda captures `%s`, and a closure can outlive the turn that made it", v.name)
+		}
+		return true
 
 	case *ast.Let:
-		for _, b := range e.Binds {
+		// A binding may *move* the collection rather than take a second
+		// reference to it. `weave rows2 is mend r c x rows` is the same
+		// single-threaded update as writing that call in the tail call's own
+		// argument, and it was refused only because the walk below sees `rows`
+		// named outside tail position — which is the right rule for a mention
+		// and the wrong one for a handover.
+		//
+		// What makes it a handover rather than a copy is that the old name is
+		// never read again. So the move is allowed exactly when nothing after
+		// this binding mentions it, and from there the collection *is* the new
+		// name: everything below traces that instead, on the same terms, so a
+		// second reference to `rows2` fails where a second reference to `rows`
+		// would have.
+		//
+		// The name is put back on the way out. A `weave` inside one arm of a
+		// ward must not rename the collection for the other arms.
+		saved := v.name
+		defer func() { v.name = saved }()
+
+		for i, b := range e.Binds {
+			if v.movesInto(b, e.Binds[i+1:], e.Body) {
+				v.updated = true
+				v.name = b.Name
+				continue
+			}
 			// Binding the grid to another name gives it a second owner.
 			if !v.walk(b.Value, false) {
 				return false
@@ -292,6 +483,9 @@ func (v *visitor) walk(e ast.Expr, tail bool) bool {
 			ast.BindPatternVars(arm.Pat, bound)
 			if bound[v.name] {
 				continue // shadowed in this arm
+			}
+			if arm.Guard != nil && !v.walk(arm.Guard, false) {
+				return false
 			}
 			if !v.walk(arm.Body, tail) {
 				return false
@@ -332,6 +526,67 @@ func (v *visitor) walk(e ast.Expr, tail bool) bool {
 		return true
 	}
 	return true
+}
+
+// walkEscaping walks one argument of a constructor the loop is answering with.
+//
+// What may name the collection here is exactly what codegen marks shared
+// there, and no more: the name itself, or another constructor holding it,
+// however deep they nest. See ctorEscape in tailcall.go — the two rules are
+// one rule, and they were not.
+//
+// The old rule was `walk(arg, true)`, which let tail position carry on down
+// through anything: `Held (pick c xs ys)` and `Held (Box xs)` both named the
+// collection in a place the walk called tail and codegen never reached, so the
+// Thread left the loop still owned and the next loop over it wrote through
+// what the caller was still holding. Both are now reads, which refuses the
+// bare mention. `Held xs` — the shape the permission was written for — is
+// unaffected, and `Held (Box xs)` is now allowed rather than wrong.
+func (v *visitor) walkEscaping(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.Var:
+		return v.walk(e, true)
+	case *ast.App:
+		if c, isCtor := e.Fn.(*ast.Ctor); isCtor && c.Name != "Source" {
+			for _, arg := range e.Args {
+				if !v.walkEscaping(arg) {
+					return false
+				}
+			}
+			return true
+		}
+	}
+	return v.walk(e, false)
+}
+
+// movesInto reports whether this binding hands the traced collection over
+// rather than taking a second reference to it: its value is an update of the
+// collection, and nothing after it mentions the old name.
+//
+// "Nothing after it" is asked of the remaining bindings and the body together,
+// and asked bluntly — a mention anywhere in them refuses the move, even one the
+// scoping rules would have shadowed. A handover is worth having when it is
+// obvious and not worth being clever about.
+func (v *visitor) movesInto(b *ast.Bind, rest []*ast.Bind, body ast.Expr) bool {
+	if b.Pat != nil || b.Name == "" || len(b.Params) > 0 || b.Name == v.name {
+		return false
+	}
+	if !v.isUpdateOf(b.Value) {
+		return false
+	}
+	for _, later := range rest {
+		if mentions(later.Value, v.name) {
+			return false
+		}
+	}
+	return !mentions(body, v.name)
+}
+
+// mentions reports whether a name occurs free anywhere in an expression.
+func mentions(e ast.Expr, name string) bool {
+	free := map[string]bool{}
+	ast.FreeVars(e, map[string]bool{}, free)
+	return free[name]
 }
 
 func (v *visitor) allSafe(es []ast.Expr) bool {
@@ -431,7 +686,7 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 	if tail && !v.fold {
 		if _, isCtor := e.Fn.(*ast.Ctor); isCtor {
 			for _, arg := range e.Args {
-				if !v.walk(arg, true) {
+				if !v.walkEscaping(arg) {
 					return false
 				}
 			}
@@ -441,13 +696,27 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 
 	// `pick` is the one builtin whose arguments are themselves in tail
 	// position, since only the taken branch runs — the same rule tailcall.go
-	// follows. Without this, a loop written `pick done acc (go (set …) …)`
+	// follows. Without this, a loop written `pick done acc (go (place …) …)`
 	// looks to the analysis like an update buried in an ordinary call, and
 	// copies on every turn while the `ward` spelling of the same loop does
 	// not.
-	if isVar && callee.Name == "pick" && len(e.Args) == 3 {
-		return v.walk(e.Args[0], false) &&
-			v.walk(e.Args[1], tail) && v.walk(e.Args[2], tail)
+	//
+	// The other verbs with a lazy argument leave it in tail position too; see
+	// lazyArgs.
+	if isVar && !v.g.defined(callee.Name) {
+		if first, lazyTail, lazy := lazyArgs(callee.Name, len(e.Args)); lazy {
+			for _, i := range first {
+				if !v.walk(e.Args[i], false) {
+					return false
+				}
+			}
+			for _, i := range lazyTail {
+				if !v.walk(e.Args[i], tail) {
+					return false
+				}
+			}
+			return true
+		}
 	}
 
 	// The self tail call may update the parameter in place, so long as this is
@@ -460,7 +729,7 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 	// see a write that, in the language, has not happened. That is why a read
 	// anywhere else in the body is fine and a read in a sibling argument is
 	// not: everything else runs first.
-	if tail && isVar && callee.Name == v.self && len(e.Args) == v.arity {
+	if tail && isVar && v.isLoopCall(callee.Name, len(e.Args)) {
 		updating := v.index < len(e.Args) && v.isUpdateOf(e.Args[v.index])
 		for i, arg := range e.Args {
 			if i == v.index {
@@ -486,7 +755,9 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 				free := map[string]bool{}
 				ast.FreeVars(arg, map[string]bool{}, free)
 				if free[v.name] {
-					return false
+					return v.refuse(arg.Pos(),
+						"this argument reads `%s` after the update beside it has already written through, "+
+							"so it would see a write that the program has not made yet", v.name)
 				}
 				continue
 			}
@@ -530,12 +801,16 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 		for i, a := range e.Args {
 			if held, isVar := a.(*ast.Var); isVar && held.Name == v.name {
 				if at >= 0 {
-					return false // named twice in one call
+					return v.refuse(a.Pos(), "`%s` is named twice in one call", v.name)
 				}
 				at = i
 			}
 		}
-		if v.resultIsClear(e, at >= 0) && v.readsAreSafe(e.Args, at) {
+		var held types.Type
+		if at >= 0 {
+			held = v.g.info.Types[e.Args[at]]
+		}
+		if v.resultIsClear(e, at >= 0, held) && v.readsAreSafe(e.Args, at) {
 			return true
 		}
 		// Otherwise this was not a read after all — the collection is in there
@@ -582,15 +857,67 @@ func (v *visitor) calleeCannotRetain(callee string) bool {
 // holding, and the walk of that lambda's body has already refused every way it
 // could hand the collection out. What is left is the closure outliving the
 // call, which needs the result to be, or to contain, a function.
-func (v *visitor) resultIsClear(e *ast.App, handedOver bool) bool {
+func (v *visitor) resultIsClear(e *ast.App, handedOver bool, held types.Type) bool {
 	t, known := v.g.info.Types[e]
 	if !known {
 		return false
 	}
 	if handedOver {
+		// The question is whether the result can *be* the collection, or hold
+		// it, and the collection's whole type is what answers that — not its
+		// type constructor. `rows as air` hands back a `Thread Air` from a
+		// `Thread Earth`: both are Threads, and no `Thread Earth` is anywhere in
+		// the answer, so the argument cannot have ended up in it. Asking only
+		// after the constructor refused every verb that returns a Thread at all,
+		// which is most of the ones a program reads a Thread with.
+		//
+		// It stays exactly as strict where it was doing work: `copies 3 g`,
+		// `weld [g] xs` and `put w k g` all have the collection's own type in
+		// their result, because that is what putting it inside something does.
+		if held != nil {
+			return !mentionsType(t, held)
+		}
 		return !mentionsCon(t, v.con)
 	}
 	return !carriesFn(t)
+}
+
+// mentionsType reports whether `want` occurs anywhere in t. Like mentionsCon it
+// answers yes for anything it cannot see into, since an unresolved variable
+// could be instantiated with the collection itself.
+func mentionsType(t, want types.Type) bool {
+	con, ok := types.Resolve(t).(*types.Con)
+	if !ok {
+		return true
+	}
+	if sameType(con, want) {
+		return true
+	}
+	for _, a := range con.Args {
+		if mentionsType(a, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// sameType compares two resolved types structurally. Anything not a concrete
+// constructor answers yes, so an unresolved variable is read as "it could be".
+func sameType(a, b types.Type) bool {
+	ca, aok := types.Resolve(a).(*types.Con)
+	cb, bok := types.Resolve(b).(*types.Con)
+	if !aok || !bok {
+		return true
+	}
+	if ca.Name != cb.Name || len(ca.Args) != len(cb.Args) {
+		return false
+	}
+	for i := range ca.Args {
+		if !sameType(ca.Args[i], cb.Args[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // carriesFn reports whether a function could be hiding anywhere in a type. It
@@ -676,12 +1003,26 @@ func (v *visitor) isUpdateVerbOf(e ast.Expr) bool {
 // isFoldOf reports whether e is a fold seeded with the traced collection whose
 // own accumulator is single-threaded in turn.
 func (v *visitor) isFoldOf(e ast.Expr) bool {
+	// A `Weaving` unwrapped back to the accumulator. `gentle` answers
+	// `Weaving b c` where `braid` answers `b`, so a gentle can only *be* the
+	// tail expression of a fold whose accumulator is itself a Weaving — which
+	// means the enclosing fold is a gentle too. Every other way of putting one
+	// in tail position goes through `rescue`, and this is that door.
+	if inner, ok := v.rescuedFold(e); ok {
+		e = inner
+	}
+
 	app, ok := e.(*ast.App)
 	if !ok || len(app.Args) != 3 {
 		return false
 	}
 	callee, ok := app.Fn.(*ast.Var)
-	if !ok || callee.Name != "braid" {
+	// `gentle` is `braid` that may stop, and its accumulator is threaded the
+	// same way: the step answers `Woven acc` to carry on, which walk already
+	// reads as this fold's tail position, and `Gentled x` to leave — where walk
+	// reads the payload as escaping, so a collection handed out there fails the
+	// proof exactly as it should.
+	if !ok || (callee.Name != "braid" && callee.Name != "gentle") {
 		return false
 	}
 	seed, ok := app.Args[1].(*ast.Var)
@@ -696,6 +1037,37 @@ func (v *visitor) isFoldOf(e ast.Expr) bool {
 		return false
 	}
 	return foldBodyIsSingleThreaded(v.g, v.con, app.Args[0], v.kind)
+}
+
+// rescuedFold unwraps `rescue d w`, however it is spelled, to the `w` inside —
+// but only when the default cannot be affected by writing through.
+//
+// The default is the whole of the condition, and it is not a tidiness rule.
+// `rescue d w` answers the fold's accumulator when the fold ran to the end and
+// `d` when it stopped early. Writing through means the accumulator's storage
+// has already been changed by the time the fold decides to stop — so a default
+// that *is* the traced collection, `gentle step t xs | rescue t`, would answer
+// a `t` the language says was never touched and the machine says was. That
+// reads as the natural way to write "if this item fails, keep what we had",
+// and it is exactly the shape that must be refused.
+//
+// A default that does not mention the collection is safe: whatever it is, the
+// collection is dead the moment it is chosen.
+func (v *visitor) rescuedFold(e ast.Expr) (ast.Expr, bool) {
+	app, ok := e.(*ast.App)
+	if !ok || len(app.Args) != 2 {
+		return nil, false
+	}
+	callee, ok := app.Fn.(*ast.Var)
+	if !ok || callee.Name != "rescue" {
+		return nil, false
+	}
+	free := map[string]bool{}
+	ast.FreeVars(app.Args[0], map[string]bool{}, free)
+	if free[v.name] {
+		return nil, false
+	}
+	return app.Args[1], true
 }
 
 // foldBodyIsSingleThreaded runs the same proof over a braid's step function.
@@ -720,7 +1092,11 @@ func foldBodyIsSingleThreaded(g *gen, con string, fn ast.Expr, kind ownable) boo
 		return false
 	}
 	inner := &visitor{g: g, con: con, name: acc.Name, kind: kind, fold: true, twineAt: -1}
-	return inner.walk(lam.Body, true) && inner.updated
+	if !inner.walk(lam.Body, true) {
+		g.whyCopied(inner, "this fold copies `%s` on every step instead of writing through it", acc.Name)
+		return false
+	}
+	return inner.updated
 }
 
 // inPlaceUpdate returns the C call for an update that may write through, when
@@ -752,6 +1128,9 @@ func (g *gen) inPlaceUpdate(b *body, arg ast.Expr, index int, sc *scope, ti *tai
 	}
 	if _, isTop := g.topFns[callee.Name]; isTop {
 		return "", false
+	}
+	if out, ok := g.updateInline(b, app, callee.Name, true, sc); ok {
+		return out, true
 	}
 	args := g.args(b, app.Args, sc)
 	return site.verb.owned + "(" + strings.Join(args, ", ") + ")", true
@@ -895,7 +1274,11 @@ func foldComponentIsSingleThreaded(g *gen, con string, kind ownable, name string
 		return false
 	}
 	v := &visitor{g: g, con: con, name: name, kind: kind, fold: true, twineAt: at}
-	return v.walk(lam.Body, true) && v.updated
+	if !v.walk(lam.Body, true) {
+		g.whyCopied(v, "this fold copies `%s` on every step instead of writing through it", name)
+		return false
+	}
+	return v.updated
 }
 
 // ownedUpdate compiles `put w k v` as a write-through when w is a variable the
@@ -909,6 +1292,9 @@ func (g *gen) ownedUpdate(b *body, e ast.Expr, sc *scope) (string, bool) {
 	app, site, ok := g.updatesOwned(e, sc)
 	if !ok {
 		return "", false
+	}
+	if out, ok := g.updateInline(b, app, site.verb.verb, true, sc); ok {
+		return out, true
 	}
 	args := g.args(b, app.Args, sc)
 	return site.verb.owned + "(" + strings.Join(args, ", ") + ")", true

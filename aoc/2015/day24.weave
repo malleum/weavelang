@@ -1,0 +1,40 @@
+# Advent of Code 2015, day 24: It Hangs in the Balance.
+#
+# The fewest packages come first, so group sizes are tried from one upwards
+# and the search stops at the first size that works. Among the groups of that
+# size, the smallest product wins. Heaviest first, which is what makes the
+# packing below quick to find a fit.
+
+packages is Source through earths through sort through unwind
+
+# Whether packages fit exactly into bins with `rooms` left in them: each goes
+# into some bin it fits. `any` stops at the first bin that works, and `and`
+# keeps a bin that is too small from being tried at all.
+packs _ [] is Light
+packs rooms [x ..rest] is
+  under (len rooms)
+    through any
+      (i gives
+        (and (gte x (nth i rooms else 0))
+          (packs (twist i (sub this x) rooms) rest)))
+
+# What is left once a group is loaded.
+leaves group is sift (x gives not (has x group)) packages
+
+# The groups of k packages that can go first when the load is split `parts`
+# ways: they weigh a share, and what is left packs into the other parts. The
+# packing is only tried on a group that weighs a share.
+firsts parts k is
+  weave share is div (sum packages) parts
+  combos k packages
+    through sift
+      (g gives
+        and (eq share (sum g)) (packs (copies (dec parts) share) (leaves g)))
+
+fewest parts k is
+  weave found is firsts parts k
+  pick (empty found) (fewest parts (inc k)) found
+
+entanglement parts is fewest parts 1 as prod through low else 0
+
+[entanglement 3, entanglement 4] as air through join "\n"

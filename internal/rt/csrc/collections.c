@@ -22,39 +22,67 @@
 
 // --------------------------------------------------------------------- hash
 
-// FNV-1a over a value's structure. It must agree with w_equal: values that
-// compare equal have to hash equal.
+// A hash over a value's structure, a word at a time. It must agree with
+// w_equal: values that compare equal have to hash equal.
+//
+// This was FNV-1a a byte at a time, which for a Web keyed on a Twine of two
+// names is some forty rounds of xor-and-multiply per lookup, tags included:
+// a third of Advent of Code 2015 day 13. Mixing a word per round is a fifth of
+// the work, and w_hash finishes with a full avalanche, since the trie reads the
+// hash five bits at a time from the bottom and a multiply alone leaves the low
+// bits depending only on the low bits of the input.
+static inline void hash_word(uint64_t *h, uint64_t w) {
+  *h = (*h ^ w) * 0x9E3779B97F4A7C15ULL;
+  *h ^= *h >> 29;
+}
+
 static void hash_bytes(uint64_t *h, const void *p, size_t n) {
   const unsigned char *b = (const unsigned char *)p;
-  for (size_t i = 0; i < n; i++) {
-    *h ^= b[i];
-    *h *= 1099511628211ULL;
+  size_t i = 0;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t w;
+    memcpy(&w, b + i, 8);
+    hash_word(h, w);
   }
+  uint64_t tail = 0;
+  memcpy(&tail, b + i, n - i);
+  // The length goes in with the tail, so "a" and "a\0" differ.
+  hash_word(h, tail ^ ((uint64_t)n << 56));
 }
 
 static void hash_value(uint64_t *h, Value v) {
-  hash_bytes(h, &v.tag, sizeof v.tag);
+  hash_word(h, (uint64_t)v.tag);
   switch (v.tag) {
   case W_EARTH:
-    hash_bytes(h, &v.earth, sizeof v.earth);
+    hash_word(h, (uint64_t)v.earth);
     break;
-  case W_WATER:
-    hash_bytes(h, &v.water, sizeof v.water);
-    break;
-  case W_FIRE:
-    hash_bytes(h, &v.fire, sizeof v.fire);
-    break;
-  case W_SPIRIT: {
-    unsigned char b = v.spirit ? 1 : 0;
-    hash_bytes(h, &b, 1);
+  case W_WATER: {
+    uint64_t w;
+    memcpy(&w, &v.water, sizeof w);
+    hash_word(h, w);
     break;
   }
+  case W_FIRE:
+    hash_word(h, (uint64_t)v.fire);
+    break;
+  case W_SPIRIT:
+    hash_word(h, v.spirit ? 1 : 0);
+    break;
   case W_KNOT:
-    hash_bytes(h, &v.knot, sizeof v.knot);
+    hash_word(h, ((uint64_t)(uint32_t)v.knot.row << 32) | (uint32_t)v.knot.col);
     break;
   case W_AIR: {
+    // The bytes are hashed once per text and the digest kept, so a Web keyed
+    // on names hashes each name once rather than on every lookup. Advent of
+    // Code 2015 day 13 spent a third of its time rehashing the same eight
+    // names. Equal texts have equal digests, which is all w_equal needs.
     WAir *a = (WAir *)v.obj;
-    hash_bytes(h, a->bytes, a->len);
+    if (a->hash == 0) {
+      uint64_t d = 14695981039346656037ULL;
+      hash_bytes(&d, a->bytes, a->len);
+      a->hash = d ? d : 1;
+    }
+    hash_word(h, a->hash);
     break;
   }
   case W_HOLD:
@@ -62,14 +90,13 @@ static void hash_value(uint64_t *h, Value v) {
       hash_value(h, w_hold_inner(v));
     break;
   case W_TWINE: {
-    WTwine *t = (WTwine *)v.obj;
-    for (size_t i = 0; i < t->len; i++)
-      hash_value(h, t->items[i]);
+    for (size_t i = 0, n = w_twine_len(v); i < n; i++)
+      hash_value(h, w_twine_at(v, i));
     break;
   }
   case W_DATA: {
     WData *d = (WData *)v.obj;
-    hash_bytes(h, &d->index, sizeof d->index);
+    hash_word(h, (uint64_t)d->index);
     for (uint32_t i = 0; i < d->nfields; i++)
       hash_value(h, d->fields[i]);
     break;
@@ -88,6 +115,12 @@ static void hash_value(uint64_t *h, Value v) {
 uint64_t w_hash(Value v) {
   uint64_t h = 14695981039346656037ULL;
   hash_value(&h, v);
+  // MurmurHash3's finaliser: every output bit depends on every input bit.
+  h ^= h >> 33;
+  h *= 0xff51afd7ed558ccdULL;
+  h ^= h >> 33;
+  h *= 0xc4ceb9fe1a85ec53ULL;
+  h ^= h >> 33;
   return h;
 }
 
@@ -1059,7 +1092,7 @@ Value w_web_put(Value web, Value key, Value val) {
 }
 
 // w_web_put_owned is `put` for a map the compiler has proved is not shared. It
-// mirrors wp_set_owned for grids: a map arrives shared, because the caller may
+// mirrors wp_place_owned for grids: a map arrives shared, because the caller may
 // still hold it, so the first insert in a loop copies and marks the copy owned,
 // and every later one writes through.
 Value w_web_put_owned(Value web, Value key, Value val) {
@@ -1436,10 +1469,8 @@ static Value web_collect(Value web, int which) {
       items[i] = c.val;
       break;
     default: {
-      Value *pair = (Value *)w_alloc(sizeof(Value) * 2);
-      pair[0] = c.key;
-      pair[1] = c.val;
-      items[i] = w_twine(pair, 2);
+            Value pair0 = c.key, pair1 = c.val;
+      items[i] = w_twine2(pair0, pair1);
       break;
     }
     }
@@ -1568,10 +1599,8 @@ Value w_taveren_pop(Value heap) {
   if (!h->root)
     return w_stilled();
   Value rest = heap_value(heap_merge(h->root->left, h->root->right), h->count - 1);
-  Value *pair = (Value *)w_alloc(sizeof(Value) * 2);
-  pair[0] = h->root->item;
-  pair[1] = rest;
-  return w_held(w_twine(pair, 2));
+    Value pair0 = h->root->item, pair1 = rest;
+  return w_held(w_twine2(pair0, pair1));
 }
 
 size_t w_taveren_size(Value heap) { return ((WHeap *)heap.obj)->count; }
@@ -1601,9 +1630,9 @@ static Heap *heap_merge_owned(Heap *a, Heap *b) {
   return a;
 }
 
-// ------------------------------------------------------------------ dijkstra
+// ---------------------------------------------------------------------- skim
 
-// dijkstra walks outwards from a start node, cheapest first, and returns the
+// skim walks outwards from a start node, cheapest first, and returns the
 // cost of reaching every node it can. `step` answers with the (cost, node)
 // pairs leading out of a node, so the caller describes the graph and never
 // builds one.
@@ -1616,7 +1645,7 @@ static Heap *heap_merge_owned(Heap *a, Heap *b) {
 // with no wrapper allocated per push, and settling a node writes through the
 // map instead of path-copying it. Over a 600x600 grid graph — 360,000 nodes —
 // that is 263 MB against the 2.2 GB it took when both were persistent.
-Value wp_dijkstra(Value step, Value start) {
+Value wp_skim(Value step, Value start) {
   Value dist = w_web_empty();
   dist.obj->rc = W_OWNED;
 
@@ -1647,4 +1676,100 @@ Value wp_dijkstra(Value step, Value start) {
   // It belongs to the caller now, who may keep it alongside anything they
   // build from it.
   return w_disown(dist);
+}
+
+// ------------------------------------------------------------ evacuation
+//
+// The two collections whose layouts only this file knows, copied out of a
+// region for a loop that carries them. See w_evac in weave.c. A node older
+// than the loop is kept where it is, so what a turn copies is only what the
+// turns since the last copy built: for a map updated each turn, the path each
+// update made, not the map.
+
+static Hamt *evac_hamt(WEvac *e, Hamt *h) {
+  if (!h || !w_evac_moves(e, h))
+    return h;
+  Hamt *seen = (Hamt *)w_evac_seen(e, h);
+  if (seen)
+    return seen;
+  size_t bytes = sizeof(Hamt) + sizeof(Slot) * h->cap;
+  Hamt *n = (Hamt *)w_evac_alloc(e, bytes);
+  w_evac_note(e, h, n);
+  memcpy(n, h, bytes);
+  // Shared from here on: an update through a copy must copy in turn.
+  n->owned = false;
+  for (uint32_t i = 0; i < h->nslots; i++) {
+    if (n->slots[i].is_node) {
+      n->slots[i].node = evac_hamt(e, h->slots[i].node);
+    } else {
+      n->slots[i].leaf.key = w_evac(e, h->slots[i].leaf.key);
+      n->slots[i].leaf.val = w_evac(e, h->slots[i].leaf.val);
+    }
+  }
+  return n;
+}
+
+// A flat table's arrays are taken from the system rather than the arena, so no
+// region ever reclaims them, and a packed one is only numbers. A boxed one can
+// hold pointers the turn made, so when its table is moving it is copied along
+// with them.
+static Flat *evac_flat(WEvac *e, Flat *f) {
+  if (!f || !w_evac_moves(e, f))
+    return f;
+  Flat *seen = (Flat *)w_evac_seen(e, f);
+  if (seen)
+    return seen;
+  Flat *n = (Flat *)w_evac_alloc(e, sizeof(Flat));
+  w_evac_note(e, f, n);
+  *n = *f;
+  if (f->cells) {
+    n->cells = (Cell *)w_evac_alloc(e, sizeof(Cell) * f->cap);
+    for (size_t i = 0; i < f->cap; i++) {
+      if (f->cells[i].key.tag == FLAT_FREE) {
+        n->cells[i] = f->cells[i];
+        continue;
+      }
+      n->cells[i].key = w_evac(e, f->cells[i].key);
+      n->cells[i].val = w_evac(e, f->cells[i].val);
+    }
+  }
+  return n;
+}
+
+Value w_evac_map(WEvac *e, Value v) {
+  WMap *m = map_of(v);
+  WMap *n = (WMap *)w_evac_alloc(e, sizeof(WMap));
+  w_evac_note(e, m, n);
+  *n = *m;
+  n->obj.rc = W_SHARED;
+  n->root = evac_hamt(e, m->root);
+  n->flat = evac_flat(e, m->flat);
+  v.obj = &n->obj;
+  return v;
+}
+
+static Heap *evac_heapnode(WEvac *e, Heap *h) {
+  if (!h || !w_evac_moves(e, h))
+    return h;
+  Heap *seen = (Heap *)w_evac_seen(e, h);
+  if (seen)
+    return seen;
+  Heap *n = (Heap *)w_evac_alloc(e, sizeof(Heap));
+  w_evac_note(e, h, n);
+  *n = *h;
+  n->item = w_evac(e, h->item);
+  n->left = evac_heapnode(e, h->left);
+  n->right = evac_heapnode(e, h->right);
+  return n;
+}
+
+Value w_evac_heap(WEvac *e, Value v) {
+  WHeap *h = (WHeap *)v.obj;
+  WHeap *n = (WHeap *)w_evac_alloc(e, sizeof(WHeap));
+  w_evac_note(e, h, n);
+  *n = *h;
+  n->obj.rc = W_SHARED;
+  n->root = evac_heapnode(e, h->root);
+  v.obj = &n->obj;
+  return v;
 }

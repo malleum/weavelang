@@ -1,0 +1,98 @@
+# Advent of Code 2015, day 22: Wizard Simulator 20XX.
+#
+# The cheapest win is a cheapest path: each fight between rounds is a place,
+# each spell is a road costing its mana, and the goal is any fight that is won.
+# `foretell` with a guess of nothing is Dijkstra.
+
+State is
+  State (me Earth) (mana Earth) (boss Earth) (shield Earth) (poison Earth) (recharge Earth)
+
+Fight is Going State | Won | Lost
+
+Spell is Missile | Drain | Shield | Poison | Recharge
+
+spells is [Missile Drain Shield Poison Recharge]
+
+price Missile is 53
+price Drain is 73
+price Shield is 113
+price Poison is 173
+price Recharge is 229
+
+# The start of anybody's turn: the effects act, and their timers run down.
+wane t is max 0 (dec t)
+
+tick s is
+  s
+    through twist mana (m gives pick (gt 0 (recharge s)) (add m 101) m)
+    through twist boss (b gives pick (gt 0 (poison s)) (sub b 3) b)
+    through twist shield wane
+    through twist poison wane
+    through twist recharge wane
+
+# The boss falling first is a win, even when I would have fallen too.
+resolve s where lte 0 (boss s) is Won
+resolve s where lte 0 (me s) is Lost
+resolve s is Going s
+
+# A fight still going goes on; one that is over stays over.
+onward step (Going s) is step s
+onward _ over is over
+
+# A spell can be cast when it is paid for and its effect is not running.
+idle Shield s is eq 0 (shield s)
+idle Poison s is eq 0 (poison s)
+idle Recharge s is eq 0 (recharge s)
+idle _ _ is Light
+
+castable s spell is and (gte (price spell) (mana s)) (idle spell s)
+
+conjure Missile s is s through twist boss (sub this 4)
+conjure Drain s is s through twist me (add 2) through twist boss (sub this 2)
+conjure Shield s is s through mend shield 6
+conjure Poison s is s through mend poison 6
+conjure Recharge s is s through mend recharge 5
+
+# The boss's turn. Shield counts if it was up when the turn began.
+blow damage s is
+  weave guard is pick (gt 0 (shield s)) 7 0
+  resolve (tick s)
+    through onward
+      (t gives
+        (t
+          through twist me (sub this (max 1 (sub damage guard)))
+          through resolve))
+
+# Every road out of a fight, from the start of my turn: on hard, I lose `wear`
+# hit points before anything else — so falling to it is a loss even if Poison
+# would have finished the boss — then the effects, a spell, and the reply.
+roads wear damage fight is
+  fight
+    through onward (s gives s through twist me (sub this wear) through resolve)
+    through onward (s gives resolve (tick s))
+    through choose damage
+
+choose _ Won is [(0, Won)]
+choose _ Lost is []
+choose damage (Going s) is
+  spells
+    through sift (castable s)
+    as
+      (spell gives
+        ( price spell
+        , s
+          through twist mana (sub this (price spell))
+          through conjure spell
+          through resolve
+          through onward (blow damage)
+        ))
+
+wizard wear [hp damage] is
+  foretell (roads wear damage) (_ gives 0) (Going (State 50 500 hp 0 0 0)) (eq Won)
+    else (0, [])
+    through (former)
+wizard _ _ is 0
+
+foe is Source through earths
+
+[wizard 0 foe, wizard 1 foe] as air through join "\n"

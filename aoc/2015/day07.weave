@@ -1,0 +1,52 @@
+# Advent of Code 2015, day 7: Some Assembly Required.
+#
+# The booklet says what drives each wire, so a wire's signal is worked out by
+# asking for the signals it depends on — and `remember` keeps each answer, since
+# a wire feeds many others and would otherwise be worked out over and over.
+
+Gate is
+  Wire Air
+  | Not Air
+  | And Air Air
+  | Or Air Air
+  | Lshift Air Air
+  | Rshift Air Air
+
+gate [x] is Wire x
+gate ["NOT" x] is Not x
+gate [x "AND" y] is And x y
+gate [x "OR" y] is Or x y
+gate [x "LSHIFT" y] is Lshift x y
+gate [x "RSHIFT" y] is Rshift x y
+gate _ is Wire "0"
+
+wiring line is
+  glimpse delve "{} -> {}" line
+    Held [from wire] gives (wire, gate (words from))
+
+circuit is Source through lines through glean wiring through web
+
+# A wire is sixteen bits, so a complement is cut back to them.
+bits is 65_535
+
+# `b` is what wire b is forced to, if anything: nothing in part one, and part
+# one's answer in part two. It is an argument, not a change to the circuit, so
+# that the memo tells the two runs apart.
+remember signal (Held n) "b" is n
+signal b w is
+  ward get circuit w else Wire "0"
+    Wire x     gives value b x
+    Not x      gives band bits (bnot (value b x))
+    And x y    gives band (value b x) (value b y)
+    Or x y     gives bor (value b x) (value b y)
+    Lshift x n gives band bits (shl (value b n) (value b x))
+    Rshift x n gives shr (value b n) (value b x)
+
+# An operand is a number or the name of a wire.
+value b x is earth x else signal b x
+
+part1 is signal Stilled "a"
+
+part2 is signal (Held part1) "a"
+
+[part1 part2] as air through join "\n"

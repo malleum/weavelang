@@ -111,7 +111,7 @@ len held
 		t.Fatalf("the report had no rows:\n%s", report)
 	}
 	if !strings.HasPrefix(rows[0], "collections.c:") {
-		t.Errorf("the biggest holding was %q, want a flat table in collections.c\n%s",
+		t.Errorf("the biggest holding was %q, want a unravel table in collections.c\n%s",
 			rows[0], report)
 	}
 }

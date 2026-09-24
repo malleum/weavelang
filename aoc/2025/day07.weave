@@ -1,0 +1,51 @@
+# Advent of Code 2025, day 7: a beam falls from S down a manifold of splitters.
+# A splitter stops the beam and starts two more, one to each side.
+#
+# Both parts sweep the grid one row at a time, and neither ever needs a row it
+# has already passed. Part one carries the set of columns a beam is falling
+# down and counts the splitters hit; part two carries how many timelines are
+# falling down each column, which is the same sweep with a count in place of a
+# set — so a Web of column to weight does for both, with part one's weights all
+# being one.
+sheet is Source through pattern
+
+wide is cols sheet
+
+tall is rows sheet
+
+start is sited sheet 'S' else knot 0 0
+
+startCol is col start
+
+splitter r c is eq (Held '^') (cell sheet (knot r c))
+
+# One row of the sweep. `live` maps a column to the weight falling down it;
+# every beam meeting a splitter is replaced by one on each side, and the
+# weights of beams that land on the same column add up.
+#
+# `hits` counts the splitters struck, which is what part one asks for.
+after r live is
+  live
+    through items
+    through spill
+      ((c, w) gives pick (splitter r c) [(sub c 1, w) (add c 1, w)] [(c, w)])
+    through braid (next (c, w) gives tend next c 0 (add w)) (web [])
+
+struck r live is live through keys through count (splitter r this)
+
+# The sweep proper: `r` is the row about to be entered.
+sweep r live hits is
+  pick (gte tall r) (hits, live)
+    (sweep (add r 1) (after r live) (add hits (struck r live)))
+
+# A column outside the manifold has lost its beam, so the sweep never has to
+# widen. Splitters on the edge would drop a beam off the side, which the grid
+# lookup already reports as no splitter at all.
+run is sweep 0 (put (web []) startCol 1) 0
+
+part1 is run through (former)
+
+# The timelines are the weights still falling when the beam leaves the bottom.
+part2 is run through (latter) through vals through sum
+
+[part1 part2] as air through join "\n"

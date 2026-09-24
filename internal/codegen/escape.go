@@ -69,9 +69,9 @@ func carriesThread(t types.Type) bool {
 // is `mend`, which hands back the Thread it was given when the position is not
 // there.
 var freshThread = map[string]bool{
-	"bend": true, "sift": true, "cull": true, "zip": true, "zipwith": true,
-	"rev": true, "weld": true, "plait": true,
-	"sort": true, "sortby": true, "flat": true, "uniq": true,
+	"bend": true, "sift": true, "cull": true, "bond": true, "meld": true,
+	"unwind": true, "weld": true, "plait": true,
+	"sort": true, "sortby": true, "unravel": true, "uniq": true,
 	"lines": true, "words": true, "fires": true, "split": true, "splitOn": true,
 	"earths": true, "spans": true, "waters": true, "sparks": true, "digits": true,
 	"keys": true, "vals": true, "items": true, "members": true,
@@ -204,6 +204,9 @@ func (g *gen) usesAreSafe(name string, rest []*ast.Bind, body ast.Expr) bool {
 		case *ast.Ward:
 			walk(e.Subject, false)
 			for _, arm := range e.Arms {
+				if arm.Guard != nil {
+					walk(arm.Guard, false)
+				}
 				walk(arm.Body, false)
 			}
 		case *ast.ThreadLit:
@@ -226,4 +229,80 @@ func (g *gen) usesAreSafe(name string, rest []*ast.Bind, body ast.Expr) bool {
 	}
 	walk(body, false)
 	return safe
+}
+
+// ---------------------------------------------- a buffer with nobody to name it
+
+// The release above frees `weave` bindings, which means it only ever frees a
+// Thread somebody gave a name to. The commonest intermediate in a Weave program
+// has no name at all: it is the array a chain builds when the verb it feeds is
+// not one the loop can fuse into. `hi | meld f lo | unwind` builds a whole
+// Thread for `unwind` to read once and copy, and then nothing can reach it ever
+// again — and on Advent of Code 2024 day 22 that one line was 60.9 MB, two
+// thousand buffers of a buyer's working set apiece.
+//
+// So the buffer is bound to a temporary, the call is made, and the temporary is
+// handed straight back. Right after the call rather than at the return, because
+// the point is a loop: a site inside one has to give this turn's buffer back
+// before the next turn asks for storage, and a release at the return would free
+// the last of them and leak the rest.
+//
+// What has to be true is that **the call's result cannot reach the argument's
+// array**, and there are two ways to know it. Either the result cannot hold a
+// Thread at all, which the type says and needs no list; or the verb is one of
+// the few below, each of which was read in prelude.c and allocates its result
+// outright.
+//
+// The list is separate from freshThread above, and reaching for that one here
+// would compile a use-after-free. It answers "does this verb allocate the array
+// it returns", which is a different question: `chunks` and `windows` are both in
+// it and both build their *elements* as `w_thread(t->items + i, len)`, windows
+// straight into the argument. Freeing what they were given would leave every
+// element of the answer pointing into freed storage.
+
+// allocatesFreshResult names the verbs whose Thread result is a freshly
+// allocated array with no window on the argument anywhere inside it. Each one
+// was read in prelude.c: they all copy element by element, or memcpy, into
+// storage of their own.
+var allocatesFreshResult = map[string]bool{
+	"unwind": true, // reverses into a new array, packed or boxed
+	"sort":   true, // memcpy then sort in place, on a copy
+	"sortby": true, // builds its answer in a PBuf
+	"uniq":   true, // pushes the ones it keeps into a PBuf
+}
+
+// throwawayArgs reports which arguments of a builtin call are Threads that were
+// allocated for this call and can be handed back the moment it returns.
+func (g *gen) throwawayArgs(e *ast.App, callee string, sc *scope) []int {
+	if g.opts.DisableRelease || len(e.Args) == 0 {
+		return nil
+	}
+	// A verb that hands back a window on what it was given keeps the argument's
+	// array alive inside its own result, whatever the result's type says. Those
+	// are named in one place already.
+	if sharesStorage[callee] {
+		return nil
+	}
+	// Either the result cannot carry a Thread, or the verb is known to build
+	// its own. Anything else may be handing the argument's array straight back.
+	if t, ok := g.info.Types[e]; !ok || carriesThread(t) {
+		if !allocatesFreshResult[callee] {
+			return nil
+		}
+	}
+	var out []int
+	for i, a := range e.Args {
+		if !g.freshArray(a) {
+			continue
+		}
+		at, known := g.info.Types[a]
+		if !known {
+			continue
+		}
+		if con, isCon := types.Resolve(at).(*types.Con); !isCon || con.Name != types.ThreadCon {
+			continue
+		}
+		out = append(out, i)
+	}
+	return out
 }

@@ -171,3 +171,25 @@ pick2 Red
 		t.Errorf("pick2 :: %s", got)
 	}
 }
+
+// A type with one constructor may name its fields, and each name reads its
+// field and lets `mend` and `twist` change it, the way they change a position
+// in a Thread.
+func TestNamedFields(t *testing.T) {
+	info := ok(t, `
+State a is State (mana Earth) (tag a)
+s is State 5 "x" | mend mana 7 | twist tag (weld "y")
+mana s
+`)
+	if got := declType(t, info, "mana"); got != "State a -> Earth" {
+		t.Errorf("mana :: %s", got)
+	}
+	if got := declType(t, info, "s"); got != "State Air" {
+		t.Errorf("s :: %s", got)
+	}
+	// A local of the same name is the local, and `mend` its ordinary self.
+	ok(t, "State is State (mana Earth)\nf mana is mend mana 9 [1 2 3]\nf 0\n")
+	fails(t, "Bad is A (x Earth) | B\nA 1\n", "a named field needs a type with one constructor")
+	fails(t, "T is T (x Earth)\nx is 3\nx\n", "`x` is both a field and a definition")
+	fails(t, "T is T (x Earth)\nU is U (x Earth)\n0\n", "there is already a field called `x`")
+}

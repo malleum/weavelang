@@ -112,6 +112,23 @@ func Build() Page {
 		p.Groups = append(p.Groups, grp)
 	}
 
+	// A module's verbs go in the reference under their own heading, and are
+	// deliberately *not* counted: "Weave has N verbs" is about the vocabulary
+	// every program has, and these are behind a word.
+	for _, g := range prelude.ModuleGroups() {
+		grp := Group{Name: g.Name, Slug: anchor(g.Name), Note: groupGlosses[g.Name]}
+		for _, e := range g.Entries {
+			v := Verb{
+				Name: e.Name, Sig: e.Sig, Where: e.Where, Doc: e.Doc,
+				Gloss: glossOf(e.Name, e.Group), Group: e.Group,
+			}
+			v.Search = strings.ToLower(strings.Join(
+				[]string{v.Name, v.Sig, v.Where, v.Doc, v.Gloss, v.Group}, " "))
+			grp.Verbs = append(grp.Verbs, v)
+		}
+		p.Groups = append(p.Groups, grp)
+	}
+
 	p.Shapes = shapes()
 	p.Words = words()
 	p.Talent = talents()
@@ -189,7 +206,7 @@ func renderProse(s string) template.HTML {
 func shapes() []Shape {
 	byOwner := map[string][]Ctor{}
 	order := []string{}
-	for _, c := range prelude.Ctors {
+	for _, c := range prelude.AllCtors() {
 		if _, seen := byOwner[c.Owner]; !seen {
 			order = append(order, c.Owner)
 		}
@@ -251,7 +268,25 @@ func Gloss(name string) string {
 var (
 	glossIndexOnce sync.Once
 	glossIndex     map[string]string
+
+	shapeIndexOnce sync.Once
+	shapeIndex     map[string]Shape
 )
+
+// ShapeOf answers what is known about a built-in type: what it is for, and how
+// a value of it is built. An editor asked about `Thread` or `Glyph` has had
+// nothing to say until now, which is the one kind of name in a Weave program
+// that a reader is most likely to be meeting for the first time.
+func ShapeOf(name string) (Shape, bool) {
+	shapeIndexOnce.Do(func() {
+		shapeIndex = map[string]Shape{}
+		for _, s := range Build().Shapes {
+			shapeIndex[s.Name] = s
+		}
+	})
+	s, ok := shapeIndex[name]
+	return s, ok
+}
 
 func buildGlossIndex() {
 	p := Build()

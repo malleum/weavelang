@@ -26,6 +26,16 @@ type Node interface {
 
 // File is one parsed .weave source file.
 type File struct {
+	// Uses are the built-in modules the file asked for, in source order.
+	//
+	// A module is not Weave code and is not a file: it is a name for a set of
+	// verbs and types the compiler already holds and does not put in scope
+	// unless asked. `daes daemar` at the top of a file is the whole of it. The
+	// vocabulary is kept behind a word because it is not free — the game verbs
+	// leave the process, take the terminal apart and put it back, and a program
+	// that has not said it wants that should not be able to reach them by
+	// spelling one right.
+	Uses []*Use
 	// Types are the sum types the file declares, in source order.
 	Types []*TypeDecl
 	Decls []*Decl
@@ -44,6 +54,16 @@ func (f *File) Output() Expr {
 	}
 	return f.Outputs[len(f.Outputs)-1]
 }
+
+// Use is one `daes NAME` line.
+type Use struct {
+	Name    string
+	NamePos token.Pos
+	// P is the `daes` itself, for the diagnostic that reports an unknown one.
+	P token.Pos
+}
+
+func (u *Use) Pos() token.Pos { return u.P }
 
 // TypeDecl declares a sum type and its constructors:
 //
@@ -68,6 +88,19 @@ type CtorDecl struct {
 	Name    string
 	NamePos token.Pos
 	Fields  []*TypeExpr
+	// FieldNames holds, beside each field, the name it was given when it was
+	// written `(name Type)`, and "" for a field written by position only. It
+	// is nil when no field has a name. See ExpandFields.
+	FieldNames []string
+	FieldPos   []token.Pos
+}
+
+// FieldName is the name of field i, or "".
+func (d *CtorDecl) FieldName(i int) string {
+	if i < len(d.FieldNames) {
+		return d.FieldNames[i]
+	}
+	return ""
 }
 
 func (d *CtorDecl) Pos() token.Pos { return d.NamePos }
@@ -88,6 +121,13 @@ type Decl struct {
 	// its results are kept, keyed on the arguments, so a call that repeats
 	// costs a lookup. It is a property of the definition, not of one clause.
 	Memo bool
+	// Glimpse records that the definition was written `glimpse name ... is
+	// ...`: its clauses cover what they care about and it answers a `Hold` of
+	// what they give, `Stilled` where none of them match. It is `glimpse` the
+	// ward wearing the other hat, and like `remember` it is a property of the
+	// definition rather than of one clause. ExpandGlimpses rewrites it away
+	// before the checker sees it.
+	Glimpse bool
 	// Pat is set when the definition takes its value apart rather than naming
 	// it: `(width, height) is dimsOf Source`. Name is then a name no source can
 	// spell, holding the value itself, and ExpandPatterns turns the definition
@@ -113,9 +153,25 @@ func (d *Decl) Arity() int {
 
 // Clause is one equation of a declaration.
 type Clause struct {
-	Params  []Pattern
+	Params []Pattern
+	// Guard is the `where` condition, if one was written. The clause is taken
+	// only when its patterns match *and* the guard answers Light; otherwise the
+	// next clause is tried, exactly as a pattern that did not match. The guard
+	// is read in the scope the patterns bind, since naming what they bound is
+	// the whole point of it.
+	//
+	// A guarded clause never counts towards covering the argument: the checker
+	// cannot evaluate a condition, so it cannot know the guard is ever true.
+	// That is what keeps "every clause set is exhaustive" true rather than
+	// hopeful — see check's coverage.
+	Guard   Expr
 	Body    Expr
 	ClauseP token.Pos
+	// Fallback marks the catch-all clause ExpandGlimpses adds to a `glimpse`
+	// definition, and means what the same field on an Arm means: a clause set
+	// that happens to cover everything would otherwise have it reported as one
+	// that can never match.
+	Fallback bool
 }
 
 func (c *Clause) Pos() token.Pos { return c.ClauseP }
@@ -211,6 +267,11 @@ type Let struct {
 	// Via is set when the Let came from a pipeline stage holding a `_`, and
 	// records which particle wrote it. Only the formatter reads it.
 	Via string
+	// Inline records that it was written `weave a is 1 into body`, on one line,
+	// rather than as a block. The two are the same Let and neither is more
+	// canonical, so the formatter keeps whichever was written for as long as it
+	// fits — the same courtesy Ward.Inline buys a one-line ward.
+	Inline bool
 }
 
 // Ward is a pattern match. The compiler checks that Arms are exhaustive.
@@ -229,13 +290,28 @@ type Ward struct {
 	// its value apart. Nobody wrote it, so a diagnostic about it has to name
 	// what was written instead.
 	Binding bool
+	// Glimpse marks a ward written `glimpse`, which answers a `Hold` of what
+	// its arms give rather than covering every case. ExpandGlimpses rewrites it
+	// into an ordinary Ward before the checker sees it; only the parser sets
+	// this and only the formatter reads it afterwards, so that what was written
+	// is what is printed back.
+	Glimpse bool
 }
 
 // Arm is one `pattern : expression` case of a Ward.
 type Arm struct {
-	Pat  Pattern
-	Body Expr
-	P    token.Pos
+	Pat Pattern
+	// Guard is the arm's `where` condition, and reads exactly as a clause's:
+	// the arm is taken only if the pattern matches and the guard is Light, and
+	// a guarded arm covers nothing.
+	Guard Expr
+	Body  Expr
+	P     token.Pos
+	// Fallback marks the `_ : Stilled` arm ExpandGlimpses adds. A `glimpse`
+	// that happens to cover every case would otherwise have this reported as an
+	// arm that can never match — blaming a line nobody wrote for being the
+	// thing `glimpse` exists to supply.
+	Fallback bool
 }
 
 func (a *Arm) Pos() token.Pos { return a.P }
@@ -244,6 +320,9 @@ func (a *Arm) Pos() token.Pos { return a.P }
 type ThreadLit struct {
 	Elems []Expr
 	P     token.Pos
+	// Atoms records that it was written without a comma, so that each word
+	// is an element of its own: `[add n 1]` is three.
+	Atoms bool
 }
 
 // TwineLit is a tuple literal, `(1, "a")`.
@@ -541,6 +620,9 @@ func dump(sb *strings.Builder, n Node, depth int) {
 		if n.Memo {
 			line("  (remember)")
 		}
+		if n.Glimpse {
+			line("  (glimpse)")
+		}
 		if n.Sig != nil {
 			line("  (sig %s)", typeString(n.Sig))
 		}
@@ -756,6 +838,9 @@ func FreeVars(e Expr, bound map[string]bool, out map[string]bool) {
 		for _, arm := range e.Arms {
 			inner := copySet(bound)
 			BindPatternVars(arm.Pat, inner)
+			if arm.Guard != nil {
+				FreeVars(arm.Guard, inner, out)
+			}
 			FreeVars(arm.Body, inner, out)
 		}
 

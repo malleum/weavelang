@@ -77,6 +77,7 @@ func cmdTest(args []string) error {
 			failed += len(cases)
 			continue
 		}
+		warn(bag)
 
 		for _, c := range cases {
 			ok, got, err := runCase(res.Executable, c)

@@ -42,7 +42,7 @@ type lexer struct {
 	// Tracking for the layout rule below: whether the logical line just ended
 	// was one that opens a block.
 	lastKind token.Kind // last significant token of the current logical line
-	hasWard  bool       // the current logical line contains a top-level `ward`
+	hasWard  bool       // the current line has a top-level `ward` or `glimpse`
 	prevKind token.Kind // the same, for the line that just ended
 	prevWard bool
 }
@@ -189,14 +189,14 @@ func (l *lexer) applyIndent(width, lineStart int) {
 
 // prevOpensBlock reports whether the logical line that just ended is one that
 // introduces an indented block: a binding (`... is`), a ward arm (`... :`), or
-// the `ward` line whose arms follow.
+// the `ward` or `glimpse` line whose arms follow.
 func (l *lexer) prevOpensBlock() bool {
 	return l.prevKind == token.Is || l.prevKind == token.Colon || l.prevWard
 }
 
 // continuationWords are the infix particles that may open a continuation line,
 // alongside the pipeline symbol itself.
-var continuationWords = []string{"where", "as", "through", "else", "failing"}
+var continuationWords = []string{"as", "through", "else", "failing"}
 
 // CompletionKeywords is the reserved words worth offering in an editor, read
 // from the token table so that a word cannot be reserved without the editor
@@ -279,7 +279,7 @@ func (l *lexer) scanToken() {
 	c := l.peek()
 
 	switch {
-	case isDigit(c):
+	case isdigit(c):
 		l.scanNumber(pos)
 		return
 	case c == '_' && !isIdentRune(l.peekAt(1)):
@@ -375,15 +375,15 @@ func (l *lexer) scanIdent(pos token.Pos) {
 
 func (l *lexer) scanNumber(pos token.Pos) {
 	start := l.off
-	for !l.eof() && (isDigit(l.peek()) || l.peek() == '_') {
+	for !l.eof() && (isdigit(l.peek()) || l.peek() == '_') {
 		l.advance()
 	}
 	isFloat := false
 	// A '.' is only a decimal point when a digit follows it.
-	if !l.eof() && l.peek() == '.' && isDigit(l.peekAt(1)) {
+	if !l.eof() && l.peek() == '.' && isdigit(l.peekAt(1)) {
 		isFloat = true
 		l.advance()
-		for !l.eof() && (isDigit(l.peek()) || l.peek() == '_') {
+		for !l.eof() && (isdigit(l.peek()) || l.peek() == '_') {
 			l.advance()
 		}
 	}
@@ -517,7 +517,10 @@ func (l *lexer) push(t token.Token) {
 	default:
 		l.emitted = true
 		l.lastKind = t.Kind
-		if t.Kind == token.Ward && l.depth == 0 {
+		// `glimpse` opens a block of arms exactly as `ward` does — it is the
+		// same form, differing only in what the arms mean — so the layout rule
+		// has to know both or the indented form of one of them does not parse.
+		if (t.Kind == token.Ward || t.Kind == token.Glimpse) && l.depth == 0 {
 			l.hasWard = true
 		}
 	}
@@ -560,7 +563,7 @@ func (l *lexer) advanceRune(r rune) {
 	l.col++
 }
 
-func isDigit(c byte) bool      { return c >= '0' && c <= '9' }
-func isIdentStart(c byte) bool { return c == '_' || c >= utf8.RuneSelf || isAlpha(c) }
-func isIdentRune(c byte) bool  { return isIdentStart(c) || isDigit(c) }
-func isAlpha(c byte) bool      { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }
+func isdigit(c byte) bool      { return c >= '0' && c <= '9' }
+func isIdentStart(c byte) bool { return c == '_' || c >= utf8.RuneSelf || isalpha(c) }
+func isIdentRune(c byte) bool  { return isIdentStart(c) || isdigit(c) }
+func isalpha(c byte) bool      { return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' }

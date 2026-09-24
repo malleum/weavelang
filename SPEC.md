@@ -2,7 +2,8 @@
 
 Weave is a strict, functional, statically-typed language for solving Advent of
 Code with minimal syntax and One-Power-themed vocabulary. It compiles to C
-(`clang -O3`) with reference-counted memory and opportunistic in-place mutation.
+(`clang -O3`), with an arena, compile-time freeing and opportunistic in-place
+mutation — no collector and no reference counting (§13.4).
 
 > Status: **implemented**, except where noted. The compiler in this repository
 > parses, type-checks and compiles this language to native code. Sections
@@ -30,8 +31,8 @@ Code with minimal syntax and One-Power-themed vocabulary. It compiles to C
 |---|---|
 | Compiler language | Go |
 | Backend | emit C, compile with `clang -O3` (swappable to LLVM-IR text later) |
-| Memory | automatic reference counting + in-place reuse (FBIP, §13) |
-| Evaluation | strict; `Thread` is lazy and fuses (§5.1) |
+| Memory | an arena, three compile-time analyses that free what they can prove dead, and one ownership bit for in-place reuse (FBIP, §13). No collector and no reference counting — see §13.4 |
+| Evaluation | strict, but `pick`, `and`, `or` and `else` evaluate a side only when they need it (§10.3); `Thread` is lazy and fuses (§5.1) |
 | Types | static, inferred (Hindley–Milner, level-based generalisation), sum types, exhaustive matching |
 | File extension | `.weave` |
 | Modules | none (single-file programs) |
@@ -78,23 +79,23 @@ pick (member seen k)
   (walk (push rest k) (join seen k))
 ```
 
-A line that opens with `|`, `where`, `as` or `through` continues the line above
-too, so a long pipeline can breathe:
+A line that opens with `|`, `as`, `through`, `else` or `failing` continues the
+line above too, so a long pipeline can breathe:
 
 ```weave-part
 nums is
   Source
     | lines
     | glean earth
-    where gt 10
+    | sift (gt 10)
 ```
 
 ### Literals
 
 | Type | Literal | Examples |
 |---|---|---|
-| Earth (Int) | digits, `_` groups | `42`, `-7`, `1_000_000` |
-| Water (Float) | decimal | `3.14`, `1.0`, `-0.5` |
+| Earth (Int) | digits, `_` groups | `42`, `1_000_000` |
+| Water (Float) | decimal | `3.14`, `1.0`, `0.5` |
 | Fire (Char) | single-quoted | `'#'`, `'a'`, `'\n'` |
 | Air (Text) | double-quoted | `"hello"`, `""` |
 | Spirit (Bool) | keywords | `Light` (true), `Shadow` (false) |
@@ -111,6 +112,10 @@ separate them: `[Step North 3, Rest]` is two. `weave fmt` picks the first form
 when every element is an atom and the second otherwise.
 
 Inside `{ }` each key and value is an atom, as in the space-separated form.
+
+There is no negative literal, because `-` is not in the symbol set: a
+negative number is `neg 7`. Reading one out of input is another matter —
+`earths` and `earth` read a leading minus sign as part of the number.
 
 ## 4. The Five Powers (primitive types)
 
@@ -150,7 +155,11 @@ type `a where Reckon a` has no representation to emit, and one C function
 cannot hold both an Earth constant and a Water one.
 
 A Water prints as the shortest text that reads back as the same number, and
-always with a decimal point, so `1.0` never prints as `1`.
+always with a decimal point, so `1.0` never prints as `1`. Three values are the
+exception, because there is no literal for them: an infinity prints `Infinity`
+or `-Infinity` and a not-a-number prints `NaN`. They are written `inf`,
+`neg inf` and `nan`, and asked about with `isinf` and `isnan` — `nan` is the one
+value not equal to itself, so `eq` cannot ask.
 
 All are **unboxed** (raw `i64`/`f64`/`i32`/pointer/`i1`) — never heap-allocated.
 `Light` and `Shadow` are the two `Spirit` values (no `true`/`false`).
@@ -162,16 +171,18 @@ The core iterable. Verb chains **fuse** into a single pass with no intermediate
 Thread at all. Exactly which verbs, since it decides what an endless chain may
 be made of:
 
-- **Producers** — a Thread, `span`, `zip`, `zipwith`, `items`, `enum`,
+- **Producers** — a Thread, `span`, `bond`, `meld`, `items`, `enum`,
   `couples`, the grid walks `knots`, `nb4`, `nb8`, `around4` and `around8`, and
-  the two endless ones, `flow` and `cycle`.
+  the three endless ones, `flow`, `wheel` and `primes`.
 - **Stages** — `bend`, `sift`, `cull`, `take`, `takewhile`, `drop`,
   `dropwhile`, and `scan`, which is a `bend` carrying an accumulator.
 - **Consumers** — `braid`, `sum`, `prod`, `len`, `count`, and the ones that can
-  answer early: `seek`, `first`, `any`, `all`, `dupe`, `gentle`.
+  answer early: `seek`, `seekidx`, `first`, `second`, `nth`, `idx`, `has`,
+  `any`, `all`, `none`, `dupe` and `gentle`. Thirteen, and the whole list
+  matters, because it is exactly what an endless chain may end with (§5.1.1).
 
 Anything else in a chain ends the fusion and builds the Thread. An early
-answer stops the whole chain where it is, which is what lets `flow` and `cycle`
+answer stops the whole chain where it is, which is what lets `flow` and `wheel`
 be consumed at all (§5.1.1).
 
 A chain fuses when there is something to save, and there are three ways for
@@ -216,14 +227,65 @@ the next branch, so it is genuinely not single-threaded and §13 will never bles
 it. Advent of Code 2025 day 10 went from 893 ms and 297 MB to **98 ms and 7 MB**.
 
 The condition is that nothing allocated during a turn may be reachable after it,
-and four things have to hold for that: the accumulator is an unboxed Power, so
-what deliberately outlives the turn carries no pointer into it; the elements
-likewise; no stage holds state across turns, since `scan` and `dupe` keep
-exactly what a release would take; and nothing reachable stores into a global,
-of which a program has two — a `remember` table, which rules the loop out, and
-the memoised accessor a top-level value compiles to, which is forced before the
-region opens. Anything that cannot be shown to satisfy all four is compiled as
-it was. `weave build -no-regions` turns it off.
+and four things have to hold for that. The **accumulator** is an unboxed Power,
+so what deliberately outlives the turn carries no pointer into it: the seed of a
+`braid`, or the total of `sum` or `prod` over Powers, or the count of `len` or
+`count`, or the Spirit of `any`, `all` or `none`. The **producer** is one whose
+elements the release cannot reach: a `span`, which makes them out of nothing, a
+Thread somebody already built, whose elements are pointers into storage *older*
+than the mark, or a walk over a Pattern's `knots` or `cells`. (The element type does not
+enter into it. An element cannot reach the turn after it except through the
+accumulator, and the accumulator carries no pointer.) **No stage holds state
+across turns** — `scan` is the one that does, since its accumulator is built one
+turn and read the next; a `bend`, a `sift`, a `take` or a `dropwhile` keeps
+nothing, or keeps a count in a variable no arena ever sees, so whatever such a
+stage builds per turn goes back at the end of that turn. A stage that skips its
+element, or stops the loop, hands the turn's storage back on the way out.
+And **nothing reachable stores into a global**, of which a program has two — a
+`remember` table, which rules the loop out, and the memoised accessor a
+top-level value compiles to, which is forced before the region opens. A function
+the enclosing definition was handed is allowed when every call in the program
+hands it one that fills no table. Anything
+that cannot be shown to satisfy all four is compiled as it was. `weave build
+-no-regions` turns it off.
+
+The same thing happens to a loop the *user* wrote. A self-tail-recursive
+definition marks once outside the loop and releases at each jump when every
+parameter is one of these:
+
+- an **unboxed Power**, which crosses the turn as bits;
+- a Thread or Pattern the loop **owns and writes through**, into a buffer made
+  before the loop began;
+- **handed back unchanged** by every jump — a search's target, or its rule —
+  which is the value the loop was called with and so older than every turn.
+  When it can hold a function, every call of the loop is looked at too, since
+  a function handed in could fill a `remember` table: each must hand in
+  something that does not, and the loop must not be passed around as a value;
+- of a **type that is still a variable**, which only the value can vouch for:
+  the release at each jump happens only when the argument, as passed, is a
+  Power;
+- a **collection built anew each turn** — a Thread, a Web, some text, a
+  declared type holding them — and no function anywhere in it. This is what a
+  region alone can never forget, so it is **evacuated**: at a jump, what the
+  loop is about to carry is copied out of the region into a block of its own,
+  the region is released, and the block the previous copy lived in is freed.
+  Only storage built since the loop began is copied — a pointer into older
+  storage is kept as it is — and it is amortised the way a copying collector
+  is: a loop copies only once its region has grown to twice what the last copy
+  came to, so it never copies more than a constant times what it allocates.
+
+A loop allocating one two-element Thread a turn grew by 64 bytes a turn for as
+long as it ran — 612 MB over ten million turns — and is flat at 1.9 MB however
+long it runs. A search over plain numbers needs no signature for this, and may
+take its rule as a function. A loop that carries a growing Thread keeps one
+generation of it rather than all of them: fifty rounds of look-and-say went from
+1.6 GB to 0.5 GB, and a loop building text a line at a time from 3 GB to 10 MB.
+
+A fused `flow` is the same loop written as a pipeline, and is evacuated the same
+way: the value it is on is the one thing that crosses its turns, provided the
+consumer keeps nothing but Powers until the turn it answers — `nth`, `seek`,
+`any`, `count` and the numeric folds do, a collected Thread does not — and no
+stage is a `scan`.
 
 ### 5.1.0 Indexing, membership and editing
 `span lo hi` names both ends and includes both, because an input that writes a
@@ -238,7 +300,7 @@ tests membership. `idx x xs` is the position of the first match.
 
 `weld ys xs` is xs with ys on the end, which is also how you append one
 (`weld [x] xs`) and prepend one (`weld xs [x]`). `mend i x xs` replaces a
-position, leaving the Thread alone when there is no such position, the way `set`
+position, leaving the Thread alone when there is no such position, the way `place`
 does for a grid, and `twist i f xs` is `mend` when the new value is worked out
 from the old one. `sever n xs` cuts in two and hands back both halves. None of
 them changes the Thread you gave: a Thread is a value, and the compiler decides
@@ -250,30 +312,60 @@ first position passing a test and `siftidx p xs` every one; `highidx` and
 `lowidx` are where `high` and `low` found what they found, which asking `idx`
 afterwards would answer wrongly when the value repeats.
 
-### 5.1.1 `flow` and `cycle` — the endless Threads
-`flow f seed` is `seed, f seed, f (f seed), …`, and `cycle xs` is `xs` over and
-over. Neither ends. Neither is ever built: the loop that consumes one holds a
-single element at a time, so it must be created and consumed in the same
-pipeline, and something must stop it — `take n`, `takewhile p`, `seek p`,
-`first`, `any p`, `all p`, `dupe` or `gentle`.
+`cleave p xs` cuts a Thread into runs, each headed by an element the predicate
+accepts. It is what an input made of records with a header line wants, where
+`chunk` (fixed size) and `blocks` (blank lines) do not fit:
+
+```weave
+["a", "1", "2", "b", "3"] | cleave (l : like "[a-z]" l) | bend len | bend air | join " "
+```
+```
+3 2
+```
+
+Two rules, both of which fall out of "cut, do not drop". Anything **before the
+first head** is a run of its own rather than thrown away, so a file with a
+preamble keeps it and a file without one is unaffected. And laying the runs end
+to end gives back exactly what went in — `cleave p xs | join []` is `xs` for
+every `p`, which is what makes it safe to reach for without checking the input
+first.
+
+### 5.1.1 `flow`, `wheel` and `primes` — the endless Threads
+`flow f seed` is `seed, f seed, f (f seed), …`, `wheel xs` is `xs` over and
+over, and `primes` is `2, 3, 5, 7, …`. None ends, and none is ever built: the
+loop that consumes one holds a single element at a time, so each must be created
+and consumed in the same pipeline, and something must stop it. Anything that
+can answer before the end does: `take n` and `takewhile p`, or one of `seek`, `seekidx`, `first`,
+`second`, `nth`, `idx`, `has`, `any`, `all`, `none`, `dupe` and `gentle`. A
+chain that ends any other way is refused where it is written rather than run —
+the diagnostic prints this same list.
 
 ```weave-part
 flow (mul 2) 1 | seek (gt 1000)          # Held 1024
-cycle [1 2 3] | take 7 | sum             # 13, the wrap-around for free
-cycle [1 2 3] | scan add 0 | dupe        # the first running total seen twice
+wheel [1 2 3] | take 7 | sum             # 13, the wrap-around for free
+wheel [1 2 3] | scan add 0 | dupe        # the first running total seen twice
 flow next 27 | takewhile (neq 1) | len   # the Collatz chain from 27
+primes | takewhile (lt 1000) | len       # 168, the primes below a thousand
+primes | nth 999                         # Held 7919, the thousandth
 flow ((a, b) : (b, add a b)) (0, 1)
-  | bend fst
+  | bend ((a, _) : a)
   | take 10                              # the first ten Fibonacci numbers
 ```
 
-Binding a flow to a name, or ending a chain with something that must see every
-element, is a compile error rather than a program that runs forever.
+Binding one of the three to a name, or ending a chain with something that must
+see every element, is a compile error rather than a program that runs forever.
+
+`primes` is a segmented sieve rather than the incremental one: it strikes out a
+block at a time, keeping the base primes that reach it — everything up to the
+square root of the block's top — and nothing else. It does not keep the primes
+it has already yielded, so walking to the millionth costs the block and the base
+rather than a million Earths. Measured, the millionth prime takes 48 ms and the
+sum of every prime below ten million takes 30 ms.
 
 ### 5.2 `Pattern a` — the grid
 2D indexed collection (rows × cols), of anything — `pattern text` reads a grid
 of Fires, and `weft fill rows` weaves one out of rows of whatever you have, so
-`Source | lines | bend earths | weft 0` is a Pattern of Earths. `cell`, `set`,
+`Source | lines | bend earths | weft 0` is a Pattern of Earths. `cell`, `place`,
 `cellwise`, `knots`,
 `cells`, `rows`, `cols`, `shape`, `inb`; `nb4`/`nb8` for neighbouring cells and
 `around4`/`around8` for their knots; `sited`/`sites` for where a value is,
@@ -284,6 +376,12 @@ constructor: given the shape and a function from a knot to what belongs there,
 it lays a grid out before anything is on it — a board, a distance table, a mask.
 Written by hand that is a `span` inside a `span` inside a `weft`, plus a fill
 value nothing will ever read.
+
+`tallies` is not `freq` and is not related to it. A verb once spelled the way
+these two begin counted how often each value occurred; that verb is now `freq`.
+`tallies` and `tallied` are running totals over a grid and have nothing to do
+with counting occurrences. Anyone reaching for the retired name wants `freq`,
+and anyone reaching for a running total wants the pair below.
 
 `tallies g` is the running total over a grid — every cell replaced by the total
 of the box from the top left corner to it — and `tallied t a b` reads a box back
@@ -307,6 +405,28 @@ t is tallies g
 28 45
 ```
 
+`spin` is a quarter turn clockwise and `mirror` flips left to right; between
+them they generate the eight ways a grid can be set down. `turns` does that for
+a **sparse** shape — a `Thread Knot` rather than a `Pattern` — and hands back
+every distinct one:
+
+```weave
+[(knot 0 0), (knot 0 1), (knot 1 0)] | turns | len | air
+```
+```
+4
+```
+
+Four rather than eight, because this shape has a symmetry and `turns` dedupes.
+The rule that makes it useful is the **anchoring**: every orientation is
+translated so that its first cell in *reading order* — topmost row, then
+leftmost column — sits at `knot 0 0`. Not the bounding box's corner, which is
+the obvious choice and the wrong one. Anchoring on the first cell means a
+placement is a single offset added to every knot, so "does this piece fit here"
+is one addition per cell and no arithmetic about where the shape's box begins.
+With the bounding box you would have to carry the box's origin alongside the
+shape and add it back at every test.
+
 ### 5.3 `Web k v` — the map/dict
 Associations, as a hash array mapped trie: 32-way branching with path copying,
 so an insert touches about four nodes for a million entries and building a Web
@@ -317,7 +437,7 @@ becomes a trie again the moment it is used persistently. When the values are
 unboxed as well, that table packs a slot down to two raw payloads with one
 shared tag per column — sixteen bytes rather than thirty-two, and a probe that
 is one `int64` compare — and widens back to tagged slots the moment anything
-disagrees. `get`, `put`, `known`,
+disagrees. `get`, `put`, `tend`, `known`,
 `forget`, `keys`, `vals`, `items`, `merge`, `mapvals`, `freq`, `most`.
 
 `keys`, `vals` and `items` come back in ascending key order. A map has no order
@@ -399,6 +519,9 @@ divide 10 0 | rescue 0        # 0
 divide 10 0 failing "fine"    # "divide by zero"
 ```
 
+That is a program's own decision to treat zero as a failure, not the
+language's. The built-in `div 10 0` answers `0`, and so does `mod` — see §12.1.
+
 `gentle` is the fold built on this. It is `braid` that may stop: the step
 answers `Woven acc` to carry on or `Gentled answer` to end the fold there, and
 the fold answers whichever it ended on. It short-circuits, so it can consume an
@@ -408,7 +531,7 @@ endless chain (§5.1.1), and `snag` is how the answer comes back out.
 deltas is [1, neg 2, 3, 1]
 
 deltas
-  through cycle
+  through wheel
   through scan add 0
   through gentle (s n gives pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0])
   failing 0
@@ -441,9 +564,44 @@ patterns is never exhaustive and always needs a `_`. `[]` together with
 `[x ..rest]` is the exception: between them they name every shape there is,
 which the checker works out from the patterns rather than from the type.
 
+The same pattern takes **text** apart, because what an element is depends on
+what it came out of — the rule `nth`, `first` and `last` already follow (§10.2).
+Over an `Air` the elements are `Fire`s, and `..rest` is more text rather than a
+`Thread Fire`, because the rest pattern binds the *container* and not a Thread
+of its elements:
+
+```weave
+initial :: Air -> Air
+initial t is
+  ward t
+    [c ..rest] gives spell [c]
+    _ gives ""
+
+runes :: Air -> Earth
+runes t is
+  ward t
+    [] gives 0
+    [_ ..rest] gives inc (runes rest)
+
+[initial "hello", air (runes "naïve")] | join " "
+```
+```
+h 5
+```
+
+Two things follow from that. Characters are runes, so a multi-byte one is one
+element and never comes apart. And the walk is linear: the length test asks a
+bounded question — "exactly two", "at least one" — rather than counting the
+whole text, and `..rest` shares storage the way `drop` does.
+
+Text is the special case and a Thread is the default, exactly as for `first`.
+A definition with nothing in it to say which it meant settles as a Thread and
+then refuses the text it was written for, which is why `runes` above carries a
+signature. The diagnostic says so when it happens.
+
 ### 5.9 `Twine` — `(a, b)`, `(a, b, c)`
 Several things wound into one, the way a twine is several strands. Anonymous
-and positional: written `(a, b)`, destructured `(x, y) : …`. `zip`, `items`,
+and positional: written `(a, b)`, destructured `(x, y) : …`. `bond`, `items`,
 `enum` and `pairs` all hand you one.
 
 ### 5.10 Declared sum types
@@ -469,6 +627,17 @@ Tree a is Leaf | Node (Tree a) a (Tree a)
   derived: adding two Directions has no meaning.
 - **Exhaustiveness** applies exactly as it does to `Hold`: a `ward` or a
   multi-clause head that misses `West` names it.
+
+- **Named fields**: a type with one constructor may name its fields, each
+  written `(name Type)` — `State is State (me Earth) (mana Earth)`. A name
+  then reads its field (`me s`), and `mend` and `twist` change one, with the
+  name where a Thread's position would go: `s | mend mana 250 | twist me (sub
+  _ 8)`. Construction and patterns stay positional. A local that shares the
+  name is the local, and `mend` beside it the ordinary verb. Only one
+  constructor is allowed, so that every read is total; the three are
+  generated as ordinary definitions before checking, so nothing past the
+  checker knows fields exist. A field name is a top-level name like any
+  other, so it may not also be a definition.
 
 Longer declarations wrap one alternative per line, which is what `weave fmt`
 produces past 80 columns:
@@ -503,6 +672,9 @@ fib n is add (fib (sub n 1)) (fib (sub n 2))
 dist (knot r1 c1) (knot r2 c2) is
   add (abs (sub r1 r2)) (abs (sub c1 c2))
 ```
+A clause may also carry a `where` condition, which narrows it beyond what its
+patterns can say — see §9.1, and in particular why a guarded clause does not
+count towards covering the argument.
 
 ### 6.3 Local bindings — `weave` (values) and `channel` (functions)
 Inside a body, locals are introduced with `weave` / `channel`; the final,
@@ -557,9 +729,47 @@ total xs is
 
 total [1 2 3 4]
 ```
-```weave
+```
 10
 ```
+
+**And a `channel` may call the ones written below it**, so a set of local
+functions that call each other can be local. This is what lets a search close
+over the thing it is searching, instead of threading the constants through every
+signature:
+
+```weave
+walk w h is
+  weave limit is mul w h
+  channel down d is ward (lt limit d) (Light gives across (add d w)) (Shadow gives d)
+  channel across d is ward (lt limit d) (Light gives down (add d h)) (Shadow gives d)
+  down 0
+
+walk 3 4
+```
+```
+14
+```
+
+The rule, stated exactly: **a set of `channel`s tied together by a call that
+reads downwards is one binding, written where its first member is.** Everything
+follows from that.
+
+- A `channel` that calls only itself and the ones above it is in no such set. It
+  keeps its own position, its own generalisation, and every `weave` written
+  above it — including one written after another channel. Nothing that compiled
+  before this rule compiles differently after it.
+- A set is one binding, so a `weave` written **between** two of its members is
+  not in scope for it. That is the cost, and it is reported as the forward
+  reference it is.
+- Members of a set are **monomorphic in each other**, exactly as mutually
+  recursive top-level definitions are. A local helper used at two different
+  types by another local is therefore not in a set with it — and, since only a
+  downward call makes a set, usually is not.
+
+A name that is bound further down the same body, and is not one of these, is
+still an error — bindings are ordered — but the compiler says which line it is
+on rather than guessing at a spelling.
 
 Inline let-expression form uses `into`:
 ```weave
@@ -581,15 +791,15 @@ weave a is 1, b is 2 into add a b
 `x | f | g` == `g (f x)` — the value is fed as the **last** argument of each
 stage. This is canonical for `map | filter | seek`:
 ```weave-part
-Source | lines | glean earth | sift (gt 10) | seek (divBy 3) | otherwise 0
+Source | lines | glean earth | sift (gt 10) | seek (divby 3) | otherwise 0
 ```
 
-Four of the commonest stages have a particle of their own, and the same chain
+Three of the commonest stages have a particle of their own, and the same chain
 written with them is §14's business. `weave fmt` chooses between the two
 spellings by style rather than by what was typed, so a program comes back
 consistent either way:
 ```weave-part
-Source through lines through glean earth where gt 10 through seek (divBy 3) else 0
+Source through lines through glean earth through sift (gt 10) through seek (divby 3) else 0
 ```
 
 ## 9. Pattern matching — `ward`
@@ -616,6 +826,163 @@ ward EXPR                       ward EXPR (PATTERN : EXPR) (PATTERN : EXPR)
   coincidence: `(x : e)` means the same thing read either way. Position is what
   separates them — inside a ward's head a bracketed group holding a `:` is an
   arm, and everywhere else it is a lambda.
+
+### 9.1 `where` — a condition on a match
+
+A pattern says what *shape* a value has. A guard says what has to be **true** of
+it, which no pattern can ask:
+
+```weave
+grade n is
+  ward n
+    x where gt 100 x gives "big"
+    x where gt 10 x gives "middling"
+    _ gives "small"
+
+grade 500
+```
+```
+big
+```
+
+The same word goes on a definition's clause, before the `is`:
+
+```weave
+trend n where gt 0 n is "up"
+trend n where lt 0 n is "down"
+trend _ is "level"
+
+trend (neg 5)
+```
+```
+down
+```
+
+An arm or a clause is taken when its pattern matches **and** its guard answers
+`Light`. A guard that declines falls through to the next one, exactly as a
+pattern that did not match — so the order of the arms is the order the
+conditions are tried in, and the last one that could match is the one that
+does not need a guard.
+
+**A guarded clause covers nothing.** This is the one rule about guards worth
+reading twice. Exhaustiveness is decided by the compiler, and the compiler
+cannot evaluate a condition — so it cannot know that a guard is ever true, let
+alone that a set of them is between them always true. Counting a guarded clause
+towards coverage would mean taking the author's word for it, and a value that
+every guard turns down would have nowhere to go. So:
+
+```weave-part
+sign n where gt 0 n is "up"
+sign n where lt 0 n is "down"
+```
+
+is refused for the same reason a `ward` missing `Stilled` is refused, and asks
+for the same thing: an arm that covers the rest. What it costs is one `_` on a
+set of guards a reader can see is total. What it buys is that "a checked
+program does not stop part-way" stays true rather than hopeful — the same
+bargain §12.1 makes about dividing by zero.
+
+Two smaller rules:
+
+- The condition is **one application**, not a whole pipeline, so that the `is`
+  or the `gives` after it is still findable — a pipeline there would go looking
+  for another stage and swallow it. Brackets buy the rest:
+  `f x where (x | mod 2 | eq 0) is …`, and `weave fmt` puts them back.
+- The guard is read in the scope the pattern bound, which is the point of it:
+  `kind (a, b) where gt a b is …` names both halves.
+
+`where` used to be the particle for `sift`; it is this instead, and a pipeline
+filters with `| sift p`. A name cannot mean two things.
+
+### 9.2 `glimpse` — a match that answers a `Hold`
+
+A `ward` covers every case, and the compiler holds it to that. `glimpse` is the
+other word, for the match that covers what you care about and answers a `Hold`
+of it:
+
+```weave
+Colour is Red | Green | Blue
+
+name c is glimpse c (Red gives "red") (Green gives "green")
+
+[name Red else "?", name Blue else "?"] through join " "
+```
+```
+red ?
+```
+
+`glimpse` is written exactly where `ward` is, in both forms, and the arms are
+the same arms. What differs is the type: every arm's answer is wrapped in
+`Held`, a `_ gives Stilled` is added on the end, and the whole thing is a
+`Hold` of what the arms give. The boilerplate that saves is the whole of it — a
+glimpse **is** the ward it stands for, and the compiler rewrites it into one
+before anything else looks.
+
+**Why a second word rather than a rule about a ward that misses cases.** Because
+then a ward's *type* would depend on whether it happened to be exhaustive, and
+two things follow from that, both bad. Completing a ward — the ordinary last
+step of writing one — would change the type of the function holding it and break
+every caller. And adding a constructor to a declared type would stop reporting
+the wards that do not handle it, which is the most valuable thing exhaustiveness
+checking does: instead of "add an arm for `Blue`" pointing at the four places to
+fix, every one of them would quietly start answering a `Hold` and the mistakes
+would surface as type errors at call sites, or nowhere at all where a ward was
+already partial. So `ward` still means "I have covered everything, hold me to
+it" and `glimpse` means "I have covered what I care about".
+
+A glimpse that happens to cover every case is fine. The `_ gives Stilled` it
+gains is then unreachable, and reporting that would blame a line nobody wrote
+for being what the word exists to supply.
+
+**The same word marks a set of clauses.** A definition that matches in its
+parameters has no keyword to hang this on, so the marker goes where `remember`'s
+goes — before the name, marking the definition rather than one equation:
+
+```weave
+Shape is Round | Square | Long
+
+glimpse sides Round is 0
+sides Square is 4
+
+[sides Round else 9, sides Long else 9] as air through join " "
+```
+```
+0 9
+```
+
+which means that each clause answers a `Held` of what it gave, and a final
+`sides _ is Stilled` is added on the end. Writing the marker on any clause marks
+all of them, and `weave fmt` puts it back on the first. Both markers may be written and in either order; the
+formatter prints `remember glimpse`.
+
+Three rules go with it, each of which had to be decided rather than followed
+from the ward form:
+
+- **A `glimpse` before a name is a definition; before a subject it is a ward.**
+  They are told apart the way `f x is …` is told from an output line beginning
+  with `f` — by whether the line has an `is` outside brackets, which a glimpse
+  ward never does.
+- **It needs something to match on.** A definition taking no arguments has
+  nothing that can fail to match, so its `Hold` would always be `Held` and the
+  word would be a longer way of writing that. It is an error.
+- **The clause the compiler adds is not yours**, so a set of clauses that
+  happens to cover everything is not told that its last clause can never match.
+
+One thing falls out of this that is worth having on purpose. A guarded clause
+covers nothing (§9.1), so a set of guarded clauses has always needed an
+unguarded one at the end, written by hand and usually giving up. Marking the set
+`glimpse` supplies exactly that clause, and gives the giving-up a type that says
+so:
+
+```weave
+glimpse grade n where gt 90 n is "A"
+grade n where gt 80 n is "B"
+
+[grade 95 else "?", grade 50 else "?"] through join " "
+```
+```
+A ?
+```
 
 ## 10. Expressions
 
@@ -657,11 +1024,11 @@ that width a pattern says it more clearly than a word would.
 
 | written with holes | the same thing named |
 |---|---|
-| `xs where (mod _ 2 \| eq 0)` | `xs where (x : mod x 2 \| eq 0)` |
+| `xs \| sift (mod _ 2 \| eq 0)` | `xs \| sift (x : mod x 2 \| eq 0)` |
 | `xs \| bend (mul _ _)` | `xs \| bend (x : mul x x)` |
 | `web \| get _ "a"` | `get web "a"` |
 | `xs \| braid (add this that) 0` | `xs \| braid (a b : add a b) 0` |
-| `pairs as add fore aft` | `pairs \| bend ((a, b) : add a b)` |
+| `pairs as add former latter` | `pairs \| bend ((a, b) : add a b)` |
 
 Two rules and no more:
 
@@ -693,9 +1060,81 @@ type error, not a different meaning. Pipe instead — `(mod _ 3 | eq 0)` — whi
 is also shorter. A hole with nothing to claim it, or one inside a group that
 already names its parameters, is an error.
 
+At a width of three that rule bites in a way worth showing, because the inner
+brackets claim the inner words:
+
+```weave-part
+triples as add fore (mul mid aft)     # refused
+```
+
+The outer group sees `fore` and asks for a Twine of three; the inner group sees
+`mid` and `aft` and asks for one *again*, of its own argument, which it has not
+got. Both groups are claiming components of different values. Name the parts
+instead, which at this width is what a pattern is for:
+
+```weave-part
+triples | bend ((a, b, c) : add a (mul b c))
+```
+
+The pairs case does not show this, because `add former latter` needs no inner
+group at all — which is why the rule reads as harmless until the first time a
+three-part Twine wants arithmetic on two of its parts.
+
 None of the five can be a variable name; all five are keywords. In a pattern
 `_` remains the wildcard, and the two never meet, since one is an expression
 and the other is a pattern.
+
+### 10.1.1 `solve` — integer linear systems
+
+`solve` reads a `Pattern Earth` as an augmented matrix — one row per equation,
+the last column the right-hand side — and answers with the whole-number
+solutions. It exists because forty lines of one Advent of Code program were this
+and nothing else, and the same forty lines turn up most years.
+
+What made it a design question rather than a function is the null space: a
+system with more unknowns than it pins down has infinitely many answers, and
+each puzzle uses that differently. So the answer is a `Weaving`, and which side
+it comes back on is the question *was this pinned down*:
+
+```weave
+one is weft 0 [[2, 3, 13], [1, 1, 5]] | solve
+many is weft 0 [[1, 1, 1, 6]] | solve
+
+[air one, air many] | join "\n"
+```
+```
+Woven [2 3]
+Gentled ([6 0 0], [1 2], [[-1 1 0] [-1 0 1]])
+```
+
+`Woven` is one solution and it is whole numbers. `Gentled` is more than one, and
+it carries **a point, the unknowns nothing pinned down, and the directions** —
+because the answer is `point + span(basis)` and the directions alone cannot
+rebuild it. The point is the particular solution the directions are measured
+from, and the middle Thread names which unknown each direction moves: it is one
+column index per direction, in the same order, so `bond free dirs` pairs them.
+Above, unknowns 1 and 2 are loose and unknown 0 follows from them.
+
+An **empty point** is the other thing `Gentled` says. It means no whole-number
+answer was found, which covers three cases that a puzzle rarely needs to tell
+apart: the equations contradict each other, or the one solution they have is
+fractional, or — with a basis beside it — the solution set is real but does not
+pass through the place where every free unknown is zero. The first two have
+nothing loose either, so all three Threads come back empty.
+
+```weave
+[air (weft 0 [[2, 3]] | solve), air (weft 0 [[1, 1, 2], [1, 1, 5]] | solve)]
+  | join " "
+```
+```
+Gentled ([], [], []) Gentled ([], [], [])
+```
+
+The arithmetic is integer throughout: rows are combined by the multipliers
+their gcd leaves behind and divided by their content afterwards, which is what
+keeps the entries from growing the way plain elimination makes them. A system
+that would need numbers larger than an Earth stops the program rather than
+wrapping, and says so.
 
 ### 10.2 `ward` as expression
 Every `ward` yields a value (all arms same type).
@@ -705,6 +1144,22 @@ Every `ward` yields a value (all arms same type).
 ```weave-part
 pick (gt x 10) "big" "small"
 ```
+
+Four more verbs evaluate a side only when they need it, whenever they are
+called with all their arguments:
+
+| call | the side it may skip | evaluated when |
+|---|---|---|
+| `and a b` | `b` | `a` is Light |
+| `or a b` | `b` | `a` is Shadow |
+| `h else d`, `otherwise d h` | `d` | `h` is `Stilled` |
+| `w failing d`, `snag d w`; `rescue d w` | `d` | `w` is the other case |
+
+Everything else is strict. This is what lets `get memo k else compute k` skip
+the computation the table already holds, and `or found (search rest)` stop at
+the first find. The skipped side is also a **tail position** (§13.1), so a
+search written that way is a loop. Passed around as a value — `braid and Light
+xs` — `and` is an ordinary function of two evaluated arguments.
 
 ### 10.4 Result propagation (`?`)
 > **Not implemented, and not certain to be.** The idea was that `EXPR?` would
@@ -726,7 +1181,7 @@ would mean dictionary passing or specialisation for every constrained call.
 | `Show` | display / output rendering | all built-ins |
 | `Reckon` | `add`, `sub`, `mul`, `div`, `abs`, `neg`, `sum` | Earth, Water |
 | `Bulk` | `len` | Air, Thread, Web, Circle, Taveren, Pattern |
-| `Ply` | `take`, `drop`, `sever`, `rev`, `turn`, `weld`, `repeat` | Air, Thread |
+| `Ply` | `take`, `drop`, `sever`, `unwind`, `turn`, `weld`, `repeat` | Air, Thread |
 
 `sort xs`, `eq a b`, and auto-output all dispatch through these; no comparator
 needs to be passed for the common orderings. `Reckon` is what lets one `add`
@@ -742,7 +1197,7 @@ middle.
 
 `weld` and `repeat` fit the Talent for a reason worth naming: neither mentions
 the element type. `weld` is `a -> a -> a` and `repeat` is `Earth -> a -> a`, the
-same shape `rev` has, so both join text and Thread without a word of extra
+same shape `unwind` has, so both join text and Thread without a word of extra
 machinery. `nth`, `first` and `last` do not fit, and cannot: they answer with an
 *element*, and what an element is depends on what it came out of — a Thread of
 `a` holds an `a`, some text holds a Fire. That is a relation between two types
@@ -758,6 +1213,26 @@ Constraints show up in inferred types: `double n is add n n` reports
 `double :: a -> a  where Reckon a`.
 
 ## 11.4 Taking a line apart
+
+`contains` asks whether a run of text is in another. `mark` says *where* it
+first is, `marks` says every place it is, and `allmarks` says the same counting
+the ones that overlap:
+
+```weave
+[air (contains "ab" "xxabxxab"), air (mark "ab" "xxabxxab"), air (marks "ab" "xxabxxab"),
+ air (marks "aa" "aaaa"), air (allmarks "aa" "aaaa")] | join " | "
+```
+```
+Light | Held 2 | [2 6] | [0 2] | [0 1 2]
+```
+
+Positions are counted in **characters and not bytes**, so they can be handed
+straight to `take` and `drop`, which slice the same way. `marks` steps past each
+match and `allmarks` steps one character on, which is the whole difference
+between them: `marks needle text | len` is how many of a run a text holds, and
+`allmarks` is what a repeated run inside a longer one needs. An empty run marks
+nothing in all three — they say where to *cut*, and there is nowhere to cut
+nothing — where `contains "" text` is vacuously `Light`.
 
 Most of Advent of Code wants the numbers and not the punctuation, and `earths`
 answers that on its own: `"Game 11: 3 blue, 4 red" | earths` is `[11 3 4]`.
@@ -788,10 +1263,79 @@ makes `glean` the natural way to read a whole file:
 [8 9]
 ```
 
-There is no regular expression engine, and there is not going to be one: it
-would be the first part of the language with a sub-syntax of its own, and five
-years of Advent of Code has not needed it. The one thing `delve` cannot say is
-a literal `{}` in the input, which buys a shape with nothing to escape.
+`delve` is the first thing to reach for, because a shape has nothing to escape
+and nothing to learn. The one thing it cannot say is a literal `{}` in the
+input, and the one thing it cannot do is find something *scattered through* a
+line rather than laid out along it. That is what §11.5 is for.
+
+### 11.5 Regular expressions
+
+`like` asks whether a pattern matches anywhere, `snare` gives the first match
+and `snares` gives every one:
+
+```weave
+line is "why mul(11,8) then mul(3,7)"
+
+snares "mul\\((\\d+),(\\d+)\\)" line
+  | bend ((a, b) gives mul (earth a | otherwise 0) (earth b | otherwise 0))
+  | sum
+```
+```
+109
+```
+
+**The capture groups decide what a match answers.** None or one gives the text
+that matched; two or more give a `Twine` that wide, which is why the lambda
+above can take one apart with `(a, b)`:
+
+| groups | `snare` | `snares` |
+|---|---|---|
+| none | `Hold Air` — the whole match | `Thread Air` |
+| one | `Hold Air` — that group | `Thread Air` |
+| `n` ≥ 2 | `Hold (Air, …)`, `n` wide | `Thread (Air, …)` |
+
+That is also why **the pattern has to be written out where it is used**. A
+Twine's width is part of its type and the only place the width is written down
+is the pattern, so the compiler reads it — and there is nothing to count in a
+pattern that is only known once the program runs:
+
+```weave-part
+p is "(\\d+)"
+snare p line          # refused: `snare` needs its pattern written out as text
+```
+
+Having read the pattern anyway, the compiler says what is wrong with it. A bad
+pattern is a **compile error at the character it is on**, not something a run
+discovers:
+
+```weave-part
+snare "a{3,1}" line   # refused: the counts are the wrong way round
+```
+
+This is the part that differs from every other language's regex, and it is the
+reason the restriction is worth having: what reaches the runtime is a compiled
+program rather than text, the machine there has no parser at all, and a regular
+expression cannot fail while a program is running.
+
+The dialect is the conventional one with everything that needs a second
+implementation left out — **no flags, no backreferences, no lookaround**:
+
+| | |
+|---|---|
+| `.` | any character but a newline |
+| `[a-z]`, `[^a-z]` | a class, and its negation |
+| `\d \w \s` | digits, word characters, whitespace — `\D \W \S` negate them |
+| `*` `+` `?` | none or more, one or more, none or one |
+| `{n}` `{n,}` `{n,m}` | counted, up to 1000 |
+| `?` after any of those | the lazy form: as few as will do |
+| `\|` | either side |
+| `(…)` `(?:…)` | a group, capturing and not |
+| `^` `$` | the start and the end of the **text**, not of a line |
+
+It backtracks, which is what capture groups want, with a ceiling on how far —
+so a pattern built to make it backtrack answers `Shadow` rather than hanging.
+A pattern is a value once compiled, so a partly applied one closes over like
+anything else: `lines Source | glean (snare "=(\\d+)")`.
 
 ## 12. Source & output
 
@@ -837,6 +1381,84 @@ integer comparison rather than a call into structural comparison.
 This is invisible: the specialised and general forms compute the same answers,
 and a definition whose type is still a variable keeps the general verb.
 
+**Division rounds down and the remainder takes the sign of the divisor**, in
+both forms — Python's rule rather than C's:
+
+| | `div` | `mod` |
+|---|---:|---:|
+| `7 3` | 2 | 1 |
+| `(neg 7) 3` | **-3** | **2** |
+| `7 (neg 3)` | **-3** | **-2** |
+| `(neg 7) (neg 3)` | 2 | -1 |
+
+C rounds towards zero and gives the remainder the sign of the *dividend*, so
+`mod` there answers a negative about a third of the time. Almost nothing anyone
+writes `mod` for wants that: wrapping an index round a grid, walking a cycle,
+hashing into a table all want a residue in `0 .. b-1`, and all get written
+`mod (add i step) n` with no thought about whether `i` went below zero. Under
+C's rule that is a bug that appears on some inputs and not others. What this
+gives up is agreement with C and Go on negative operands; what it keeps is
+`a = add (mul (div a b) b) (mod a b)`, which holds for every `b` but zero.
+
+**Dividing an Earth by zero answers zero**, in both forms, and so does `mod`.
+There was no free answer: stopping the program is a failure nothing can catch
+and nothing can see coming, and a `Hold` is the honest type but taxes every
+division in the language for a divisor that is almost never zero. So it is
+named, the way Gleam names it — at the cost of the identity
+`a = mul (div a b) b | add (mod a b)`, which stops holding at `b = 0`.
+
+`divby` is the exception, because that rule would make it say something silly:
+if "is the remainder zero" decided it, every number would be divisible by zero.
+Divisibility has an answer of its own, and it is that nothing divides into zero
+except zero. A `Water` follows IEEE — an infinity, or a NaN for `0.0 / 0.0`.
+Those are values rather than failures: `inf` and `nan` write them, `isinf` and
+`isnan` ask about them, and `isnan` has to exist because NaN is the one value
+that is not equal to itself, so `eq` cannot ask. `sqrt` and `log` of a negative
+answer NaN for the same reason.
+
+With that, a checked Weave program has almost nothing left that can stop it
+part-way. What remains is the opt-in overflow check (`weave build -overflow`),
+`solve` on numbers too large for an Earth, and running out of memory.
+
+## 12.2 `rask`, `crust`, `domain` — handing a program to another language
+
+Three verbs of one shape:
+
+```
+rask   :: Air -> Air -> Weaving Air Air
+crust  :: Air -> Air -> Weaving Air Air
+domain :: Air -> Air -> Weaving Air Air
+```
+
+The source and the input in, what the tool printed out. The input goes last, so
+a chain reads `Source through rask src`. `Woven` is what it printed; `Gentled`
+is why it could not.
+
+**These are the one impure thing in the language, and the section exists to say
+so.** Everywhere else, a call with the same arguments answers the same thing,
+and the compiler leans on that. Here the answer is somebody else's program: it
+may differ between two calls, it may depend on the machine, and the tool may not
+be installed at all. A missing binary is a `Gentled` saying so rather than a
+compile error — whether it is installed is not something a program can be
+compiled against — and a tool that ran and failed hands back its own stderr.
+
+What follows from impurity is not a special case, which is worth knowing before
+reaching for one:
+
+- **Two calls run the tool twice**, however alike they look. Nothing folds them
+  together.
+- **A top-level value holding one runs it once**, however many times it is read,
+  because a top-level value is a memoised accessor (§6.1). That is not about
+  these verbs; it is what a top-level value already is.
+- **`remember` caches it** exactly as it caches anything else. Neither is
+  forbidden: running an expensive solver once and keeping the answer is the
+  reason to reach for either.
+
+Nothing is shipped with Weave and nothing is looked for at build time. Each call
+writes the program and the input into a temporary directory of its own and takes
+it away afterwards, because all three tools read a *file* and dispatch on its
+extension rather than taking source on standard input.
+
 ## 13.1 Tail calls
 
 A definition that calls itself in tail position compiles to a jump, not a call:
@@ -844,10 +1466,10 @@ its parameters become local variables and the body is wrapped in a loop, so
 recursion costs what a loop costs and the C stack does not grow.
 
 ```weave
-count 0 acc is acc
-count n acc is count (sub n 1) (add acc n)
+total 0 acc is acc
+total n acc is total (sub n 1) (add acc n)
 
-count 100000000 0
+total 100000000 0
 ```
 
 runs in about a third of a second and uses one stack frame. The arguments are
@@ -855,20 +1477,20 @@ evaluated into temporaries before any parameter is rebound, since they normally
 read the values they replace.
 
 `pick` counts as tail position in both branches, because only the taken branch
-runs.
+runs, and so does the side `and`, `or` and `else` may skip (§10.3).
 
 **Mutual** tail recursion gets the same guarantee. Definitions that tail-call
 each other form a cycle in the tail-call graph, and each cycle compiles into
 one function whose loop switches on which member is running:
 
 ```weave
-even 0 is Light
-even n is odd (sub n 1)
+iseven 0 is Light
+iseven n is isodd (sub n 1)
 
-odd 0 is Shadow
-odd n is even (sub n 1)
+isodd 0 is Shadow
+isodd n is iseven (sub n 1)
 
-even 50000000
+iseven 50000000
 ```
 
 runs in one frame. Every member keeps its own entry point, so an ordinary call
@@ -885,11 +1507,11 @@ through every member rather than around one loop.
 
 > **Implemented for a `Pattern`, `Web`, `Circle` or `Thread` threaded through a
 > loop**, which is the case that matters. The general form — every container,
-> decided by a reference count maintained everywhere — still needs the counting
-> allocator; the runtime bump-allocates and does not free, so what is not
-> written through is kept.
+> decided by a reference count maintained everywhere — still needs a counting
+> allocator, which the runtime does not have. What is not written through is
+> copied, and what the compiler cannot prove dead is kept: see §13.4.
 
-Everything is immutable *to you*. An update verb like `set sheet k v` returns "a
+Everything is immutable *to you*. An update verb like `place sheet k v` returns "a
 new grid," but the runtime checks `sheet`'s refcount:
 
 - **Refcount 1** (last live reference — the old binding is dead after this call):
@@ -899,8 +1521,8 @@ new grid," but the runtime checks `sheet`'s refcount:
 
 ```weave-part
 twice g k1 v1 k2 v2 is
-  weave g2 is set g k1 v1    # g unused below -> in-place
-  weave g3 is set g2 k2 v2   # g2 dead        -> in-place
+  weave g2 is place g k1 v1    # g unused below -> in-place
+  weave g3 is place g2 k2 v2   # g2 dead        -> in-place
   g3                         # a chain of O(1) updates, as Go's g[k]=v is
 ```
 Proving it takes two halves, because neither alone is enough.
@@ -918,7 +1540,7 @@ they are stated as what is *refused* rather than what is allowed:
   disqualify a verb, and only two. Nine hand back a *window* on the argument's
   own array — `take`, `drop`, `sever`, `strands`, `takewhile`, `dropwhile`,
   `chunk`, `windows`, `cells` — and three hand the argument itself straight back
-  when the update had nowhere to go: `mend`, `twist`, `set`. Everything else in
+  when the update had nowhere to go: `mend`, `twist`, `place`. Everything else in
   the prelude may read it, wherever in the argument list it sits.
 - Beyond that, the **type** decides: the collection's own type constructor must
   not occur in the call's result type. That is what stops `copies 3 g`,
@@ -948,11 +1570,52 @@ they are stated as what is *refused* rather than what is allowed:
 - Some clause must **actually update** it. A loop that only reads gains nothing,
   and is left alone so that nothing is ever disowned that was never owned.
 
+**`weave build -why` says when one of these rules refused.** The rules above are
+the whole of it, and the difference between passing and failing them is a whole
+buffer copied every turn — with nothing in the source to say which you got. So
+the compiler will say, on request, which collection it had to copy, in which
+definition, and the mention that lost it:
+
+```text
+board.weave:3:18: `step` copies `rows` on every turn instead of writing through it
+ 3 |   weave alias is rows
+   |                  ^
+ hint: `rows` is named here, where a second reference to it could outlive the call
+```
+
+One hint per rule: named outside tail position, captured by a lambda, named
+twice in one call, and read in a sibling argument after the update beside it has
+already written through. It is a **report and not a diagnostic** — it changes
+nothing about the program, a loop that never updates its collection says nothing
+(there was nothing to gain), and each mention is reported once however many
+analyses lost it. `weave run -why` says the same thing. Where `weave build
+-tally` answers *where the memory went*, this answers *why*.
+
 Two shapes carry an update: a **self-tail-recursive parameter**, and a **fold's
 accumulator** — `braid` or `gentle`. `gentle` is `braid` that may stop and
 threads its accumulator identically; its step answers `Woven acc` to carry on,
 which is that fold's tail position, and `Gentled x` to stop, whose `x` is the
 answer leaving the fold rather than the accumulator.
+
+**A `gentle` reaches a fold's tail position through `rescue`.** A `braid`
+answers its accumulator, so one nested inside another already *is* the tail
+expression; a `gentle` answers a `Weaving`, which is the wrong shape for the
+accumulator of the fold around it. `gentle step t xs | rescue d` is how one is
+written, and `rescue` is looked through to the fold inside it.
+
+The default is the whole of the condition, and it is not a tidiness rule.
+`rescue` picks `d` exactly when the fold gave up, and by then writing through
+has already changed the accumulator's storage — so
+
+```weave-part
+gentle step t xs | rescue t
+```
+
+must be refused, and is. It reads as "if this item fails, keep what we had",
+which is how anyone would write it, and it would answer a `t` the language says
+was never touched and the machine says was. A default that does not mention the
+collection is safe, because the collection is dead the moment the default is
+chosen.
 
 A fold's accumulator may be the collection itself, or a **Twine of state with
 the collection as one half** — `(board, position)` threaded through a walk,
@@ -982,11 +1645,19 @@ costs one copy rather than one per turn. The two forms are found by a fixpoint
 over the call graph, started optimistically and cut back wherever a body turns
 out to let its parameter escape.
 
-Three gaps are known and left. A member of a *mutually* tail-recursive group
-cannot consume, because the group compiles to one function over a shared slot
-array. A consumed parameter has to be a plain name in every clause, since
-destructuring one binds a window on its own array. And the fold-over-itself case
-knows `braid` and not `gentle`.
+A member of a *mutually* tail-recursive group consumes like any other, because
+the members are one loop over one slot array: slot i is the same variable in
+every member, and a jump between them rebinds it exactly as a self-call rebinds
+a parameter. So it is the same proof, run once per member and required of all of
+them.
+
+**A consumed parameter may be taken apart**, so long as no clause binds a
+*window* on the array the caller gave up. Only a rest pattern does that:
+`f [x ..rest]` gives `rest` a Thread over that very array, and writing through
+would move ground the returned window still stands on. `f []` binds nothing at
+all and `f [a b]` binds elements copied out, and both consume — which matters
+because refusing them cost a helper its consumption for having a base case,
+which is how anyone writes one.
 
 **And what no analysis will ever bless**, so that none of this reads as a
 promise: a *backtracking* search uses the collection it was handed once per
@@ -999,6 +1670,41 @@ whole storage back at the end of it, which is in §5.1.
 short — 200,000 pushes cost 0.02 s and 36 MB — so it is not the cliff the
 others were.
 
+## 13.4 No collector, and what stands in for one
+
+Weave has **no garbage collector and no reference counting**. This is worth
+stating outright, because a language with `Hold` and immutable collections is
+expected to have one, and because everything above about ownership is often the
+shape a reference count takes.
+
+What there is instead:
+
+- **An arena.** Memory comes from the operating system in chunks and is
+  bump-allocated inside them, with size-class free lists in front so that what a
+  growing structure abandons is handed back to the next allocation of the same
+  size. `WObj.rc` is one *bit* — shared or owned — not a count. A full count
+  fits the same field if the allocator ever grows one.
+- **Three compile-time analyses**, each of which emits a free where it can prove
+  something dead. In-place update (§13) writes through instead of copying when
+  nothing else can reach a collection. Escape analysis frees the Threads a
+  function built that cannot outlive its return — the ones it gave a name to at
+  the return, and the nameless buffer a chain builds for one call the moment
+  that call returns. And a loop turn whose whole storage is dead when the turn
+  ends hands the storage back at the end of it — fused folds and user-written
+  tail loops both (§5.1).
+- **Nothing at run time on its own account.** No scan, no pause, no count
+  maintained on assignment. A program that allocates and keeps everything grows
+  until it stops; a program whose allocation the analyses can see stays flat
+  however long it runs.
+
+The bargain this makes is deliberate. A collector would take back what none of
+the three can see — the classic case is a value kept alive by an aliasing
+pattern no local rule can rule out — at the cost of a runtime cost on every
+program, including the ones for which the analyses are already exact. Advent of
+Code programs are the ones for which they are exact. `weave build -tally` says
+what a program is actually holding, and `-why` says which of the analyses gave
+up and where.
+
 ## 14. D-particle aliases (optional prose glue)
 
 Canonical is C (pipelines + `ward`). These desugar to canonical — pure sugar,
@@ -1007,23 +1713,26 @@ no new semantics — so easy code can read like prose.
 | Particle | Desugars to | Example |
 |---|---|---|
 | `through f` | `\| f` | `Source through lines` |
-| `where p` | `\| sift p` | `lines Source where has3digits` |
 | `as f` | `\| bend f` | `lines Source as earth` |
 | `else d` | `\| otherwise d` | `cell g k else '.'` |
 | `failing d` | `\| snag d` | `harvest earth lines failing 0` |
 
-`through` is the pipe spelled as a word; the other four carry a verb of their
-own. `where` and `as` feed the **function**, so a hole in one makes a lambda —
-`xs as mul _ 2` maps by `(x : mul x 2)`. `else` and `failing` feed a **value**,
-the one to fall back on, so a hole in one has nothing there to claim it.
+`through` is the pipe spelled as a word; the other three carry a verb of their
+own. `as` feeds the **function**, so a hole in it makes a lambda — `xs as mul _
+2` maps by `(x : mul x 2)`. `else` and `failing` feed a **value**, the one to
+fall back on, so a hole in one has nothing there to claim it.
+
+`sift` had a particle too, `where`, and gave it up: `where` is a clause guard
+now (§9.1), and a name cannot mean two things. `| sift p` is how a pipeline
+filters.
 
 Which spelling a chain was written with is not a matter of meaning: a particle
 desugars to its verb *by name*, so both forms resolve to the same thing even
 where the name has been shadowed. `weave fmt` therefore chooses — the wordy
-style prints `where p` and `as f`, the terse style `| sift p` and `| bend f`.
+style prints `as f`, the terse style `| bend f`.
 
 Particles sit at exactly the same precedence as `|` and associate left to
-right, so they interleave freely: `xs | bend f where p | len`. A line opening
+right, so they interleave freely: `xs | sift p as f | len`. A line opening
 with one continues the line above, which is what lets a long chain be broken
 one stage to a line.
 
@@ -1035,7 +1744,7 @@ worth that.
 
 The authoritative catalogue is `internal/prelude/prelude.go`, which the
 compiler parses at start-up — the signatures there *are* these signatures, and
-there are 233 of them. **[docs/verbs.md](docs/verbs.md) lists every one, with
+there are 279 of them. **[docs/verbs.md](docs/verbs.md) lists every one, with
 its type and what it does**, generated from that same table by `make docs`; a
 test fails if it falls out of date, so no verb can exist without appearing
 there. `weave docs` serves the same vocabulary as a page with search over every
@@ -1068,8 +1777,8 @@ settle  : (a -> a) -> a -> a                          # apply until nothing chan
 gentle  : (b -> a -> Weaving b c) -> b -> Thread a -> Weaving b c  # braid that stops
 take drop  : Earth -> Thread a -> Thread a
 takewhile dropwhile : (a -> Spirit) -> Thread a -> Thread a
-zip     : Thread a -> Thread b -> Thread (a, b)
-zipwith : (a -> b -> c) -> Thread a -> Thread b -> Thread c
+bond     : Thread a -> Thread b -> Thread (a, b)
+meld : (a -> b -> c) -> Thread a -> Thread b -> Thread c
 couples : Thread a -> Thread (a, a)                   # every two, each once
 index   : Thread a -> Web a Earth                     # where each value sits
 squeeze : Thread Earth -> Thread Earth                # a sparse axis made dense
@@ -1085,7 +1794,7 @@ seekidx siftidx : (a -> Spirit) -> Thread a -> ...    # the same, by test
 highidx lowidx  : Thread a -> Hold Earth              # where high and low found it
 glean   : (a -> Hold b) -> Thread a -> Thread b       # bend, keeping the Held
 harvest : (a -> Hold b) -> Thread a -> Weaving (Thread b) a   # or say which failed
-cycle   : Thread a -> Thread a                        # endless; bound it
+wheel   : Thread a -> Thread a                        # endless; bound it
 all any : (a -> Spirit) -> Thread a -> Spirit
 
 # Building and editing one. A Thread is a value: none of these changes the one
@@ -1105,7 +1814,7 @@ cull    : (a -> Spirit) -> Thread a -> Thread a       # sift the other way round
 # say exactly one level.
 bendr : (a -> b) -> Thread (Thread a) -> Thread (Thread b)
 siftr : (a -> Spirit) -> Thread (Thread a) -> Thread (Thread a)
-zipr  : (a -> b -> c) -> Thread (Thread a) -> Thread (Thread b) -> Thread (Thread c)
+bondr  : (a -> b -> c) -> Thread (Thread a) -> Thread (Thread b) -> Thread (Thread c)
 
 # Text (Air)
 lines : Air -> Thread Air
@@ -1115,19 +1824,25 @@ split : Air -> Air -> Thread Air                      # split sep text; "" is pe
 earth : Air -> Hold Earth                             # also water, fire
 base unbase : Earth -> ... -> ...                     # write and read any base 2..36
 air   : a -> Air                                      # render anything, needs Show
-strip : Air -> Air
+scour : Air -> Air
 earths waters : Air -> Thread Earth, Thread Water     # every number in some text
 spans : Air -> Thread (Earth, Earth)                  # every `11-22` in some text
 carve : Air -> Air -> Thread Air                      # carve seps text; words, named
 delve : Air -> Air -> Hold (Thread Air)               # delve shape text
+contains : Air -> Air -> Spirit                       # contains needle haystack
+mark  : Air -> Air -> Hold Earth                      # where a run begins, in characters
+marks : Air -> Air -> Thread Earth                    # every place it does, none overlapping
+allmarks : Air -> Air -> Thread Earth                 # the same, counting the overlaps
+like  : Air -> Air -> Spirit                          # does this regex match (11.5)
+snare snares : Air -> Air -> ...                      # the first match, and all of them
 
 # Grid (Pattern a)
 pattern  : Air -> Pattern Fire
 weft     : a -> Thread (Thread a) -> Pattern a        # a Pattern of anything
 warp     : (Knot -> a) -> Earth -> Earth -> Pattern a # a Pattern from its knots
-spin flip : Pattern a -> Pattern a                    # a quarter turn, a mirror
+spin mirror : Pattern a -> Pattern a                    # a quarter turn, a mirror
 cell     : Pattern a -> Knot -> Hold a
-set      : Pattern a -> Knot -> a -> Pattern a
+place      : Pattern a -> Knot -> a -> Pattern a
 knots    : Pattern a -> Thread Knot
 cells    : Pattern a -> Thread a
 sited sites : Pattern a -> a -> ...                   # where a value is: the first, and all
@@ -1156,10 +1871,10 @@ pop   : Taveren a -> Hold (a, Taveren a)
 
 # A graph is a function from a place to the steps out of it — which fits an
 # implicit graph, a Pattern or a state machine, as readily as one you built.
-dijkstra : (a -> Thread (Earth, a)) -> a -> Web a Earth      where Ord a
+skim : (a -> Thread (Earth, a)) -> a -> Web a Earth      where Ord a
 reach    : (a -> Thread a) -> a -> Circle a                  where Eq a
-route    : (a -> Thread (Earth, a)) -> a -> a -> Hold (Thread a)
-toposort : (a -> Thread a) -> Thread a -> Hold (Thread a)     where Eq a
+waygate    : (a -> Thread (Earth, a)) -> a -> (a -> Spirit) -> Hold (Thread a)
+unsnarl : (a -> Thread a) -> Thread a -> Hold (Thread a)     where Eq a
 clumps   : (a -> Thread a) -> Thread a -> Thread (Thread a)   where Eq a
 
 # A Link answers the same question while the joining is still going on.
@@ -1182,7 +1897,11 @@ min max              : a -> a -> a                     # needs Ord
 eq neq               : a -> a -> Spirit                # needs Eq
 lt lte gt gte        : a -> a -> Spirit                # needs Ord
 even odd             : Earth -> Spirit
-divBy                : Earth -> Earth -> Spirit        # divBy d n  ==  n mod d == 0
+divby                : Earth -> Earth -> Spirit        # divby d n  ==  n mod d == 0
+sqrt cbrt            : a -> Water                      # needs Reckon
+log log2 log10       : a -> Water                      # natural, bits, digits
+pi e inf nan         : Water                           # the four constants
+isinf isnan          : Water -> Spirit                 # `eq nan nan` is Shadow
 and or               : Spirit -> Spirit -> Spirit
 not                  : Spirit -> Spirit
 ```
@@ -1207,13 +1926,18 @@ A verb keeps a One-Power name when it has one — `bend`, `sift`, `braid`,
 `flow`, `span`, `knot`, `circle`, `web`, `taveren`, and the `Hold`/`Weaving`
 verbs. Everywhere else the name is the one
 [rask](https://github.com/malleum/rask) uses, so the two languages read the
-same: `len`, `prod`, `rev`, `flat`, `strip`, `idx`, `chunk`, `pivot`, `group`,
+same: `len`, `prod`, `unwind`, `unravel`, `scour`, `idx`, `chunk`, `pivot`, `group`,
 `freq`, `items`, `cell`, `nb4`, `nb8`, `r`, `c`, `join`, `insert`, `remove`.
+
+**Every verb is lowercase.** No hyphen, no underscore, no capital: a verb is a
+word, so `isdigit` and `isprime` are spelled the same way rather than one of
+them carrying a capital in the middle. Constructors are what carry one — `Held`,
+`Woven`, `Light` — which is what tells the two apart on sight.
 
 Three of rask's names could not be taken. Weave has no operators, so `add`,
 `sub` and the comparisons are arithmetic and cannot also be set insertion —
 `insert` and `remove` carry rask's list-verb names for the Circle instead. And
-`set` is the grid update, so building a Circle stays `circle`.
+`place` is the grid update, so building a Circle stays `circle`.
 
 ## 15.1 `remember` — memoisation
 

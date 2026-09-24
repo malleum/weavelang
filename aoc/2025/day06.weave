@@ -1,0 +1,46 @@
+# Advent of Code 2025, day 6: a worksheet of arithmetic problems laid out side
+# by side, separated by columns of blank space, with the operator underneath.
+#
+# Part one reads each problem's numbers across the rows; part two reads them
+# down the columns. That makes the two parts the same program with one `pivot`
+# between them, which is why the grid is carried as a Thread of columns: a
+# problem is then a run of adjacent non-blank columns, and `strands` finds the
+# runs without anything having to count.
+raw is Source through lines through sift (neq "" this)
+
+wide is raw as len through high else 0
+
+# Every line padded to the same width, so the columns line up. The operator row
+# rides along at the bottom of each column.
+grid is raw as (padr wide ' ' this through fires)
+
+columns is pivot grid
+
+blank c is c through all (eq ' ')
+
+problems is
+  columns through strands blank through sift (g gives not (blank (unravel g)))
+
+# The digits of a run, most significant first, read as a number. Anything that
+# is not a digit is spacing and is passed over.
+number t is t through sift isdigit through spell through earth else 0
+
+# The operator sits in the last row, in whichever column of the problem it was
+# written under.
+operator g is
+  g through glean (last this) through sift (neq ' ' this) through first else '+'
+
+apply g ns is pick (eq '*' (operator g)) (prod ns) (sum ns)
+
+# The numbers of one problem, with the operator row dropped from every column.
+body g is g as (c gives take (sub (len c) 1) c)
+
+across g is apply g (body g through pivot as number)
+
+down g is apply g (body g as number)
+
+part1 is problems as across through sum
+
+part2 is problems as down through sum
+
+[part1 part2] as air through join "\n"

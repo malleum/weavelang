@@ -13,8 +13,32 @@ build:
 # Everything but the differential suite, which compiles the whole corpus four
 # ways and takes half an hour on a slow machine. That one belongs on a push, not
 # between two edits; `make test-full` and continuous integration run it.
+#
+# The timeout has been raised twice for the same reason: `internal/build`
+# compiles and runs a program per case and the case list only goes up. It went
+# 33 minutes to 42 over one afternoon, which is why it is not 40m; it is now 65,
+# which is why it is not 70. Both times it failed as a *timeout* rather than as
+# a test, which reads like a hang and is not one.
+#
+# 100m is about 50% headroom on 65. The headroom is the point — a timeout that
+# fits exactly is a timeout that fails on a slower machine — and the next verb
+# with a dozen cases behind it will eat some of it, so read the elapsed time
+# rather than the exit code when adding tests.
 test:
-	$(GO) test -short -timeout 40m ./...
+	$(GO) test -short -timeout 100m ./...
+
+# The seconds-long checks, for between two edits. `corpus` parses and
+# type-checks every program in the differential suite without compiling one:
+# that suite proves a great deal and takes the better part of an hour, so
+# discovering there that an entry does not *parse* is the wrong way round. Two
+# entries once sat in it failing to compile from the commit that added them
+# until the next full run, because nothing cheaper than the full run looked.
+quick: corpus
+	$(GO) test ./internal/format/ ./internal/parser/ ./internal/lexer/ ./internal/check/ \
+		./internal/codegen/ ./internal/prelude/ ./internal/docs/ ./internal/regex/
+
+corpus:
+	$(GO) test ./internal/build/ -run TestEveryCorpusProgramChecks
 
 test-full:
 	$(GO) test -timeout 90m ./...

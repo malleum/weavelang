@@ -1,0 +1,54 @@
+# Advent of Code 2015, day 12: JSAbacusFramework.io.
+#
+# No strings hold digits, so for part one every number in the document is a
+# number in the text, minus signs and all.
+
+part1 is Source through earths through sum
+
+# Part two needs the document's shape, so it is read into a tree. An object
+# keeps only its values: the rule is about values, and keys are never counted.
+Json is Number Earth | Text Air | List (Thread Json) | Object (Thread Json)
+
+# Each reader takes characters and answers what it read and what is left.
+value ['{' ..rest] is fields rest []
+value ['[' ..rest] is elements rest []
+value ['"' ..rest] is
+  weave (s, after) is quoted rest
+  (Text s, after)
+value cs is
+  weave digits is takewhile (c gives or (isdigit c) (eq '-' c)) cs
+  (Number (earth (spell digits) else 0), drop (len digits) cs)
+
+quoted cs is
+  weave s is takewhile (neq '"') cs
+  (spell s, drop (inc (len s)) cs)
+
+elements [']' ..rest] seen is (List seen, rest)
+elements [',' ..rest] seen is elements rest seen
+elements cs seen is
+  weave (v, rest) is value cs
+  elements rest (seen through weld [v])
+
+# A field is a quoted key, a colon, and the value, and only the value is kept.
+fields ['}' ..rest] seen is (Object seen, rest)
+fields [',' ..rest] seen is fields rest seen
+fields ['"' ..rest] seen is
+  weave (_, after) is quoted rest
+  weave (v, left) is value (drop 1 after)
+  fields left (seen through weld [v])
+fields cs seen is (Object seen, cs)
+
+counted (Number n) is n
+counted (Text _) is 0
+counted (List xs) is xs as counted through sum
+counted (Object xs) is pick (has (Text "red") xs) 0 (xs as counted through sum)
+
+part2 is
+  Source
+    through scour
+    through fires
+    through value
+    through former
+    through counted
+
+[part1 part2] as air through join "\n"

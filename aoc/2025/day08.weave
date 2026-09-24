@@ -1,0 +1,61 @@
+# Advent of Code 2025, day 8: join junction boxes in order of distance, closest
+# pair first, and watch the circuits grow. Kruskal's algorithm without the tree,
+# which is what a `Link` is: `clumps` answers who is joined to whom once the
+# joining has finished, and this asks it while it is still going on.
+#
+# The number of connections part one asks for is the one thing the puzzle gives
+# per input rather than in the rules: ten for the twenty boxes of the worked
+# example, a thousand for a real list. Nothing in the file says which, so it is
+# read off the size — there is no list of twenty-odd boxes that wants a thousand
+# connections, since a thousand would join everything long before.
+links is pick (lt 100 n) 10 1_000
+
+boxes is Source through lines through sift (neq "" this) as earths
+
+at i is nth i boxes else []
+
+axis i n is nth n (at i) else 0
+
+# Squared distance: the ordering is all that matters and the square root would
+# only lose exactness.
+gap i j is span 0 2 as (n gives pow (sub (axis i n) (axis j n)) 2) through sum
+
+n is len boxes
+
+# Every pair once, cheapest first.
+edges is
+  couples (under n) as (gap former latter, former, latter) through sortby (fore)
+
+# Every box in a circuit of its own, before any connection is made.
+apart is link (under n)
+
+# One pass down the sorted edges. `want` says how many joins to make; when every
+# box is in one circuit there are exactly n-1 of them, and `last` is the pair
+# that made the final one.
+walk es l made want last is
+  ward es
+    [] gives last
+    [(_, i, j) ..rest] gives
+      pick (eq made want) last
+        (pick (bound l i j) (walk rest l made want last)
+          (walk rest (bind l i j) (add made 1) want (i, j)))
+
+# Part one counts *connections considered*, not joins: a pair already in the
+# same circuit still uses one of the ten, and `bind` does nothing when asked
+# for one. Twenty boxes in eleven circuits after ten connections is nine joins
+# and one that found the pair already together.
+joined l (_, i, j) is bind l i j
+
+part1 is
+  take links edges
+    through braid joined apart
+    through clumped
+    as len
+    through top 3
+    through prod
+
+part2 is
+  walk edges apart 0 (sub n 1) (0, 0)
+    through ((i, j) gives mul (axis i 0) (axis j 0))
+
+[part1 part2] as air through join "\n"

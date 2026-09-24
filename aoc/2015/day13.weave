@@ -1,0 +1,32 @@
+# Advent of Code 2015, day 13: Knights of the Dinner Table.
+#
+# Eight guests around a round table is 40,320 orders, few enough to try them
+# all. The table closes, so the last guest sits next to the first again.
+
+feeling line is
+  ward delve "{} would {} {} happiness units by sitting next to {}." line
+    Held [a "gain" n b] gives [((a, b), earth n else 0)]
+    Held [a "lose" n b] gives [((a, b), neg (earth n else 0))]
+    _ gives []
+
+feelings is Source through lines through spill feeling through web
+
+guests is feelings through keys as (former) through uniq
+
+between (a, b) is add (get feelings (a, b) else 0) (get feelings (b, a) else 0)
+
+# The same, looked up by seat number rather than by name, so that trying every
+# order reads a grid instead of hashing names. One place past the guests is me:
+# nobody has feelings about me, and a pair missing from the table counts 0.
+mood is
+  weave named is (nth this guests else "")
+  weave side is inc (len guests)
+  warp (k gives between (named (row k), named (col k))) side side
+
+near (a, b) is cell mood (knot a b) else 0
+
+joy seats is seats through weld (take 1 seats) through pairs as near through sum
+
+best n is under n through perms as joy through high else 0
+
+[best (len guests), best (inc (len guests))] as air through join "\n"

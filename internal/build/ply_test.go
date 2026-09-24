@@ -8,7 +8,7 @@ import (
 	"github.com/malleum/weave/internal/diag"
 )
 
-// The Ply Talent: `take`, `drop`, `sever` and `rev` work on text as readily as
+// The Ply Talent: `take`, `drop`, `sever` and `unwind` work on text as readily as
 // on a Thread, which is what makes a substring one verb rather than the round
 // trip through `fires` and back.
 //
@@ -21,20 +21,20 @@ func TestPlyCutsTextAndThreadsAlike(t *testing.T) {
 		{"take past the end", `take 99 "short"`, "short"},
 		{"drop past the end", `neq "" (drop 99 "short")`, "Shadow"},
 		{"take none", `neq "" (take 0 "short")`, "Shadow"},
-		{"rev text", `rev "stressed"`, "desserts"},
+		{"unwind text", `unwind "stressed"`, "desserts"},
 		// Quoted, because the halves are text and the second one begins with the
 		// space: `(hello,  world)` cannot be read back.
 		{"sever text", `sever 5 "hello world"`, `("hello", " world")`},
 
 		{"take from a Thread", `air (take 2 [1, 2, 3])`, "[1 2]"},
 		{"drop from a Thread", `air (drop 2 [1, 2, 3])`, "[3]"},
-		{"rev a Thread", `air (rev [1, 2, 3])`, "[3 2 1]"},
+		{"unwind a Thread", `air (unwind [1, 2, 3])`, "[3 2 1]"},
 		{"sever a Thread", `sever 1 [1, 2, 3]`, "([1], [2 3])"},
 
 		// Runes, not bytes. Each of these characters is two bytes.
 		{"take counts runes", `take 3 "naïve"`, "naï"},
 		{"drop counts runes", `drop 3 "naïve"`, "ve"},
-		{"rev keeps a rune whole", `rev "naïve"`, "evïan"},
+		{"unwind keeps a rune whole", `unwind "naïve"`, "evïan"},
 		{"len agrees with take", `len (take 4 "naïve")`, "4"},
 		{"a slice still parses", `drop 1 "x42" | earth | otherwise 0`, "42"},
 	}
@@ -111,7 +111,7 @@ func TestPriorsKeepsTheSeed(t *testing.T) {
 func TestPlyRefusesWhatHasNoOrder(t *testing.T) {
 	for _, src := range []string{
 		"take 1 (web [(1, 2)])\n",
-		"rev (circle [1, 2])\n",
+		"unwind (circle [1, 2])\n",
 	} {
 		bag := diag.New("no-order.weave", src)
 		if _, err := build.Compile("no-order.weave", src, build.Options{}, bag); err == nil {

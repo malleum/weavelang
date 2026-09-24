@@ -56,9 +56,9 @@ func TestTalliedAgreesWithWalkingTheBox(t *testing.T) {
 t is tallies g
 
 walked r1 c1 r2 c2 is
-  span r1 r2 | mapcat (r gives span c1 c2 as (c gives cell g (knot r c) | otherwise 0)) | sum
+  span r1 r2 | spill (r gives span c1 c2 as (c gives cell g (knot r c) | otherwise 0)) | sum
 
-boxes is couples (span 0 4) | mapcat ((a, b) gives couples (span 0 4) as ((c, d) gives (a, b, c, d)))
+boxes is couples (span 0 4) | spill ((a, b) gives couples (span 0 4) as ((c, d) gives (a, b, c, d)))
 
 wrong is boxes | count ((r1, r2, c1, c2) gives neq (walked r1 c1 r2 c2) (tallied t (knot r1 c1) (knot r2 c2)))
 

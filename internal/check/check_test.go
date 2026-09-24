@@ -6,6 +6,7 @@ import (
 
 	"github.com/malleum/weave/internal/diag"
 	"github.com/malleum/weave/internal/parser"
+	"github.com/malleum/weave/internal/style"
 	"github.com/malleum/weave/internal/types"
 )
 
@@ -18,7 +19,9 @@ func run(t *testing.T, src string) (*Info, string) {
 		t.Fatalf("source does not parse:\n%s", bag)
 	}
 	info := File(file, bag)
-	return info, bag.String()
+	// Warnings are left out: a program that draws one still checks, and the
+	// tests that want one ask the bag for it.
+	return info, bag.RenderedErrors(style.Plain())
 }
 
 // ok checks that src has no diagnostics and returns the inferred types.
@@ -205,8 +208,16 @@ func TestEqOnThreadRequiresEqElement(t *testing.T) {
 	ok(t, "a is eq [1 2] [1 2]\na")
 }
 
+// A program's output has to be printable, and a function is not. The message
+// says what it is rather than which Talent it lacks, because "a function has no
+// Show Talent" names the symptom: the mistake is nearly always a call left
+// short of its arguments.
 func TestOutputMustBeShowable(t *testing.T) {
-	fails(t, "a is (n : n)\na", "Show")
+	fails(t, "a is (n : n)\na", "a program's output is a function")
+	fails(t, "add 1\n", "a program's output is a function")
+
+	// A non-function without Show still names the Talent.
+	fails(t, "f n is add n 1\n\nair [f]\n", "Talent")
 }
 
 func TestConstraintAppearsInScheme(t *testing.T) {
@@ -414,7 +425,7 @@ busy g k is
 
 sheet is Source through pattern
 
-sheet | knots where busy sheet | len
+sheet | knots | sift (busy sheet) | len
 `
 	info := ok(t, src)
 	if got := declType(t, info, "busy"); got != "Pattern Fire -> Knot -> Spirit" {
@@ -583,8 +594,8 @@ func TestPipingIntoACollectionVerbSaysSo(t *testing.T) {
 			"`insert` names its Circle first"},
 		{"reading one", "w is web [(1, 2)]\na is w | get 1\nair a\n",
 			"`get` names its Web first"},
-		{"a Pattern", "g is \"ab\" | pattern\na is g | set (knot 0 0) 'x'\ncells a | len\n",
-			"`set` names its Pattern first"},
+		{"a Pattern", "g is \"ab\" | pattern\na is g | place (knot 0 0) 'x'\ncells a | len\n",
+			"`place` names its Pattern first"},
 		{"a Link", "l is link [1 2]\na is l | bind 1 2\nclumped a | len\n",
 			"`bind` names its Link first"},
 	}
@@ -681,5 +692,242 @@ func TestTheElementVerbsSettleOnThread(t *testing.T) {
 	// rather than silently reinterpreted.
 	fails(t, "head xs is first xs\n\nair (head \"ab\")\n", "expects Thread a here, but found Air")
 	// Passed as a value with nothing applied, it is a Thread verb.
-	ok(t, "air ([[1 2] [3]] | bend first | compact)\n")
+	ok(t, "air ([[1 2] [3]] | bend first | heal)\n")
+}
+
+// ---------------------------------------------------------------- guards
+
+// A `where` condition answers Spirit, and it is read in the scope the pattern
+// bound — naming what the pattern took apart is the point of it.
+func TestAGuardIsASpirit(t *testing.T) {
+	fails(t, "f n where add 1 n is 1\nf _ is 0\n\nf 1\n", "`where` condition")
+}
+
+func TestAGuardSeesWhatThePatternBound(t *testing.T) {
+	src := "f (a, b) where gt a b is a\nf (a, _) is a\n\nf (1, 2)\n"
+	if _, errs := run(t, src); errs != "" {
+		t.Fatalf("a guard may name what the pattern bound:\n%s", errs)
+	}
+}
+
+// The rule that had to be decided rather than discovered: a guarded clause
+// covers nothing, because the checker cannot evaluate a condition and so cannot
+// know a guard is ever true. Trusting the author that a set of guards is total
+// would put back the runtime failure that a checked program does not have.
+func TestGuardedClausesCoverNothing(t *testing.T) {
+	src := "sign n where gt 0 n is 1\nsign n where lt 0 n is 0\n\nsign 1\n"
+	_, errs := run(t, src)
+	if !strings.Contains(errs, "does not handle every case") {
+		t.Fatalf("guards alone cannot be exhaustive, got:\n%s", errs)
+	}
+}
+
+func TestGuardedArmsCoverNothing(t *testing.T) {
+	src := "a is\n  ward Light\n    x where x : 1\n    Shadow : 0\na"
+	_, errs := run(t, src)
+	if !strings.Contains(errs, "does not handle every case") {
+		t.Fatalf("a guarded arm covers nothing, so Light is still missing:\n%s", errs)
+	}
+}
+
+// The other half: an unguarded arm after them closes it, and the guarded ones
+// are still checked for reachability against what came before.
+func TestAnUnguardedClauseClosesTheGuards(t *testing.T) {
+	src := "sign n where gt 0 n is 1\nsign n where lt 0 n is 0\nsign _ is 2\n\nsign 1\n"
+	if _, errs := run(t, src); errs != "" {
+		t.Fatalf("a `_` after the guards covers the rest:\n%s", errs)
+	}
+}
+
+func TestAGuardedClauseUnderACatchAllIsStillDead(t *testing.T) {
+	src := "sign _ is 2\nsign n where gt 0 n is 1\n\nsign 1\n"
+	_, errs := run(t, src)
+	if !strings.Contains(errs, "can never match") {
+		t.Fatalf("an earlier clause covers it whatever the guard says:\n%s", errs)
+	}
+}
+
+// ----------------------------------------------------------- regular expressions
+
+// The pattern decides the type, so the compiler has to read it — which means it
+// has to be written out where it is used.
+func TestARegexNeedsItsPatternWrittenOut(t *testing.T) {
+	fails(t, "p is \"\\\\d+\"\nx is snare p \"abc\"\nx\n", "written out as text")
+}
+
+// And, since it reads it anyway, a mistake in one is a compile error at the
+// character it is on rather than something a run finds.
+func TestABadRegexIsRefused(t *testing.T) {
+	fails(t, "x is snare \"(\" \"abc\"\nx\n", "never closed")
+	fails(t, "x is like \"a{3,1}\" \"abc\"\nx\n", "wrong way round")
+}
+
+// The number of capture groups is the width of what a match answers.
+func TestARegexTypesFromItsGroups(t *testing.T) {
+	cases := []struct{ src, want string }{
+		{"f is snare \"\\\\d+\"\nf \"a\"\n", "Air -> Hold Air"},
+		{"f is snare \"(\\\\d+)\"\nf \"a\"\n", "Air -> Hold Air"},
+		{"f is snare \"(\\\\d+)-(\\\\w+)\"\nf \"a\"\n", "Air -> Hold (Air, Air)"},
+		{"f is snares \"(\\\\d+)-(\\\\w+)-(\\\\w+)\"\nf \"a\"\n", "Air -> Thread (Air, Air, Air)"},
+		{"f is like \"(\\\\d+)-(\\\\w+)\"\nf \"a\"\n", "Air -> Spirit"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.want, func(t *testing.T) {
+			info, errs := run(t, tc.src)
+			if errs != "" {
+				t.Fatalf("did not check:\n%s", errs)
+			}
+			if got := declType(t, info, "f"); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// A program that binds the name itself gets its own, with none of the above.
+func TestAProgramMayShadowARegexVerb(t *testing.T) {
+	src := "snare p t is join \"\" [p, t]\n\nsnare \"a\" \"b\"\n"
+	if _, errs := run(t, src); errs != "" {
+		t.Fatalf("a definition may take the name:\n%s", errs)
+	}
+}
+
+// ------------------------------------------------- a function has no Talents
+
+// "a function has no X Talent" arrives out of the Talent check for two
+// different mistakes, and the diagnostic used to report both as the first one.
+//
+// Handing a function to a verb that has to compare, order, print or hash what
+// it is given is the second, and "`high` is not a function" said nothing true
+// about it — `high` is a function, and the reader was sent to the wrong end of
+// the line.
+func TestAFunctionWithoutATalentSaysSo(t *testing.T) {
+	const fns = "f n is add n 1\ng n is add n 2\n\n"
+	cases := []struct{ name, src, says string }{
+		{"ordering them", fns + "high [f, g] | holds\n", "no Eq or Ord Talent"},
+		{"sorting them", fns + "sort [f] | len\n", "no Eq or Ord Talent"},
+		{"comparing two", fns + "eq f g\n", "no Eq Talent"},
+		{"keying a Web by one", fns + "web [(f, 1)] | len\n", "no Eq Talent"},
+		{"arithmetic on one", fns + "add f 1\n", "no Reckon Talent"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errs := run(t, tc.src)
+			if !strings.Contains(errs, tc.says) {
+				t.Errorf("expected the Talent named, got:\n%s", errs)
+			}
+			if strings.Contains(errs, "is not a function") {
+				t.Errorf("the callee is a function; the argument is the problem:\n%s", errs)
+			}
+			if !strings.Contains(errs, "nothing can look inside a function") {
+				t.Errorf("expected the hint to say why, got:\n%s", errs)
+			}
+		})
+	}
+}
+
+// The other half, which must keep the message it had: applying something that
+// is not a function. `add 1 2` is an Earth, and the third argument has nowhere
+// to go — the callee's own type variable is bound to a function on the way to
+// failing, and it carries `Reckon` from `add`'s signature, which is why this
+// arrives as a Talent error at all.
+func TestApplyingSomethingThatIsNotAFunctionStillSaysSo(t *testing.T) {
+	for _, src := range []string{"add 1 2 3\n", "x is 5\n\nx 3\n"} {
+		_, errs := run(t, src)
+		if !strings.Contains(errs, "not a function") {
+			t.Errorf("%q should still say it is not a function, got:\n%s", src, errs)
+		}
+		if strings.Contains(errs, "nothing can look inside a function") {
+			t.Errorf("%q is not about a Talent, got:\n%s", src, errs)
+		}
+	}
+}
+
+// ------------------------------------------------------- what a mistake says
+
+// A diagnostic is read by somebody who has just made the mistake, so it has to
+// name the mistake rather than the shape the checker happened to fail on. Each
+// of these was written by making the mistake and reading what came back.
+func TestMistakesSayWhatWentWrong(t *testing.T) {
+	cases := []struct{ name, src, says string }{
+		// Two letters swapped is the commonest slip there is, and plain edit
+		// distance charges two for it — so `sfit` used to be answered with
+		// `shift`, one insertion away, while `sift` sat two substitutions off.
+		{"a transposed verb name", "[1 2 3] | sfit even | sum\n", "did you mean `sift`?"},
+
+		// A name in scope beats a built-in at the same distance: `m` is one
+		// letter from the parameter `n` and one from `e`, the base of natural
+		// logarithms, and the parameter is what was meant.
+		{"a name in scope beats a built-in",
+			"double n is mul m 2\n\ndouble 4\n", "did you mean `n`?"},
+
+		// A punctuation word misspelt lexes as an ordinary name, so this used
+		// to arrive as an unknown name with nothing said about the binder.
+		{"a misspelt binder", "total si 5\n\ntotal\n", "did you mean `is`?"},
+
+		// A call left short of its arguments is a function, and "a function has
+		// no Show Talent" names the symptom rather than the mistake.
+		{"a call left short", "add 1\n", "still waiting for Earth"},
+
+		// The `_` in the inner brackets: there is a precise account of this,
+		// and the Talent check used to answer before it could be given.
+		{"a hole claimed by the inner brackets",
+			"[1 2 3] | sift (eq 0 (mod _ 2)) | sum\n", "brackets closest to it"},
+
+		// A lambda handed fewer arguments than it takes is partly applied, and
+		// nothing complains until something tries to add the results up.
+		{"a lambda with one parameter too many",
+			"[1 2 3] | bend (x y gives add x y) | sum\n", "left partly applied"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, errs := run(t, tc.src)
+			if !strings.Contains(errs, tc.says) {
+				t.Errorf("expected the message to mention %q, got:\n%s", tc.says, errs)
+			}
+		})
+	}
+}
+
+// The partial-application note is for a Thread of functions that nobody meant
+// to build. A Thread written out with functions in it was meant, so saying it
+// would be noise.
+func TestAThreadOfFunctionsWrittenOutIsNotLectured(t *testing.T) {
+	src := "f n is add n 1\ng n is add n 2\n\nhigh [f, g] | holds\n"
+	_, errs := run(t, src)
+	if !strings.Contains(errs, "no Eq or Ord Talent") {
+		t.Fatalf("expected the Talent named, got:\n%s", errs)
+	}
+	if strings.Contains(errs, "left partly applied") {
+		t.Errorf("the Thread was written out, so this note is noise:\n%s", errs)
+	}
+}
+
+// A definition that takes a verb's name is allowed, and warned about: the
+// program compiles, and says which definition hid which verb. A module's verbs
+// count only once the file asks for the module.
+func TestADefinitionHidingAVerbIsAWarning(t *testing.T) {
+	bag := checkSource(t, "round k acc i is add acc (mul k i)\nplay is 3\nround 1 2 3\n")
+	if !bag.Empty() {
+		t.Fatalf("hiding a verb must not stop the compilation:\n%s", bag)
+	}
+	warned := bag.Warnings()
+	if len(warned) != 1 || !strings.Contains(warned[0].Msg, "`round` hides the verb") {
+		t.Fatalf("want one warning about `round`, got %v", warned)
+	}
+
+	bag = checkSource(t, "daes daemar\n\nplay is 3\nplay\n")
+	if len(bag.Warnings()) != 1 {
+		t.Fatalf("with the module asked for, `play` hides its verb: %v", bag.Warnings())
+	}
+}
+
+// A Thread written without commas holds atoms, so `[add n 1]` is three
+// elements. That is documented and still easy to write by mistake, so it is
+// said plainly, with the fix — once, rather than as two type errors elsewhere.
+func TestACallWrittenAsAtomsSaysSo(t *testing.T) {
+	fails(t, "next n is [add n 1]\nnext 3\n", "so this is 3 elements, not a call of `add`")
+	fails(t, "next n is [add n 1]\nnext 3\n", "`[(add n 1)]`")
+	ok(t, "fs is [inc dec]\nlen fs\n")
+	ok(t, "next n is [add n 1, 5]\nnext 3\n")
 }

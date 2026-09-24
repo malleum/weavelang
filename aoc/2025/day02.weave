@@ -1,0 +1,46 @@
+# Advent of Code 2025, day 2: sum the "invalid" product IDs inside a list of
+# ranges. An ID is invalid when its digits are some block written twice (part
+# one), or written any number of times at least two (part two).
+#
+# A range can span a billion IDs, so walking one is out of the question. The
+# invalid IDs are *generated* instead — every block of every width, repeated
+# every allowed number of times — and only those landing inside some range are
+# kept. Nothing below the largest ID has many such spellings, so there are few
+# enough to list.
+bounds is Source through spans
+
+highest is bounds as (latter) through high else 0
+
+# How many digits the largest ID has, which bounds every width below. Rendering
+# it and counting is shorter than dividing it down, and this runs once.
+wide is air highest through len
+
+# `stack w k b` is the block b, w digits wide, written k times over.
+stack w 1 b is b
+stack w k b is add (mul (stack w (sub k 1) b) (pow 10 w)) b
+
+# Every block of exactly w digits. The smallest starts with a 1, since an ID
+# has no leading zeroes.
+blocksOf w is span (pow 10 (sub w 1)) (sub (pow 10 w) 1)
+
+# Every ID no larger than `highest` made of a w-digit block repeated. `most` says
+# how many copies this part allows.
+repeats most w is
+  blocksOf w
+    through spill (b gives span 2 (most w) as (k gives stack w k b))
+    through sift (lte highest this)
+
+# A generated ID can be reachable more than one way — 111111 is 1 six times and
+# also 111 twice — so they are deduplicated before being summed.
+candidates most is
+  span 1 (div wide 2) through spill (repeats most this) through uniq
+
+inside n is bounds through any (holding this n)
+
+total most is candidates most through sift inside through sum
+
+part1 is total (w gives 2)
+
+part2 is total (div wide this)
+
+[part1 part2] as air through join "\n"

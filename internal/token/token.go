@@ -29,9 +29,11 @@ const (
 	Weave    // weave
 	Channel  // channel
 	Ward     // ward
+	Glimpse  // glimpse (a ward that answers a Hold rather than covering every case)
 	Into     // into
 	Remember // remember (marks a definition as memoised)
-	Where    // where   (particle: xs where p  ==  sift p xs)
+	Daes     // daes    (brings a built-in module's vocabulary into the file)
+	Where    // where   (a clause or arm guard: f x where gt 0 x is …)
 	As       // as      (particle: xs as f    ==  bend f xs)
 	Through  // through (particle: x through f == f x)
 	Else     // else    (particle: h else d    ==  otherwise d h)
@@ -74,8 +76,10 @@ var kindNames = [...]string{
 	Weave:      "weave",
 	Channel:    "channel",
 	Ward:       "ward",
+	Glimpse:    "glimpse",
 	Into:       "into",
 	Remember:   "remember",
+	Daes:       "daes",
 	Where:      "where",
 	As:         "as",
 	Through:    "through",
@@ -143,8 +147,10 @@ var keywords = map[string]Kind{
 	"weave":    Weave,
 	"channel":  Channel,
 	"ward":     Ward,
+	"glimpse":  Glimpse,
 	"into":     Into,
 	"remember": Remember,
+	"daes":     Daes,
 	"where":    Where,
 	"as":       As,
 	"through":  Through,
@@ -162,6 +168,74 @@ var keywords = map[string]Kind{
 
 // Keywords returns the reserved words. The reference page walks it, so a word
 // cannot be reserved without turning up there.
+// WordFor is the word a punctuation kind is spelled with, for the kinds that
+// have one. A misspelt `gives` or `is` lexes as an ordinary name, so the parser
+// asks this to tell "you meant the word" from "a name turned up here".
+func WordFor(k Kind) (string, bool) {
+	switch k {
+	case Is:
+		return "is", true
+	case Colon:
+		return "gives", true
+	case Into:
+		return "into", true
+	}
+	return "", false
+}
+
+// NearWord reports whether a name is one small slip away from a punctuation
+// word. One edit, or two letters swapped — anything looser suggests `is` for
+// half the short names in a program.
+func NearWord(got, want string) bool {
+	if got == want {
+		return false
+	}
+	if len(got) > len(want)+1 || len(want) > len(got)+1 {
+		return false
+	}
+	// One substitution, insertion or deletion.
+	if editsWithin(got, want, 1) {
+		return true
+	}
+	// Two neighbours swapped: `si` for `is`.
+	if len(got) == len(want) {
+		for i := 0; i+1 < len(got); i++ {
+			swapped := got[:i] + string(got[i+1]) + string(got[i]) + got[i+2:]
+			if swapped == want {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// editsWithin reports whether a and b are at most n single-character edits
+// apart. n is 1 here, so this is the cheap direct check rather than a matrix.
+func editsWithin(a, b string, n int) bool {
+	if n != 1 {
+		return a == b
+	}
+	switch {
+	case len(a) == len(b):
+		diff := 0
+		for i := range a {
+			if a[i] != b[i] {
+				diff++
+			}
+		}
+		return diff == 1
+	case len(a)+1 == len(b):
+		return editsWithin(b, a, 1)
+	case len(a) == len(b)+1:
+		for i := range a {
+			if a[:i]+a[i+1:] == b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func Keywords() map[string]Kind {
 	out := make(map[string]Kind, len(keywords))
 	for name, kind := range keywords {

@@ -1,0 +1,39 @@
+# Advent of Code 2015, day 15: Science for Hungry People.
+#
+# Four ingredients sharing a hundred teaspoons is 176,851 recipes, so every
+# one is tried. An ingredient is its five numbers, calories last.
+
+ingredients is Source through lines as earths
+
+# Every way to share `total` teaspoons among `k` ingredients.
+shares 1 total is [[total]]
+shares k total is
+  span 0 total
+    through spill
+      (n gives
+        shares (dec k) (sub total n) as (rest gives [n] through weld rest))
+
+# Each property summed over the recipe, calories last.
+totals amounts is
+  ingredients
+    through meld (n ing gives ing as mul n) amounts
+    through pivot
+    as sum
+
+# The score leaves calories out and counts a negative sum as nothing.
+score totals is totals through take 4 as max 0 through prod
+
+calories totals is last totals else 0
+
+recipes is shares (len ingredients) 100 as totals
+
+part1 is recipes as score through high else 0
+
+part2 is
+  recipes
+    through sift (t gives eq 500 (calories t))
+    as score
+    through high
+    else 0
+
+[part1 part2] as air through join "\n"

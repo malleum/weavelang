@@ -68,7 +68,7 @@ fib 0 is 0
 fib 1 is 1
 fib n is add (fib (sub n 1)) (fib (sub n 2))
 
-n is Source | strip | earth | otherwise 0
+n is Source | scour | earth | otherwise 0
 
 fib n
 ```
@@ -80,7 +80,7 @@ inlines one level of it. Go's goroutine stacks are cheap but not free.
 **`chain` and `chainalloc`** are the same computation twice.
 
 ```weave
-n is Source | strip | earth | otherwise 0
+n is Source | scour | earth | otherwise 0
 
 span 1 n | bend (x : mod (mul x x) 1000003) | sift even | sum
 ```
@@ -104,10 +104,10 @@ already was, so this measures nothing but the C compiler against the Go
 compiler on identical code.
 
 ```weave
-count 0 acc is acc
-count n acc is count (sub n 1) (add acc (mod n 7))
+total 0 acc is acc
+total n acc is total (sub n 1) (add acc (mod n 7))
 
-count 100000000 0
+total 100000000 0
 ```
 
 **`collatz`** is branch-heavy integer work over 300 000 starting values.
@@ -180,7 +180,7 @@ the in-place analysis learned to look inside one it path-copied the whole map
 on every step; the version measured here is the idiomatic one, and it is both
 faster and lighter than the hand-unrolled tail recursion it replaced.
 
-What was left, once the map was dealt with, turned out not to be `zipwith`
+What was left, once the map was dealt with, turned out not to be `meld`
 either. Counting every allocation the program made said where the time went:
 **19.6 million blocks of 32 bytes, 597 MB of them**, against 24 000 large ones.
 Those 32-byte blocks were *pairs* — a `WTwine` header and its two-element array
@@ -193,21 +193,21 @@ Value h67 = wp_zip(l65, l66);        // builds 2000 Twines
   Value b73 = w_twine_at(x71, 1);
 ```
 
-Both halves of the program did it: `zip k v | braid (w (key, price) : …)` per
+Both halves of the program did it: `bond k v | braid (w (key, price) : …)` per
 buyer, and `items o | braid (u (k, v) : …)` in the fold that merges them.
 Deleting the first from the source took the program from 3.58 s to 1.27 s;
 deleting the second took it to 1.83 s.
 
-So the fusion machinery learned both. `zip a b` is a two-source producer and
+So the fusion machinery learned both. `bond a b` is a two-source producer and
 `items w` walks the map's keys and values as parallel arrays, and where the
 function that consumes an element destructures a two-element Twine, its halves
 are bound straight from the sources — the pair never exists. Day 22 went from
 1489 ms and 1522 MB to **1186 ms and 925 MB**, and the pair-building
 disappeared from the generated C entirely.
 
-`zipwith` was measured and left alone. Its three result arrays are each read
+`meld` was measured and left alone. Its three result arrays are each read
 more than once — `d` is read as `drop 1 d`, `drop 2 d` and `drop 3 d` — so a
-fused `zipwith` would still have to write them out. It removes one array of
+fused `meld` would still have to write them out. It removes one array of
 nine and none of the pairs. That is what day 22's remaining gap is made of.
 
 ## Where the gap is
@@ -289,7 +289,7 @@ is zero", and the pointer field is the same eight bytes as `earth` — so
 **`Held 0` and `Stilled` had the same representation** under the old test, and
 every `if (h.obj)` in the runtime was a latent bug waiting for someone to store
 a zero in a map. There were seven of them: `otherwise`, `holds`, `glean`,
-`harvest`, `compact`, the shortest-path walk-back, and `toposort`'s degree
+`harvest`, `heal`, the shortest-path walk-back, and `unsnarl`'s degree
 count. All seven now ask `w_is_held`, and twenty cases pin them.
 
 Day 22 gave back 117 MB — almost exactly the 118 MB the profile attributed to
@@ -297,6 +297,224 @@ Day 22 gave back 117 MB — almost exactly the 118 MB the profile attributed to
 instruction count moved less than the profile suggested, 5.4% rather than 16%,
 because only the allocation goes away; the work of assembling the value stays,
 inline and free of a call.
+
+### A Thread of Earths costs eight bytes an element, not sixteen
+
+A `Value` is a tag and a payload — sixteen bytes — and a Thread was an array of
+them. But every element of a `Thread Earth` carries the *same* tag, so half of
+what a parsed Advent of Code input costs is four bytes written over and over,
+millions of times.
+
+So a Thread has two layouts. The ordinary one is the array of Values it always
+was, which is what a Thread of anything at all needs. The packed one drops the
+tags and keeps the payloads alone, eight bytes each, with the tag they share
+held once in the object header:
+
+```c
+typedef struct {
+  WObj obj;
+  size_t len;
+  Value *elems;   // NULL when packed
+  int64_t *raw;   // the shared-tag payloads, when packed
+} WThread;
+```
+
+`elems == NULL` is what says which. The header pays nothing for the second
+pointer — twenty-four bytes rounded up to the allocator's thirty-two left eight
+going spare — and every read of one element goes through `thr_at`, which
+branches on it. That branch is the whole cost, and it is the cheapest kind
+there is: every read of a given Thread takes the same arm, so a loop over one
+predicts perfectly after the first turn.
+
+**Day 22: 636 ms to 532 ms, and 567 MB to 351 MB.**
+
+What keeps it packed is which verbs narrow rather than rebuild. `take`, `drop`,
+`sever`, `strands`, `chunk`, `windows`, `takewhile` and `dropwhile` all hand
+back a *window* on their source's storage in whichever layout that source has,
+so a packed Thread stays packed through them; unpacking to take a window would
+undo the producer's work and cost half again as much as never packing at all.
+The handful of verbs that want the whole array at once — a weld, a sort, a
+rotate — ask `thr_boxed`, which unpacks in place, once per Thread rather than
+once per call, and leaves it ordinary from then on.
+
+Two things this cost, both written down rather than papered over. A window
+points at storage it does not own, so unpacking can never free the payloads a
+window might still be looking at — a deliberate leak, bounded by the number of
+Threads that meet a bulk verb after being windowed. And the tail of a packed
+Thread is freed rounded up to an even count, because payloads are eight bytes
+while the allocator rounds frees to sixteen; without that, a free overran its
+block by eight bytes and day 2 read its own header as data.
+
+None of this is visible to a program. The two layouts compute the same answers,
+and nothing outside `thr_at`, `thr_put` and `thr_boxed` knows there are two.
+
+### The verbs that build a Thread keep it packed
+
+The packed layout only pays while a Thread stays packed, and it used to stop at
+the first verb that built a new one. `sort` was the worst of them: it asked for
+the array of Values, which unpacks in place, and then sorted sixteen bytes an
+element.
+
+`sort` now sorts payloads. The merge and the radix pass are the same two
+algorithms over `int64_t` instead of `Value`, which is half the memory traffic
+and no tag to read:
+
+| | before | after |
+| :--- | ---: | ---: |
+| `sort` of 5M Earths | 306.7 ms / 269.3 MB | **165.9 ms / 116.6 MB** |
+| `sortby` of 3M | 328.6 ms / 208.3 MB | 309.9 ms / 185.3 MB |
+| `unravel` to 2.5M | 105.2 ms / 165.6 MB | **58.6 ms / 82.5 MB** |
+| `uniq` of 2M | 94.7 ms / 38.2 MB | 89.6 ms / 32.6 MB |
+
+The other five — `sortby`, `unravel`, `uniq`, `plait`, `pivot` — build their
+answer an element at a time, and whether those elements are all Earths is a
+fact about the input rather than about the verb. So they share a buffer that
+starts packed and widens the first time it is handed something else, the same
+bargain the Web makes between its flat table and its trie.
+
+The instructive part was a regression. Routing `sortby` through that buffer
+made it **1.6× slower** than the array it used to allocate once: doubling from
+eight is nineteen reallocations and nineteen copies for three million elements,
+and `sortby` knows its answer is exactly as long as its argument. A verb that
+knows its length has to say so — `unravel` works its total out from the inner
+headers before reading a single element — and with that it is faster than
+before rather than slower.
+
+What did not move is day 22, still 553 ms and 352 MB. Its memory is not Threads
+of Earths: a `Twine (Earth, Earth)` is a header and an array of two Values, 64
+bytes where 16 would do, and that is what the 352 MB is. Same trick, different
+header, and not done yet.
+
+### A Twine keeps its elements, rather than pointing at them
+
+A Twine was a header and a pointer to an array of Values: two allocations, and
+64 bytes for a pair once the allocator has rounded the 24-byte header up to 32.
+The elements now follow the header in the same block, and when they are all
+Earths they are payloads rather than Values — the same trick the Thread plays,
+against a different header. A pair is one allocation of 48 boxed, or 32 packed.
+
+| | before | after |
+| :--- | ---: | ---: |
+| `pairs` of 1.5M | 111.2 ms / 171.9 MB | **74.3 ms / 126.0 MB** |
+| `items` of 400k | 91.6 ms / 73.2 MB | **84.3 ms / 61.0 MB** |
+| `sortby` over 800k pairs | 89.7 ms / 112.3 MB | **75.7 ms / 87.7 MB** |
+| `bond` then a destructuring `braid`, 3M | 52.2 ms / 93.8 MB | 51.3 ms / 93.8 MB |
+
+That last row is the one to read. `bond` into a `braid` that takes the pair
+apart does not move at all, because the pair was never built: the loop keeps the
+two halves in separate C variables and binds the pattern straight from them.
+The Twines that cost anything are the ones a program actually keeps.
+
+Day 22 went 582 ms to 543 ms and did not move on memory, which corrected
+something written here earlier. Its 352 MB is not Twines: under
+`weave build -tally` it is
+125 MB of flat hash table, 61 MB of one Thread site, and four generated-code
+sites of 30.5 MB apiece. Every Twine in its hot loop is fused away before it
+exists.
+
+### Three shapes the ownership proof could not see
+
+The proof that a collection is threaded without duplication is wide, but it is
+a proof, and it had holes. Three of them were closed, and none cost what
+"a known gap" suggests:
+
+| | before | after |
+| :--- | ---: | ---: |
+| a Web through two mutually recursive functions | 630 ms / 1102 MB | **8.8 ms / 10.1 MB** |
+| a helper with a `[]` base case, consuming its Thread | 463 ms / 921 MB | **1.6 ms / 10.0 MB** |
+| a Web through a fold that may stop early | 696 ms / 1096 MB | **10.3 ms / 10.0 MB** |
+
+**A merged group.** Mutually tail-recursive definitions compile to one loop over
+one slot array, and in-place updating was not attempted across it — the reason
+given was that a proof would have to hold "for every path through every member,
+not one loop". It does have to, and that is the whole of it. The members *are*
+one loop: slot i is the same C variable in every member, and a jump between them
+rebinds it exactly as a self-call rebinds a parameter. So it is the same proof,
+run once per member and required of all of them.
+
+One thing had to change underneath, and it was a wrong answer rather than a slow
+one. A group passed `slots[1]` as its parameter, which is not a C identifier, so
+the binder copied it into an anonymous local — and the ownership bookkeeping,
+which works by name, could not recognise it. The escape then left without its
+`w_disown`: a Web handed back to a caller who keeps it, still marked writable.
+Each member now reads its slots into named locals first.
+
+**A consumed parameter that is pattern-matched.** The rule was that it had to be
+a plain name in every clause, and that is narrower than the hazard. What must
+not happen is a clause handing back a *window* on the array the caller has given
+up — which only a rest pattern does. `f []` binds nothing at all, and `f [a b]`
+binds two elements, which are values copied out of the array rather than views
+onto it. Refusing those cost a helper its consumption for having a base case,
+which is how anyone writes one.
+
+**A fold that may stop early.** `gentle` is `braid` that can give up, and it
+threads its accumulator identically — its step answers `Woven acc` to carry on,
+which is that fold's tail position. Accepting it beside `braid` is one line, and
+on its own it buys nothing, because a `gentle` can hardly be written where the
+proof would look. A `braid` answers its accumulator, so one nested inside
+another already *is* the tail expression; a `gentle` answers a `Weaving`, which
+is the wrong shape for the accumulator of the fold around it. The only way one
+gets there is `rescue`, and the proof has to look through it:
+
+```weave-part
+braid (w o : gentle (u k : Woven (put u (add (mul o 1000) k) o)) w inner
+              | rescue (web []))
+  (web []) outer
+```
+
+The default is the whole of the condition, and it is not a tidiness rule.
+`rescue` picks the default exactly when the fold gave up, and by then writing
+through has already changed the accumulator's storage — so `gentle step t xs |
+rescue t` would answer a `t` the language says was never touched and the machine
+says was. That is the natural spelling of "if this item fails, keep what we had",
+and it is exactly the shape that must keep copying.
+
+The refusal is spelled at runtime rather than by declining to emit the write.
+The accumulator is handed to `w_disown` before the `rescue`, so the owned form
+finds it shared and copies on the first write; every later write goes into that
+copy, and the collection the default names is never touched. Which is worth
+knowing when reading the generated C: `wp_put_owned` appears either way, and the
+disown is what says which of the two you have.
+
+### A chain of updates is one update, and that retired a known trap
+
+An external benchmark of Advent of Code 2017 recorded a Weave finding worth
+re-checking: that a swap loop is the wrong shape in this language. Knot Hash
+written the obvious way —
+
+```weave-part
+flip (mend a vb ring | mend b va) pos l (add k 1)
+```
+
+— was reported at 338 ms against 26 ms for the same algorithm written as a
+whole-sequence move (`turn`, then `weld` of a reversed `take`, then `turn`
+back), on the grounds that "the first mend's result is still live when the
+second runs, so neither can be done in place".
+
+It is no longer true, and the advice has inverted. Both shapes, 640 rounds so
+that process startup is not the measurement, against the same algorithm in Go:
+
+| | time | peak | vs Go |
+| :--- | ---: | ---: | ---: |
+| the swap loop | **12.9 ms** | **10.1 MB** | 4.96× |
+| the whole-sequence move | 76.3 ms | 183.6 MB | 29.3× |
+| Go | 2.6 ms | 10.1 MB | 1.00× |
+
+All three print the same hash. The swap loop is now **5.9× faster than the
+rewrite that was recommended to replace it**, and holds its memory flat where
+the rewrite takes 183 MB — `turn`, `weld` and `unwind` build a fresh 256-element
+Thread per swap, and that is the garbage the move shape trades for.
+
+What changed is the chain rule in the ownership analysis: `mend b va (mend a vb
+ring)` is a *chain*, and a chain is as single-threaded as one update, because
+each link hands its result straight to the next and nothing else sees it. The
+generated code is `wp_mend_owned(b, va, wp_mend_owned(a, vb, ring))` — both
+write through, and `thr_put` keeps the Thread packed while they do.
+
+The rest of that benchmark's Weave column reads the same as it did. Day 15 is
+forty million laps of multiply-modulo and nothing else, measured here at 1.10×
+Go against the 1.11× reported — there is no memory traffic, so there is no gap,
+which was the benchmark's own conclusion.
 
 ### The boxing was already gone, and the fold's flag was not
 
@@ -372,24 +590,24 @@ tags. Fixing *that* is monomorphised container storage, which is a real project
 with a memory payoff rather than an instruction-count one — and now that the
 loops are settled, it is the only unboxing left worth costing out.
 
-### `zipwith` is a producer, not a call
+### `meld` is a producer, not a call
 
 A chain fuses into one loop until it reaches a stage that needs two Threads at
-once, and `zipwith` is that stage. It was left alone once already, on the
+once, and `meld` is that stage. It was left alone once already, on the
 grounds that fusing it would save no allocation — its result arrays are read
 more than once, so the loop has to write them out either way. That was true and
-it was the wrong question. What `zipwith` costs is not the array, it is the
+it was the wrong question. What `meld` costs is not the array, it is the
 closure and the call: a function value built before the loop and reached
 through `w_call` once per element.
 
-So it is now a producer, like `zip` with the combining done on the spot, and its
+So it is now a producer, like `bond` with the combining done on the spot, and its
 function is planned exactly like a stage's — which means a lambda is inlined
 into the loop body and specialised against its inferred types:
 
 ```weave
 p is [3 1 4 1 5 9 2 6]
 
-zipwith (a b : sub b a) p (drop 1 p)
+meld (a b : sub b a) p (drop 1 p)
 ```
 
 ```c
@@ -475,9 +693,9 @@ verbs. The slicing verbs are deliberately not on that list: `drop 1 xs` shares
 ```weave
 offers s is
   weave p is flow (n : mod (mul n 7) 101) s | take 20 | bend (x : mod x 10)
-  weave d is zipwith (a b : sub b a) p (drop 1 p)
-  weave k is rev d
-  zip k p | braid (w (key, price) : put w key price) (web [])
+  weave d is meld (a b : sub b a) p (drop 1 p)
+  weave k is unwind d
+  bond k p | braid (w (key, price) : put w key price) (web [])
 
 offers 3 | items | len
 ```
@@ -505,7 +723,7 @@ the whole thing off, and the differential tests compile every program both ways.
 
 ### A pair that is taken apart is never built
 
-`zip a b` and `items w` are producers the fused loop generates rather than
+`bond a b` and `items w` are producers the fused loop generates rather than
 values it builds. Where the function consuming an element destructures a
 two-element Twine, its halves are bound straight from the two sources:
 
@@ -513,7 +731,7 @@ two-element Twine, its halves are bound straight from the two sources:
 ks is [1 2 3]
 ps is [10 20 30]
 
-zip ks ps | braid (w (key, price) : put w key price) (web [])
+bond ks ps | braid (w (key, price) : put w key price) (web [])
 ```
 
 ```c
@@ -541,11 +759,13 @@ The in-place analysis used to recognise only a collection threaded through a
 accumulator lived inside the runtime's fold where the compiler could not see
 it — so the idiomatic spelling was the slow one, which is the wrong way round.
 
-It sees it now. A chain ending in `braid` is fused whatever it is over, so the
+It sees it now. A chain ending in a fold is fused whatever it is over, so the
 accumulator is an ordinary C variable and the same proof applies: the body may
 read it, and must otherwise only update it and hand the result back. A fold
 *over* the accumulator counts as an update too, which is what makes two nested
-folds writing to one map cost one copy rather than one per turn.
+folds writing to one map cost one copy rather than one per turn. Both folds
+count — `braid`, and `gentle` reached through a `rescue` whose default is not
+the collection, which is the section above.
 
 ```weave
 ks is span 1 2000000 | bend (k : mod (mul k 2654435761) 1000003)
@@ -589,6 +809,26 @@ which case it was.
 A step ending in a `ward` is not split, and neither is one handing on a Twine it
 did not write out on the spot; both compile exactly as they did.
 
+### A regular expression is compiled before the program runs
+
+The pattern is parsed by the compiler, so what reaches the runtime is a program
+rather than text and the machine there has no parser. That is a correctness
+decision — a regex cannot fail at runtime here — but it is a speed one too:
+nothing is parsed per call, and a partly applied `snare "…"` closes over a
+static array rather than re-reading a string per element.
+
+Against Python's `re` on 3.5 MB of text holding 200,000 matches, summing
+`mul(a,b)`:
+
+| | time | memory |
+| :--- | ---: | ---: |
+| Weave, `snares` into a destructuring `bend` | **72.7 ms** | 40.3 MB |
+| Python, `re.findall` into a generator | 111.2 ms | — |
+
+Both print the same total. The machine backtracks, which is what capture groups
+want and what makes a pattern built to defeat it slow — there is a ceiling on
+how far it will go, so such a pattern answers rather than hanging.
+
 ### A search forgets the branches it abandons
 
 In-place updating cannot help a *backtracking* search, and it is worth being
@@ -608,8 +848,10 @@ lets the turn allocate whatever it likes, and puts the pointer back.
 | taken from the OS | 297 MB | 7 MB |
 
 The condition is that nothing allocated during a turn may be reachable after it,
-and four things have to hold for that — the accumulator is an unboxed Power, the
-elements likewise, no stage holds state across turns, and nothing reachable
+and four things have to hold for that — the accumulator is an unboxed Power (a
+`braid` seed, or what `sum`, `count`, `len`, `any`, `all` or `none` keeps), the
+producer's elements are older than the mark or made fresh each turn, no stage
+holds state across turns, and nothing reachable
 stores into a global (a `remember` table rules the loop out; a top-level value is
 forced before the region opens). Anything that cannot be shown to satisfy all
 four compiles as it did, and `weave build -no-regions` turns it off.

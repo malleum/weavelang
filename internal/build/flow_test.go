@@ -140,8 +140,10 @@ func TestUnboundedFlowIsRejected(t *testing.T) {
 			"would never finish",
 		},
 		{
-			"bound to a name",
-			"xs is flow (add 1) 1\n\nxs | take 3\n",
+			// A name is read through by a chain that stops it, so `xs | take
+			// 3` is fine; one that does not stop it is refused like any other.
+			"bound to a name and not stopped",
+			"xs is flow (add 1) 1\n\nxs | sort | take 3\n",
 			"endless",
 		},
 		{

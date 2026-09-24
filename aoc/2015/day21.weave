@@ -1,0 +1,42 @@
+# Advent of Code 2015, day 21: RPG Simulator 20XX.
+#
+# The shop is the puzzle's, so it is written here. Every item is its cost, its
+# damage and its armour.
+
+weapons is [[8 4 0] [10 5 0] [25 6 0] [40 7 0] [74 8 0]]
+
+armour is [[13 0 1] [31 0 2] [53 0 3] [75 0 4] [102 0 5]]
+
+rings is [[25 1 0] [50 2 0] [100 3 0] [20 0 1] [40 0 2] [80 0 3]]
+
+me is 100
+
+# One weapon, at most one armour, and none, one or two different rings — 660
+# ways to shop, each summed into one cost, damage and armour.
+kits is
+  weave suits is [[]] through weld (combos 1 armour)
+  weave hands is
+    [[]] through weld (combos 1 rings) through weld (combos 2 rings)
+  choices [combos 1 weapons, suits, hands]
+    as (this through unravel through pivot as sum)
+
+# How many blows bring `hp` down at `hit` a blow, and a blow always does one.
+blows hp hit is
+  weave dent is max 1 hit
+  div (add hp (dec dent)) dent
+
+# I strike first, so I win if the boss falls in no more blows than I do.
+wins [hp damage defence] [_ attack armour] is
+  lte (blows me (sub damage armour)) (blows hp (sub attack defence))
+wins _ _ is Shadow
+
+boss is Source through earths
+
+cost kit is first kit else 0
+
+part1 is kits through sift (wins boss) as cost through low else 0
+
+part2 is
+  kits through sift (k gives not (wins boss k)) as cost through high else 0
+
+[part1 part2] as air through join "\n"

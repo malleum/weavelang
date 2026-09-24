@@ -87,7 +87,7 @@ func TestTheGapVerbs(t *testing.T) {
 		{"three of the same", `air (copies 3 'x')`, "[x x x]"},
 		{"none of them", `air (copies 0 1)`, "[]"},
 		{"a negative count is none", `air (copies (neg 1) 1)`, "[]"},
-		{"of anything at all", `copies 2 [1, 2] | flat | sum`, "6"},
+		{"of anything at all", `copies 2 [1, 2] | unravel | sum`, "6"},
 		{"a row of zeroes", `copies 4 0 | sum`, "0"},
 
 		// woven: `holds` for the other half of the pair.

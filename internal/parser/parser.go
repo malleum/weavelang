@@ -65,6 +65,11 @@ type parser struct {
 	// it is one exact position rather than a rule about what an argument may
 	// look like, which is what lets a lambda appear in a subject.
 	armsAt int
+	// afterBlock records that the atom just read ended with an indented block
+	// — a ward's arms. A block ends whatever it was part of, so the enclosing
+	// juxtaposition stops rather than reading the next line as an argument.
+	// Cleared at the start of every atom.
+	afterBlock bool
 }
 
 // ------------------------------------------------------------------ plumbing
@@ -106,7 +111,34 @@ func (p *parser) expect(k token.Kind) token.Token {
 	if p.at(k) {
 		return p.next()
 	}
+	// A punctuation word misspelt is still a word, so it arrives as a name and
+	// the error reads as though a name were the problem. `0 give "zero"` wants
+	// `gives`, and saying so is the difference between a one-second fix and a
+	// hunt.
+	if word, ok := token.WordFor(k); ok && p.cur().Kind == token.Lower {
+		if token.NearWord(p.cur().Lit, word) {
+			p.bag.AddHint(p.cur().Pos, fmt.Sprintf("did you mean `%s`?", word),
+				"expected %s, found `%s`", k, p.cur().Lit)
+			return token.Token{Kind: k, Pos: p.cur().Pos}
+		}
+	}
 	p.errf(p.cur().Pos, "expected %s, found %s", k, describe(p.cur()))
+	return token.Token{Kind: k, Pos: p.cur().Pos}
+}
+
+// expectClosing is expect for a bracket, and reports at the **opening** one.
+//
+// "expected ), found newline" with the caret on a blank line is true and no
+// help at all: the reader has to find which of the brackets above it was left
+// open, which is the whole of the work. The opener is the useful place to
+// stand, so that is where the caret goes.
+func (p *parser) expectClosing(k token.Kind, open token.Token) token.Token {
+	if p.at(k) {
+		return p.next()
+	}
+	p.bag.AddHint(open.Pos,
+		fmt.Sprintf("it wants a %s, and the line ran out at %d:%d", k, p.cur().Pos.Line, p.cur().Pos.Col),
+		"this %s is never closed", open.Kind)
 	return token.Token{Kind: k, Pos: p.cur().Pos}
 }
 
@@ -219,12 +251,31 @@ func (p *parser) reportStrayHoles(f *ast.File) {
 func (p *parser) parseTopLevel(f *ast.File) {
 	// A top-level line is a declaration when it has `is` or `::` at the outer
 	// level; otherwise it is the program's output expression.
+	// `daes daemar` brings a built-in module's vocabulary into the file. It is
+	// not an import of Weave code — there is no file to find and no path to
+	// resolve — so it is a line of its own rather than anything more general,
+	// and what it may name is a fixed list the compiler holds.
+	if p.at(token.Daes) {
+		p.parseUse(f)
+		return
+	}
 	if p.at(token.Remember) {
-		if p.peek(1).Kind != token.Lower {
+		if p.peek(1).Kind != token.Lower && p.peek(1).Kind != token.Glimpse {
 			p.errf(p.cur().Pos, "`remember` marks a definition, so a name must follow it")
 			p.recover()
 			return
 		}
+		p.parseDecl(f)
+		return
+	}
+	// `glimpse` is two things: a ward that answers a Hold, which is an
+	// expression and may be the line's output, and the same word marking a set
+	// of clauses. They are told apart the way `f x is …` is told from an output
+	// line beginning with `f` — by whether the line has an `is` outside
+	// brackets — since a glimpse expression has none: its arms are bracketed or
+	// indented, and either way the lookahead stops before them.
+	if p.at(token.Glimpse) && (p.peek(1).Kind == token.Lower || p.peek(1).Kind == token.Remember) &&
+		p.lineForm() == formDecl {
 		p.parseDecl(f)
 		return
 	}
@@ -363,8 +414,35 @@ func (p *parser) parseCtorDecl() *ast.CtorDecl {
 	ct := &ast.CtorDecl{Name: t.Lit, NamePos: t.Pos}
 	// Fields are type atoms: an applied type such as `Tree a` needs brackets,
 	// so that `Node (Tree a) a` reads as two fields rather than one.
+	//
+	// A field may also be named, `(shield Earth)`: a lower-case name and then
+	// a type, in brackets. Nothing else can look like that, since a type
+	// variable is never applied to anything.
+	named := false
 	for p.at(token.Upper) || p.at(token.Lower) || p.at(token.LParen) {
+		if p.at(token.LParen) && p.peek(1).Kind == token.Lower {
+			if k := p.peek(2).Kind; k == token.Upper || k == token.Lower || k == token.LParen {
+				p.next()
+				name := p.next()
+				ct.Fields = append(ct.Fields, p.parseType())
+				p.expect(token.RParen)
+				for len(ct.FieldNames) < len(ct.Fields)-1 {
+					ct.FieldNames = append(ct.FieldNames, "")
+					ct.FieldPos = append(ct.FieldPos, token.Pos{})
+				}
+				ct.FieldNames = append(ct.FieldNames, name.Lit)
+				ct.FieldPos = append(ct.FieldPos, name.Pos)
+				named = true
+				continue
+			}
+		}
 		ct.Fields = append(ct.Fields, p.parseTypeAtom())
+	}
+	if named {
+		for len(ct.FieldNames) < len(ct.Fields) {
+			ct.FieldNames = append(ct.FieldNames, "")
+			ct.FieldPos = append(ct.FieldPos, token.Pos{})
+		}
 	}
 	return ct
 }
@@ -408,17 +486,66 @@ func (p *parser) parsePatternDecl(f *ast.File) {
 	})
 }
 
+// parseUse reads `daes NAME`. The name is lower-case, like a verb, because a
+// module is a vocabulary rather than a type.
+func (p *parser) parseUse(f *ast.File) {
+	at := p.next().Pos
+	if !p.at(token.Lower) {
+		p.errf(p.cur().Pos, "`daes` names a built-in module, so a name must follow it")
+		p.recover()
+		return
+	}
+	name := p.next()
+	p.endLine()
+	f.Uses = append(f.Uses, &ast.Use{Name: name.Lit, NamePos: name.Pos, P: at})
+}
+
 func (p *parser) parseDecl(f *ast.File) {
-	memo := p.accept(token.Remember)
+	// Both markers may be written, in either order: they answer different
+	// questions — whether the results are kept, and whether the clauses are
+	// meant to cover everything — and neither has anything to say about the
+	// other. The formatter picks one order to print them in.
+	var memo, glimpse bool
+	for {
+		if p.accept(token.Remember) {
+			memo = true
+			continue
+		}
+		if p.accept(token.Glimpse) {
+			glimpse = true
+			continue
+		}
+		break
+	}
+	if !p.at(token.Lower) {
+		p.errf(p.cur().Pos, "`%s` marks a definition, so a name must follow it",
+			markerWord(memo, glimpse))
+		p.recover()
+		return
+	}
 	name := p.next()
 	var params []ast.Pattern
 	for p.startsPattern() {
 		params = append(params, p.parsePatternAtom())
 	}
+	// A `glimpse` on something that takes no arguments has nothing to fail to
+	// match, so the Hold it would answer is always Held and the word is a
+	// longer way of writing that.
+	if glimpse && len(params) == 0 {
+		p.errf(name.Pos,
+			"`glimpse` marks a definition whose clauses match on their arguments, and `%s` takes none",
+			name.Lit)
+		p.recover()
+		return
+	}
+	guard, ok := p.parseGuard()
+	if !ok {
+		return // the guard reported it and skipped the line
+	}
 	p.expect(token.Is)
 	body := p.parseBody()
 
-	clause := &ast.Clause{Params: params, Body: body, ClauseP: name.Pos}
+	clause := &ast.Clause{Params: params, Guard: guard, Body: body, ClauseP: name.Pos}
 
 	d, seen := p.decls[name.Lit]
 	if !seen {
@@ -426,8 +553,9 @@ func (p *parser) parseDecl(f *ast.File) {
 		p.decls[name.Lit] = d
 	}
 	// `remember` marks the definition, so writing it on any clause marks all of
-	// them; the formatter puts it back on the first.
+	// them; the formatter puts it back on the first. `glimpse` is the same.
 	d.Memo = d.Memo || memo
+	d.Glimpse = d.Glimpse || glimpse
 	if len(d.Clauses) == 0 {
 		f.Decls = append(f.Decls, d)
 	} else if len(d.Clauses[0].Params) != len(params) {
@@ -435,6 +563,50 @@ func (p *parser) parseDecl(f *ast.File) {
 			name.Lit, len(params), len(d.Clauses[0].Params))
 	}
 	d.Clauses = append(d.Clauses, clause)
+}
+
+// markerWord names the marker a definition was written with, for the error
+// that says a name has to follow it. Both is the order the formatter prints.
+func markerWord(memo, glimpse bool) string {
+	switch {
+	case memo && glimpse:
+		return "remember glimpse"
+	case glimpse:
+		return "glimpse"
+	default:
+		return "remember"
+	}
+}
+
+// parseGuard reads the `where` condition a clause or a ward arm may carry, and
+// answers nil when there is none.
+//
+// `where` used to be the particle for `sift`, and is now this. A pattern says
+// what shape the argument has and a guard says what has to be *true* of it,
+// which a pattern cannot ask — `step n where gt 0 n is …` beside `step n is …`.
+// The two together are how a clause narrows.
+//
+// The condition is one application and not a whole pipeline, because the `is`
+// has to be findable: `f x where gt 0 x is …` reads as a guard and a body, and
+// a pipeline would swallow the `is` looking for another stage. Brackets buy the
+// rest — `f x where (x | mod 2 | eq 0) is …`.
+func (p *parser) parseGuard() (ast.Expr, bool) {
+	if !p.accept(token.Where) {
+		return nil, true
+	}
+	cond := ast.FillHoles(p.parseApp())
+	// A chain here reads perfectly well and is the first thing anyone writes,
+	// so say what the rule is rather than reporting the `is` that went missing
+	// three tokens later.
+	switch p.cur().Kind {
+	case token.Pipe, token.Through, token.As, token.Else, token.Failing:
+		p.bag.AddHint(p.cur().Pos,
+			"put brackets round it — `f x where (x | mod 2 | eq 0) is …` — so that the `is` after the condition can still be found",
+			"a `where` condition is one call, not a chain")
+		p.recover()
+		return nil, false
+	}
+	return cond, true
 }
 
 // parseBody reads the right-hand side of `is`: either an inline expression or
@@ -464,6 +636,12 @@ func (p *parser) endLine() {
 		return
 	}
 	if p.at(token.Dedent) || p.at(token.EOF) {
+		return
+	}
+	// An expression that ended with an indented block — a ward's arms — has
+	// already had its line ended by the dedent that closed the block. What
+	// follows is the next line, not the rest of this one.
+	if p.afterBlock {
 		return
 	}
 	p.errf(p.cur().Pos, "unexpected %s at end of expression", describe(p.cur()))
@@ -635,19 +813,6 @@ func (p *parser) parseExpr() ast.Expr {
 				P:    op.Pos,
 				Via:  via,
 			}
-		case token.Where:
-			op := p.next()
-			pred := p.parseApp()
-			// `where` feeds the predicate, not the value, so a `_` in it makes
-			// a function: `xs where mod _ 2` filters by `(x : mod x 2)`.
-			pred = p.holeLambda(pred, op.Pos)
-			// `xs where p` is `sift p xs`.
-			left = &ast.App{
-				Fn:   &ast.Var{Name: "sift", P: op.Pos},
-				Args: []ast.Expr{pred, left},
-				P:    op.Pos,
-				Via:  "where",
-			}
 		default:
 			return left
 		}
@@ -720,7 +885,7 @@ func partsPattern(pos token.Pos, n int) ast.Pattern {
 func (p *parser) parseApp() ast.Expr {
 	head := p.parseAtom()
 	var args []ast.Expr
-	for p.startsAtom() {
+	for !p.afterBlock && p.startsAtom() {
 		args = append(args, p.parseAtom())
 	}
 	if len(args) == 0 {
@@ -739,7 +904,7 @@ func (p *parser) startsAtom() bool {
 	switch p.kind() {
 	case token.Int, token.Float, token.Char, token.Text,
 		token.Lower, token.Upper, token.LParen, token.LBracket, token.LBrace,
-		token.Ward, token.Weave,
+		token.Ward, token.Glimpse, token.Weave,
 		token.Underscore, token.Partner, token.Former, token.Latter,
 		token.Fore, token.Mid, token.Aft:
 		return true
@@ -748,6 +913,7 @@ func (p *parser) startsAtom() bool {
 }
 
 func (p *parser) parseAtom() ast.Expr {
+	p.afterBlock = false
 	t := p.cur()
 	switch t.Kind {
 	case token.Int:
@@ -777,7 +943,7 @@ func (p *parser) parseAtom() ast.Expr {
 	case token.LBrace:
 		defer p.holdArmStop()()
 		return p.parseWebLit()
-	case token.Ward:
+	case token.Ward, token.Glimpse:
 		return p.parseWard()
 	case token.Weave, token.Channel:
 		defer p.holdArmStop()()
@@ -821,7 +987,7 @@ func (p *parser) parseParen() ast.Expr {
 		}
 		p.expect(token.Colon)
 		body := p.parseExpr()
-		p.expect(token.RParen)
+		p.expectClosing(token.RParen, open)
 		return &ast.Lambda{Params: params, Body: body, P: open.Pos}
 	}
 
@@ -832,7 +998,7 @@ func (p *parser) parseParen() ast.Expr {
 
 	first := p.parseExpr()
 	if !p.at(token.Comma) {
-		p.expect(token.RParen)
+		p.expectClosing(token.RParen, open)
 		// Brackets are what bind a `_`: this group is the function it stands
 		// for. Nesting resolves to the innermost group, so `(gt 0 (mod _ 2))`
 		// makes a function of the inner brackets and is a type error, rather
@@ -843,7 +1009,7 @@ func (p *parser) parseParen() ast.Expr {
 	for p.accept(token.Comma) {
 		elems = append(elems, p.parseExpr())
 	}
-	p.expect(token.RParen)
+	p.expectClosing(token.RParen, open)
 	return p.holeLambda(&ast.TwineLit{Elems: elems, P: open.Pos}, open.Pos)
 }
 
@@ -882,7 +1048,10 @@ func (p *parser) parseThreadLit() ast.Expr {
 	open := p.expect(token.LBracket)
 	commas := p.bracketHasComma()
 	var elems []ast.Expr
-	for !p.at(token.RBracket) && !p.at(token.EOF) {
+	// A line that runs out inside the brackets stops here rather than trying to
+	// read a newline as an element: the bracket itself is the mistake, and
+	// expectClosing below says so once.
+	for !p.at(token.RBracket) && !p.endOfBracket() {
 		if commas {
 			elems = append(elems, p.parseExpr())
 			if !p.at(token.RBracket) {
@@ -892,8 +1061,20 @@ func (p *parser) parseThreadLit() ast.Expr {
 		}
 		elems = append(elems, p.parseAtom())
 	}
-	p.expect(token.RBracket)
-	return &ast.ThreadLit{Elems: elems, P: open.Pos}
+	p.expectClosing(token.RBracket, open)
+	return &ast.ThreadLit{Elems: elems, P: open.Pos, Atoms: !commas}
+}
+
+// endOfBracket reports that there is nothing left on this line for an unclosed
+// bracket to hold. Layout is suspended inside brackets, so a newline here means
+// the line ended with the bracket still open rather than that the literal
+// spans lines.
+func (p *parser) endOfBracket() bool {
+	switch p.kind() {
+	case token.EOF, token.Newline, token.Dedent:
+		return true
+	}
+	return false
 }
 
 // bracketHasComma reports whether the bracket just opened holds a comma at its
@@ -925,14 +1106,14 @@ func (p *parser) bracketHasComma() bool {
 func (p *parser) parseWebLit() ast.Expr {
 	open := p.expect(token.LBrace)
 	var pairs []ast.WebPair
-	for !p.at(token.RBrace) && !p.at(token.EOF) {
+	for !p.at(token.RBrace) && !p.endOfBracket() {
 		k := p.parseAtom()
 		p.expect(token.Colon)
 		v := p.parseAtom()
 		pairs = append(pairs, ast.WebPair{Key: k, Val: v})
 		p.accept(token.Comma)
 	}
-	p.expect(token.RBrace)
+	p.expectClosing(token.RBrace, open)
 	return &ast.WebLit{Pairs: pairs, P: open.Pos}
 }
 
@@ -957,7 +1138,23 @@ func (p *parser) parseWebLit() ast.Expr {
 //
 // This is also the rule the tree-sitter grammar already used, so the two agree.
 func (p *parser) parseWard() ast.Expr {
-	kw := p.expect(token.Ward)
+	// `glimpse` is `ward` that answers a Hold instead of covering every case.
+	// The two parse identically — only what the arms mean differs, and that is
+	// settled by ast.ExpandGlimpses long after this.
+	kw := p.cur()
+	glimpse := kw.Kind == token.Glimpse
+	if glimpse {
+		p.next()
+	} else {
+		kw = p.expect(token.Ward)
+	}
+	// Every message below names the word that was written, since being told
+	// about `ward` when you wrote `glimpse` sends you looking for the wrong
+	// thing.
+	word := "ward"
+	if glimpse {
+		word = "glimpse"
+	}
 
 	saved := p.armsAt
 	if p.blockArmsAhead() {
@@ -970,19 +1167,19 @@ func (p *parser) parseWard() ast.Expr {
 	p.armsAt = saved
 
 	if inline >= 0 && p.at(token.LParen) {
-		return p.parseInlineArms(kw, subject)
+		return p.parseInlineArms(kw, subject, glimpse)
 	}
 
 	if !p.at(token.Newline) {
 		p.bag.AddHint(kw.Pos,
-			"put the arms on following lines, indented, or bracket them on this one: `ward c (Light : 1) (_ : 0)`",
-			"`ward` needs its arms")
+			fmt.Sprintf("put the arms on following lines, indented, or bracket them on this one: `%s c (Light : 1) (_ : 0)`", word),
+			"`%s` needs its arms", word)
 		p.recover()
 		return &ast.Bad{P: kw.Pos}
 	}
 	p.next()
 	if !p.at(token.Indent) {
-		p.errf(p.cur().Pos, "expected the ward's arms: an indented block, or bracketed on the `ward` line")
+		p.errf(p.cur().Pos, "expected the %s's arms: an indented block, or bracketed on the `%s` line", word, word)
 		return &ast.Bad{P: kw.Pos}
 	}
 	p.next()
@@ -995,17 +1192,27 @@ func (p *parser) parseWard() ast.Expr {
 		}
 		armPos := p.cur().Pos
 		pat := p.parsePattern()
+		guard, ok := p.parseGuard()
+		if !ok {
+			continue // the guard reported it and skipped the line
+		}
 		p.expect(token.Colon)
 		body := p.parseBody()
-		arms = append(arms, &ast.Arm{Pat: pat, Body: body, P: armPos})
+		arms = append(arms, &ast.Arm{Pat: pat, Guard: guard, Body: body, P: armPos})
 	}
 	p.expect(token.Dedent)
 
 	if len(arms) == 0 {
-		p.errf(kw.Pos, "`ward` needs at least one arm")
+		p.errf(kw.Pos, "`%s` needs at least one arm", word)
 		return &ast.Bad{P: kw.Pos}
 	}
-	return &ast.Ward{Subject: subject, Arms: arms, P: kw.Pos}
+	// The arms were an indented block, and a block ends whatever it was part
+	// of. Without this the enclosing juxtaposition goes on reading arguments
+	// past the dedent and takes the *next top-level line* as one:
+	// `g is ward n` with its arms below swallowed the program's output
+	// expression, and the program then ran and printed nothing at all.
+	p.afterBlock = true
+	return &ast.Ward{Subject: subject, Arms: arms, P: kw.Pos, Glimpse: glimpse}
 }
 
 // matchingClose finds the bracket closing the group opening at at, or the end
@@ -1032,11 +1239,12 @@ func (p *parser) matchingClose(at int) int {
 // not a problem: `(x : e)` means the same thing read either way. What decides
 // it is position — inside a ward's head, a bracketed group holding a `:` is an
 // arm, and everywhere else it is a lambda.
-func (p *parser) parseInlineArms(kw token.Token, subject ast.Expr) ast.Expr {
+func (p *parser) parseInlineArms(kw token.Token, subject ast.Expr, glimpse bool) ast.Expr {
 	var arms []*ast.Arm
 	for p.at(token.LParen) && p.groupHoldsColon(p.pos, p.matchingClose(p.pos)) {
 		open := p.next()
 		pat := p.parsePattern()
+		guard, _ := p.parseGuard()
 		if !p.at(token.Colon) {
 			// More than one pattern before the `:`. A lambda may take several
 			// arguments; an arm matches one value.
@@ -1046,14 +1254,18 @@ func (p *parser) parseInlineArms(kw token.Token, subject ast.Expr) ast.Expr {
 		}
 		p.expect(token.Colon)
 		body := p.parseExpr()
-		p.expect(token.RParen)
-		arms = append(arms, &ast.Arm{Pat: pat, Body: body, P: open.Pos})
+		p.expectClosing(token.RParen, open)
+		arms = append(arms, &ast.Arm{Pat: pat, Guard: guard, Body: body, P: open.Pos})
 	}
 	if len(arms) == 0 {
-		p.errf(kw.Pos, "`ward` needs at least one arm")
+		word := "ward"
+		if glimpse {
+			word = "glimpse"
+		}
+		p.errf(kw.Pos, "`%s` needs at least one arm", word)
 		return &ast.Bad{P: kw.Pos}
 	}
-	return &ast.Ward{Subject: subject, Arms: arms, P: kw.Pos, Inline: true}
+	return &ast.Ward{Subject: subject, Arms: arms, P: kw.Pos, Inline: true, Glimpse: glimpse}
 }
 
 // lineEnd is where the logical line under the cursor finishes: its newline, or
@@ -1192,7 +1404,7 @@ func (p *parser) parseInlineLet() ast.Expr {
 	}
 	p.expect(token.Into)
 	body := p.parseExpr()
-	return &ast.Let{Binds: binds, Body: body, P: pos}
+	return &ast.Let{Inline: true, Binds: binds, Body: body, P: pos}
 }
 
 // ---------------------------------------------------------------- patterns

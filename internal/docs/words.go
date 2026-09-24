@@ -17,13 +17,19 @@ var keywords = []Word{
 		Gloss: "the block form of `is`, and where a definition keeps its workings."},
 	{Name: "channel", Section: "Keywords",
 		Means: "binds a local function.",
-		Gloss: "`weave` for something that takes arguments. It may call itself."},
+		Gloss: "`weave` for something that takes arguments. It may call itself, the ones above it, and the ones below it — a set that call each other is one binding, written where the first of them is."},
 	{Name: "into", Section: "Keywords",
 		Means: "ends an inline `weave`.",
 		Gloss: "only needed on one line; a block ends where the indent does."},
 	{Name: "ward", Section: "Keywords",
 		Means: "matches a value against patterns.",
 		Gloss: "every arm answers, every case is covered, and the compiler is the one who checks."},
+	{Name: "glimpse", Section: "Keywords",
+		Means: "a match that answers a Hold rather than covering every case.",
+		Gloss: "what you did not look at is Stilled, and what you did is Held. `ward` still means every case is covered — a word apiece rather than one word whose type depends on its contents. Before a name it marks a whole set of clauses, the way `remember` does, and means the same thing one step out; a set of guarded clauses gets from it exactly the unguarded clause it has always needed."},
+	{Name: "daes", Section: "Keywords",
+		Means: "brings a built-in module's vocabulary into the file.",
+		Gloss: "`daes daemar` on a line of its own. Not an import of Weave code — there is no file to find — but a name for a set of verbs and types the compiler already holds and does not put in scope unless asked. What the word buys is consent: `daemar`'s verbs take the terminal apart and put it back, and a program that has not said it wants that cannot reach them."},
 	{Name: "remember", Section: "Keywords",
 		Means: "marks a definition memoised.",
 		Gloss: "the answers are kept, keyed on the arguments. Every argument must therefore have Eq, and a definition taking none is already computed once."},
@@ -95,7 +101,7 @@ var talentWords = []Word{
 	{Name: "Bulk", Means: "has a length.",
 		Gloss: "what `len` asks for. Air, Thread, Web, Circle, Pattern, Taveren."},
 	{Name: "Ply", Means: "has its elements in order.",
-		Gloss: "Bulk narrowed to what can be cut: `take`, `drop`, `sever`, `rev`. Thread and Air. A Web has a length and no order, which is why the two Talents are not one."},
+		Gloss: "Bulk narrowed to what can be cut: `take`, `drop`, `sever`, `unwind`. Thread and Air. A Web has a length and no order, which is why the two Talents are not one."},
 }
 
 // shapeOrder is the order the types are laid out in, which is the order they
@@ -104,6 +110,11 @@ var shapeOrder = []string{
 	"Earth", "Water", "Fire", "Air", "Spirit",
 	"Thread", "Twine", "Web", "Circle", "Pattern", "Knot", "Taveren",
 	"Hold", "Weaving",
+
+	// The game module's, which a file sees only after `daes daemar`. They are
+	// in the reference all the same: someone reading a game wants to know what
+	// a `Glyph` is whether or not their own file has asked for one.
+	"Hue", "Glyph", "Key", "Sense",
 }
 
 var shapeKinds = map[string]string{
@@ -121,6 +132,11 @@ var shapeKinds = map[string]string{
 	"Taveren": "a -> Taveren a",
 	"Hold":    "a -> Hold a",
 	"Weaving": "a -> e -> Weaving a e",
+
+	"Hue":   "Hue",
+	"Glyph": "Glyph",
+	"Key":   "Key",
+	"Sense": "Sense",
 }
 
 var shapeGlosses = map[string]string{
@@ -130,14 +146,19 @@ var shapeGlosses = map[string]string{
 	"Air":    "the text. Immutable, and every verb over it hands back a new one.",
 	"Spirit": "Light or Shadow, and nothing between them.",
 
-	"Thread":  "the sequence. Strict, so it is all there; `take`, `drop`, `sever` and `tail` share its storage rather than copying it, and `mend` writes through when nothing else can see it.",
+	"Thread":  "the sequence. Strict, so it is all there; `take`, `drop`, `sever` and `strands` share its storage rather than copying it, and `mend` writes through when nothing else can see it.",
 	"Twine":   "several strands wound into one, and they need not be of a kind. Two is the usual number, and `former` and `latter` open one without a pattern; `thread` casts a Twine of two of a kind to the Thread it already was.",
 	"Web":     "the map. A trie until the compiler owns it, a flat table after, and it reads back in ascending key order either way.",
 	"Circle":  "the set. A Web with nothing on the other side of the key.",
-	"Pattern": "the grid, indexed by Knot. Its cells are one block, which is why `set` can write through and why `cells` ends that.",
+	"Pattern": "the grid, indexed by Knot. Its cells are one block, which is why `place` can write through and why `cells` ends that.",
 	"Knot":    "a row and a column. Ordered, so it is a Web key and a Taveren value without another line.",
-	"Taveren": "the queue that answers smallest first, whatever order things went in. `dijkstra` is built on one and owns it.",
+	"Taveren": "the queue that answers smallest first, whatever order things went in. `skim` is built on one and owns it.",
 
 	"Hold":    "there or not there. Weave's answer to null, and the reason a lookup cannot lie about having failed.",
 	"Weaving": "done or stopped, with the reason carried. `rescue` takes one side and `snag` the other.",
+
+	"Hue":   "a colour a terminal has had since it was a teleprinter: the eight, `Bright` of any of them, and `Plain` for whatever this terminal was already using — which is what a background usually wants and what a program should not have to guess. Needs `daes daemar`.",
+	"Glyph": "one cell of the screen: a Fire, the colour it is drawn in, and the colour behind it. `paint` builds one over `Plain`, `glyph` says what is behind. A screen is a `Pattern Glyph`, so `place` writes a cell and `warp` lays a whole one out. Needs `daes daemar`.",
+	"Sense": "what a ticking frame knows: what was pressed, and which frame this is. It is a constructor rather than a pair so that it can learn something new — which keys are down, how long they have been — without every game's `step` changing shape, so read it with `key`, `tick` and `beat` rather than taking it apart. Needs `daes daemar`.",
+	"Key":   "what the player pressed. The four arrows, `Enter`, `Space`, `Escape`, and `Stroke` for an ordinary character. A game that ticks is handed a `Hold Key`, because a frame may pass with nothing pressed; one that waits is handed a Key it can rely on. Needs `daes daemar`.",
 }

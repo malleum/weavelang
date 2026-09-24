@@ -1,0 +1,88 @@
+# What has to be true of every push — run when you ask for it.
+#
+# The triggers are off. `differential` compiles the whole corpus four ways and
+# takes an hour and a half of runner time, and it ran on every push to every
+# branch, which is not what a check that slow is worth. Both jobs are now
+# `workflow_dispatch` only: they run from the Actions tab, or from `gh workflow
+# run check.yml`, and never on their own. `make test` is the same suite locally
+# and costs nothing.
+#
+# To put a trigger back, add `push:` or `pull_request:` under `on:` below.
+#
+# Two jobs, because they answer at different speeds and you want the first
+# answer quickly. `check` is the compiler built, vetted, formatted, and every
+# test but one — a couple of minutes, and it catches most of what goes wrong.
+# `differential` is the one that takes its time: every program in the corpus
+# compiled four ways over, with every version required to agree.
+#
+# That second one is the check that actually protects the optimisations. A
+# hand-written expectation only proves the compiler agrees with whoever wrote
+# the test; this proves each fast path agrees with the simple one, and it has
+# caught real miscompilations more than once. It is too slow to run between two
+# edits, which is why it is here and why `go test -short` leaves it out.
+
+name: check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: build, vet and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 115
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # clang because the compiler emits C and prefers it; lua5.1 because the
+      # editor plugin's own checks are written in Lua and skip themselves
+      # without one, which would be a silent gap rather than a failure.
+      - name: Install clang and lua
+        run: sudo apt-get update && sudo apt-get install -y clang lua5.1
+
+      - name: Formatted
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "these files are not gofmt'd:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test -short -timeout 100m ./...
+
+      - name: Build
+        run: make build
+
+      # Every example compiles and answers what its fixtures say, every Advent
+      # of Code solution answers what the puzzle text says, and both are in
+      # canonical form. The solutions are the language being used in anger, so
+      # they are what breaks first when a verb changes under them.
+      - name: Examples and solutions
+        run: make examples aoc fmtcheck
+
+  differential:
+    name: optimisations preserve meaning
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - name: Install clang
+        run: sudo apt-get update && sudo apt-get install -y clang
+      - name: Every program, four ways
+        run: go test -timeout 80m -run TestOptimisationsPreserveMeaning ./internal/build/

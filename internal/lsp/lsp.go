@@ -424,7 +424,7 @@ func (s *server) publish(uri string) error {
 // not cover every case is the one thing the compiler could proceed past, so it
 // is a warning rather than an error while you are still writing the clauses.
 func severity(d diag.Diagnostic) int {
-	if d.Soft {
+	if d.Soft || d.Warning {
 		return 2 // warning
 	}
 	return 1 // error
@@ -503,14 +503,40 @@ func (s *server) describe(src, uri, word string, at token.Pos) string {
 		if e.Where != "" {
 			sig += "  where " + e.Where
 		}
-		fmt.Fprintf(&b, "```weave\n%s :: %s\n```\n\n%s", word, sig, prose(word, e.Doc))
+		// A game verb gets its manual page instead of its gloss: the call with
+		// its arguments named, a line saying what each argument *is*, and what
+		// comes back. `play :: Earth -> …` is a shape, not a description, and
+		// nobody should have to remember which Earth is the frame rate.
+		if m, hasManual := docs.ManualOf(word); hasManual {
+			fmt.Fprintf(&b, "%s\n\n```weave\n%s :: %s\n```", m.Markdown(needs(word)), word, sig)
+		} else {
+			fmt.Fprintf(&b, "```weave\n%s :: %s\n```\n\n%s%s", word, sig, needs(word), prose(word, e.Doc))
+		}
 	}
 	if c, ok := preludeCtor(word); ok {
 		if b.Len() > 0 {
 			b.WriteString("\n\n")
 		}
-		fmt.Fprintf(&b, "```weave\n%s :: %s\n```\n\n%s", word, c.Sig, prose(word, c.Doc))
+		fmt.Fprintf(&b, "```weave\n%s :: %s\n```\n\n%s%s", word, c.Sig, needs(word), prose(word, c.Doc))
 	}
+	// A built-in type: what it is for, and how one is built. This is the name a
+	// reader is likeliest to be meeting for the first time, and it is the one
+	// the editor used to say nothing at all about.
+	// A shape's name is a type's name, and a type is never an expression, so
+	// whatever the position happened to sit on is not what was asked about.
+	if sh, ok := docs.ShapeOf(word); ok {
+		b.Reset()
+		fmt.Fprintf(&b, "```weave\n%s", sh.Name)
+		if sh.Kind != "" && sh.Kind != sh.Name {
+			fmt.Fprintf(&b, " :: %s", sh.Kind)
+		}
+		b.WriteString("\n```\n\n")
+		b.WriteString(needs(sh.Name) + sh.Gloss)
+		for _, c := range sh.Ctors {
+			fmt.Fprintf(&b, "\n\n```weave\n%s :: %s\n```\n%s", c.Name, c.Sig, c.Doc)
+		}
+	}
+
 	for _, td := range file.Types {
 		if td.Name == word {
 			b.Reset()
@@ -662,15 +688,26 @@ func (s *server) complete(params json.RawMessage) any {
 		}
 	}
 
-	for _, e := range prelude.Values {
+	// A module's names are offered whether or not the file has asked for the
+	// module, with the asking written into what is shown: an editor that hides
+	// `play` until you have typed `daes daemar` cannot tell you that `daes
+	// daemar` is the thing to type.
+	for _, e := range prelude.AllValues() {
 		detail := e.Sig
 		if e.Where != "" {
 			detail += "  where " + e.Where
 		}
-		add(e.Name, detail, prose(e.Name, e.Doc), 3)
+		// The same manual page a hover gets, since a completion list is where
+		// somebody meets one of these for the first time. `detail` stays the
+		// type, which is what an editor puts on the line beside the name.
+		if m, hasManual := docs.ManualOf(e.Name); hasManual {
+			add(e.Name, detail, m.Markdown(needs(e.Name)), 3)
+			continue
+		}
+		add(e.Name, detail, needs(e.Name)+prose(e.Name, e.Doc), 3)
 	}
-	for _, c := range prelude.Ctors {
-		add(c.Name, c.Sig, prose(c.Name, c.Doc), 4) // constructor
+	for _, c := range prelude.AllCtors() {
+		add(c.Name, c.Sig, needs(c.Name)+prose(c.Name, c.Doc), 4) // constructor
 	}
 	// Read from the token table rather than written out again, so a word
 	// cannot be reserved without the editor knowing it. `it` and `_` are the
@@ -862,8 +899,17 @@ func isIdent(c byte) bool {
 	return c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
+// needs is the line a hover or a completion carries when the name is a
+// module's: what to write at the top of the file to be allowed to use it.
+func needs(name string) string {
+	if m := prelude.ModuleOf(name); m != "" {
+		return "Needs `daes " + m + "` at the top of the file.\n\n"
+	}
+	return ""
+}
+
 func preludeEntry(name string) (prelude.Entry, bool) {
-	for _, e := range prelude.Values {
+	for _, e := range prelude.AllValues() {
 		if e.Name == name {
 			return e, true
 		}
@@ -872,7 +918,7 @@ func preludeEntry(name string) (prelude.Entry, bool) {
 }
 
 func preludeCtor(name string) (prelude.Ctor, bool) {
-	for _, c := range prelude.Ctors {
+	for _, c := range prelude.AllCtors() {
 		if c.Name == name {
 			return c, true
 		}
@@ -884,10 +930,10 @@ func preludeCtor(name string) (prelude.Ctor, bool) {
 // sorted so the output is stable.
 func Names() []string {
 	var out []string
-	for _, e := range prelude.Values {
+	for _, e := range prelude.AllValues() {
 		out = append(out, e.Name)
 	}
-	for _, c := range prelude.Ctors {
+	for _, c := range prelude.AllCtors() {
 		out = append(out, c.Name)
 	}
 	sort.Strings(out)

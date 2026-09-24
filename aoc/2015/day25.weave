@@ -1,0 +1,17 @@
+# Advent of Code 2015, day 25: Let It Snow.
+#
+# Each code is the one before times 252533, mod 33554393, so the nth code is
+# the first times 252533^(n-1) — one `modpow`, with no need to walk the sheet.
+# What is left is working out n from the row and column: the diagonal the cell
+# is on, how many codes fill the diagonals before it, and how far along it is.
+
+order row col is
+  weave diagonal is add row (dec col)
+  add (div (mul diagonal (dec diagonal)) 2) col
+
+code [row col] is
+  weave n is order row col
+  mul 20_151_125 (modpow 252_533 (dec n) 33_554_393) through mod this 33_554_393
+code _ is 0
+
+Source through earths through code

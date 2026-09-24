@@ -1,0 +1,44 @@
+# Advent of Code 2015, day 16: Aunt Sue.
+#
+# What the machine read off the wrapping paper. It is the puzzle's, not the
+# input's, so it is written here.
+
+tape is
+  web
+    [("children", 3) ("cats", 7) ("samoyeds", 2) ("pomeranians", 3)
+     ("akitas", 0) ("vizslas", 0) ("goldfish", 5) ("trees", 3) ("cars", 2)
+     ("perfumes", 1)]
+
+# An aunt's number, and the three things remembered about her, each a name and
+# a count.
+aunt line is
+  ward delve "Sue {}: {}: {}, {}: {}, {}: {}" line
+    Held [n ..memory] gives (earth n else 0, chunk 2 memory)
+    _ gives (0, [])
+
+# How a remembered count must compare with the reading. In part one every
+# reading is exact; in part two some are only bounds, and the count must be
+# past them. `gt reading` is Light for a count above the reading.
+exact _ is eq
+
+ranged "cats" is gt
+ranged "trees" is gt
+ranged "pomeranians" is lt
+ranged "goldfish" is lt
+ranged _ is eq
+
+remembered judge [thing count] is
+  judge thing (get tape thing else 0) (earth count else 0)
+remembered _ _ is Shadow
+
+gifted judge (_, memory) is all (remembered judge) memory
+
+sue judge is
+  Source
+    through lines
+    as aunt
+    through seek (gifted judge)
+    else (0, [])
+    through former
+
+[sue exact, sue ranged] as air through join "\n"

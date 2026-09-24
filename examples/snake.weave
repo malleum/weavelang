@@ -1,0 +1,105 @@
+# A side-scroller. You are the `@`, walls come at you from the right, and the
+# only thing to do is find the gap.
+#
+# `daes daemar` is what makes the terminal verbs visible; everything below it is
+# ordinary Weave. Nothing here is impure — `step` and `draw` are functions like
+# any other, and `play` is the one thing that touches the terminal.
+daes daemar
+
+# The screen is the terminal's, less the row the score sits on. `wide` and
+# `tall` are read once, so these are the same numbers all the way down.
+height is min 24 tall
+
+breadth is min 100 wide
+
+# Change this and you get a different course, the same one every time.
+seed is 20_250_910
+
+# The three speeds, and the whole reason a game needs more than one. The loop
+# ticks at `pulse` a second; you move on every tick of it, and the walls come
+# one column every `creep` ticks. That ratio is what makes the game playable
+# rather than a coin flip: between two walls you get `spacing` times `creep`
+# ticks to move, and there are only `height` rows to cross.
+pulse is 20
+
+creep is 3
+
+spacing is 14
+
+# How tall the gap is. One row would be pixel-perfect and no fun.
+gap is 4
+
+# The world: which row you are on, how many columns have gone by, and how many
+# walls you have got through.
+Run is Run Earth Earth Earth
+
+# Where the wall at world column `c` has its gap. `noise` is a hash rather than
+# a generator, so this answers the same row every time it is asked about the
+# same column — the wall you can see is the wall you hit.
+gapat c is add 1 (mod (noise seed c) (sub height (add gap 1)))
+
+walled c is eq 0 (mod c spacing)
+
+# Blocked when there is a wall here and you are outside its gap. The gap covers
+# `gapat c` through `gapat c` + gap - 1.
+blocked you c is
+  weave top is gapat c
+  and (walled c) (or (lt top you) (gt (add top (sub gap 1)) you))
+
+# You move while the key is *held*, not once per keypress. That matters more
+# than it sounds: a terminal reports keys going down and never coming up, and a
+# held key repeats at whatever rate the player's machine is set to — so a game
+# built on keypresses climbs twice as fast for somebody with a faster keyboard.
+# `down` is that difference taken out. Where the terminal will say when a key
+# came up it is exact, and where it will not it measures the repeats.
+moved you s is
+  ward down Up s
+    Light  gives max 1 (sub you 1)
+    Shadow gives
+      ward down Down s
+        Light  gives min (sub height 1) (add you 1)
+        Shadow gives you
+
+# The column you sit in, and the world column under it.
+lane is 3
+
+step (Run you far score) s is
+  weave you2 is moved you s
+  weave far2 is
+    ward beat creep s
+      Light  gives add far 1
+      Shadow gives far
+  weave here is add far2 lane
+  weave score2 is
+    ward and (walled here) (neq far far2)
+      Light  gives add score 1
+      Shadow gives score
+  ward blocked you2 here
+    Light  gives Gentled (join "" ["you got through ", air score, " walls"])
+    Shadow gives
+      ward key s
+        Held Escape gives Gentled "you stopped"
+        _ gives Woven (Run you2 far2 score2)
+
+# The top row is the score; everything under it is the course.
+label (Run _ far score) is
+  join "" ["  walls ", air score, "   columns ", air far]
+
+look w k is
+  ward eq 0 (row k)
+    Light  gives
+      paint (otherwise ' ' (nth (col k) (fires (label w)))) (Bright Black)
+    Shadow gives field w k
+
+field (Run you far _) k is
+  weave here is add far (col k)
+  ward blocked (row k) here
+    Light  gives paint '#' Green
+    Shadow gives
+      ward and (eq (row k) you) (eq lane (col k))
+        Light  gives paint '@' (Bright Yellow)
+        Shadow gives paint ' ' Plain
+
+draw w is warp (look w this) height breadth
+
+play pulse step draw (Run (div height 2) 0 0)

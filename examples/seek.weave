@@ -8,8 +8,8 @@ answer is
     as earth
     as otherwise 0
     as mul 2
-    where gt 10
-    through seek (divBy 3)
+    through sift (gt 10)
+    through seek (divby 3)
     else 0
 
 answer

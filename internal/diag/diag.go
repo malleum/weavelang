@@ -24,6 +24,11 @@ type Diagnostic struct {
 	// time is incomplete in between, and refusing it makes the REPL unusable
 	// for the thing it is for.
 	Soft bool
+	// Warning marks something worth saying that is not wrong: the program
+	// compiles and runs exactly as written. A warning never makes the bag
+	// non-empty, so nothing stops for one; it is rendered as a warning, and
+	// the language server shows it as one.
+	Warning bool
 }
 
 func (d Diagnostic) Error() string { return fmt.Sprintf("%s: %s", d.Pos, d.Msg) }
@@ -63,6 +68,14 @@ func (b *Bag) AddSoft(pos token.Pos, hint, format string, args ...any) {
 	})
 }
 
+// AddWarning records something the author probably wants to know that does
+// not stop the compilation. See Diagnostic.Warning.
+func (b *Bag) AddWarning(pos token.Pos, hint, format string, args ...any) {
+	b.add(Diagnostic{
+		Pos: pos, Msg: fmt.Sprintf(format, args...), Hint: hint, Warning: true,
+	})
+}
+
 // add records a diagnostic, unless the same thing has already been said at the
 // same place. One mistake reported twice is never more useful than once, and a
 // desugaring that expands one line into several — a definition that takes its
@@ -86,11 +99,25 @@ func (b *Bag) Empty() bool { return b.Len() == 0 }
 func (b *Bag) Len() int {
 	n := 0
 	for _, d := range b.diags {
+		if d.Warning {
+			continue
+		}
 		if !d.Soft || !b.Lenient {
 			n++
 		}
 	}
 	return n
+}
+
+// Warnings returns the recorded warnings in source order.
+func (b *Bag) Warnings() []Diagnostic {
+	var out []Diagnostic
+	for _, d := range b.All() {
+		if d.Warning {
+			out = append(out, d)
+		}
+	}
+	return out
 }
 
 // Notes returns the soft diagnostics, which are only separated out when the
@@ -143,20 +170,49 @@ func (b *Bag) String() string { return b.Rendered(style.Plain()) }
 // Rendered is String with colour: the location bold, the message plain, the
 // caret red under the offending column, and the hint dim. Nothing else, since
 // a diagnostic is read in a hurry.
-func (b *Bag) Rendered(st *style.Style) string {
+func (b *Bag) Rendered(st *style.Style) string { return b.render(st, b.All()) }
+
+// Errors returns the recorded diagnostics that are not warnings, in source
+// order.
+func (b *Bag) Errors() []Diagnostic {
+	var out []Diagnostic
+	for _, d := range b.All() {
+		if !d.Warning {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// RenderedErrors renders everything but the warnings.
+func (b *Bag) RenderedErrors(st *style.Style) string { return b.render(st, b.Errors()) }
+
+// RenderedWarnings renders only the warnings, for a compilation that went on
+// to succeed and so has nothing else to say.
+func (b *Bag) RenderedWarnings(st *style.Style) string { return b.render(st, b.Warnings()) }
+
+func (b *Bag) render(st *style.Style, ds []Diagnostic) string {
 	var sb strings.Builder
-	for i, d := range b.All() {
+	for i, d := range ds {
 		if i > 0 {
 			sb.WriteByte('\n')
 		}
+		msg := d.Msg
+		if d.Warning {
+			msg = st.Yellow("warning:") + " " + msg
+		}
 		fmt.Fprintf(&sb, "%s %s\n",
-			st.Bold(fmt.Sprintf("%s:%s:", b.File, d.Pos)), d.Msg)
+			st.Bold(fmt.Sprintf("%s:%s:", b.File, d.Pos)), msg)
 		if line, ok := b.line(d.Pos.Line); ok {
 			num := fmt.Sprintf("%d", d.Pos.Line)
 			gutter := strings.Repeat(" ", len(num))
 			fmt.Fprintf(&sb, " %s %s\n", st.Dim(num+" |"), line)
+			caret := st.Red("^")
+			if d.Warning {
+				caret = st.Yellow("^")
+			}
 			fmt.Fprintf(&sb, " %s %s%s\n", st.Dim(gutter+" |"),
-				caretPad(line, d.Pos.Col), st.Red("^"))
+				caretPad(line, d.Pos.Col), caret)
 		}
 		if d.Hint != "" {
 			fmt.Fprintf(&sb, " %s %s\n", st.Yellow("hint:"), st.Dim(d.Hint))

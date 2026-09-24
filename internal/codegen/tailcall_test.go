@@ -219,3 +219,65 @@ f 4
 		t.Errorf("calls that are not in tail position must not be merged:\n%s", c)
 	}
 }
+
+// A `remember`ed definition never joins a merged loop, because a member of one
+// is entered by a jump and a jump skips the table. The pair below is the
+// smallest shape that did it: `r` and `pass` tail-call each other, so every
+// call into `r` from `pass` bypassed the memo and `r 90` never finished.
+func TestRememberedDefinitionsAreNotMerged(t *testing.T) {
+	src := `
+remember r n is
+  ward n
+    0 gives 1
+    1 gives 1
+    2 gives pass 1
+    _ gives add (pass (sub n 1)) (pass (sub n 2))
+pass n is r n
+r 90
+`
+	c := generate(t, src)
+	if strings.Contains(c, "switch (which)") {
+		t.Errorf("a remembered definition must not be merged into a loop:\n%s", c)
+	}
+	// `pass` still reaches `r` through its lookup.
+	if !strings.Contains(functionBody(t, c, "wu_pass"), "wu_r(") {
+		t.Errorf("pass should call r through its memo:\n%s", c)
+	}
+}
+
+// `and`, `or` and `else` work out their second side only when they need it,
+// the way `pick` always has, and that side is a tail position: a search
+// written `or found (search rest)` is a loop that stops at the first find.
+func TestTheLazyVerbsLeaveTheirSecondSideInTailPosition(t *testing.T) {
+	src := `
+search [] is Shadow
+search [x ..rest] is or (eq x 3) (search rest)
+search [1 2 3]
+`
+	c := generate(t, src)
+	fn := functionBody(t, c, "wu_search")
+	if !strings.Contains(fn, "for (;;)") || !strings.Contains(fn, "continue;") {
+		t.Errorf("a self call in `or`'s second side should be a jump:\n%s", fn)
+	}
+	if strings.Contains(fn, "wp_or") || strings.Contains(fn, "w_or_s") {
+		t.Errorf("a saturated `or` should not call the strict verb:\n%s", fn)
+	}
+}
+
+// The side a lazy verb may not need is only reached through the branch that
+// needs it.
+func TestTheLazyVerbsDoNotEvaluateWhatTheyDoNotNeed(t *testing.T) {
+	for _, tc := range []struct{ name, costly, expr string }{
+		{"and", "gt 5 (mul n n)", "and (gt 0 n) (costly n)"},
+		{"or", "gt 5 (mul n n)", "or (gt 0 n) (costly n)"},
+		{"else", "mul n n", "first [n] else costly n"},
+	} {
+		src := "costly n is " + tc.costly + "\nf n is " + tc.expr + "\nf 3\n"
+		fn := functionBody(t, generate(t, src), "wu_f")
+		at := strings.Index(fn, "wu_costly(")
+		branch := strings.Index(fn, "} else {")
+		if at < 0 || branch < 0 || at < branch {
+			t.Errorf("%s: `costly` should be called only in the branch that needs it:\n%s", tc.name, fn)
+		}
+	}
+}

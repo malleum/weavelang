@@ -15,10 +15,10 @@ stones s n is
   weave half is pow10 (div d 2)
   pick (even d)
     (add (stones (div s half) (sub n 1)) (stones (mod s half) (sub n 1)))
-    (stones (mul s 2024) (sub n 1))
+    (stones (mul s 2_024) (sub n 1))
 
-start is Source | earths
+start is Source through earths
 
-[start | bend (s : stones s 25) | sum, start | bend (s : stones s 75) | sum]
-  | bend air
-  | join "\n"
+[start as (stones this 25) through sum, start as (stones this 75) through sum]
+  as air
+  through join "\n"

@@ -2,6 +2,8 @@ package codegen
 
 import (
 	"github.com/malleum/weave/internal/ast"
+	"github.com/malleum/weave/internal/prelude"
+	"github.com/malleum/weave/internal/types"
 )
 
 // A backtracking search is the one shape no ownership analysis will ever help
@@ -34,37 +36,880 @@ import (
 //     deliberately outlives the turn. So it has to be a Power that lives in the
 //     Value itself — an Earth, a Water, a Fire, a Spirit — carrying no pointer
 //     into the region at all.
-//   - The elements have to be immediate for the same reason, since a stage or
-//     the step may keep one. A span counts; a Thread being walked does not,
-//     because its elements are pointers into storage older than the region, and
-//     a loop over one is not the shape this is for.
-//   - No stage may hold state across turns: `scan`, `dupe` and the rest keep a
-//     collection built one turn and read the next, which is precisely what a
-//     release would take away.
+//   - The producer has to be one whose elements the release cannot reach: a
+//     span, which makes them out of nothing, or a Thread somebody already built,
+//     whose elements are pointers into storage *older* than the mark — which is
+//     exactly why the release does not touch them. The element type does not
+//     enter into it, because an element cannot reach the turn after it except
+//     through the accumulator, and the accumulator carries no pointer. An
+//     earlier version of this reasoned the other way about a Thread and had the
+//     sign backwards. A walk over a Pattern is the same: its cells are older
+//     than the mark, and its knots are made fresh each turn. The producers left
+//     out are left out for two different reasons: `flow`, `wheel` and `primes`
+//     carry state of their own from one turn to the next, which is the one
+//     thing a release would take back; the pair producers are safe by the
+//     argument above and are simply not reached yet, because the mark is
+//     emitted in each producer's own branch of the fused loop.
+//   - **No stage may hold state across turns.** `scan` is the one that does: its
+//     accumulator is a Value, built one turn and read the next, which is
+//     precisely what a release would take away. The others keep nothing, or keep
+//     a count in a C variable that no arena ever sees — so a `bend`, a `sift`, a
+//     `take`, a `drop` or a `takewhile` between the producer and the fold is
+//     allowed, and the Web or the Thread such a stage builds per turn goes back
+//     at the end of that turn. A stage that skips its element, or stops the
+//     loop, hands the turn's storage back on the way out; see leaveTurn.
 //   - Nothing the step calls may store into a global, because a global outlives
 //     every region. There are two of those in a Weave program: a `remember`
 //     table, and the memoised accessor a top-level value is compiled into. The
 //     first rules the loop out; the second is dealt with by forcing those values
 //     before the loop starts, where the storage is outside every region.
 func (g *gen) turnReleasable(p pipeline, braidPlan callPlan, sc *scope) bool {
-	// Only the folds, because only they have an accumulator whose type says
-	// what survives a turn. A `collect` builds its Thread out of the very
-	// storage a release would take back.
+	// Only the folds — `braid`, and the ones with their step written in —
+	// because only they have an accumulator whose type says what survives a
+	// turn. A `collect` builds its Thread out of the very storage a release
+	// would take back, and a `seek` answers with an element the turn made.
 	if g.opts.DisableRegions {
 		return false
 	}
-	if p.consumer != conBraid || len(p.stages) > 0 || !p.producer.isSpan() {
+	for _, st := range p.stages {
+		if st.kind == stageScan {
+			return false
+		}
+	}
+	if !p.producer.isSpan() && !p.producer.walksThread() && !p.producer.isGrid() {
 		return false
 	}
-	if p.elem == "" || g.primitiveType(p.braidSeed) == "" {
+	switch p.consumer {
+	case conBraid:
+		// The element type does not enter into it. An element cannot reach the
+		// turn after it except through the accumulator, and the accumulator is
+		// a Power that lives in the Value itself — so what a turn makes of an
+		// element is unreachable the moment the step has run, whatever shape
+		// it was.
+		if g.primitiveType(p.braidSeed) == "" {
+			return false
+		}
+		// The step has to be one the compiler can see into. A closure reached
+		// through a pointer could be anything.
+		if braidPlan.lambda == nil {
+			return false
+		}
+		if !g.seesThrough(braidPlan.lambda, sc) {
+			return false
+		}
+	case conSum, conProduct, conHigh, conLow:
+		// The same fold with the step written in: the total, or the best so
+		// far, is the accumulator, and it is a Power exactly when the elements
+		// are.
+		if p.elem == "" {
+			return false
+		}
+	case conSize:
+	case conCount, conAny, conAll, conNone:
+		// What survives a turn is a count or a Spirit, and the predicate runs
+		// inside the turn like any stage. Advent of Code 2015 day 6 asked, for
+		// each of a million lights, which of three hundred rectangles held it —
+		// `knots | bend (lit rule) | sum` — and kept all 13 GB of the answer.
+		if !g.seesThrough(p.pred, sc) {
+			return false
+		}
+	default:
 		return false
 	}
-	// The step has to be one the compiler can see into. A closure reached
-	// through a pointer could be anything.
-	if braidPlan.lambda == nil {
+	// And so does every stage: a `bend` that calls a remembered function
+	// fills its table inside the turn just as surely as the step would.
+	// Checking only the step let `span 1 n | bend (n : big n | sum) | braid …`
+	// put the table's entries in storage the turn then gave back, and the next
+	// lookup read freed memory.
+	return g.stagesSeeThrough(p, sc)
+}
+
+// flowReleasable reports whether a fused `flow` may copy the value it is on out
+// of the region every so often and give the rest of its turns' storage back.
+//
+// The value is the only thing that should cross a turn, so everything else
+// that does has to carry nothing into the region: the consumer's state must be
+// a Power, or be set only on the turn the loop ends — a `seek` or an `nth`
+// answers and stops — and no stage may keep a value of its own, which `scan`
+// does. And nothing that runs may store into a global, which is the question
+// every region asks. The value itself has to be something evacuation can
+// copy: data, with no function in it.
+//
+// `flow say start | nth 50` was the natural way to write Advent of Code 2015
+// day 10 and kept every generation, 1.6 GB of them.
+func (g *gen) flowReleasable(p pipeline, braidPlan callPlan, sc *scope) bool {
+	if g.opts.DisableRegions || !p.producer.isFlow() {
 		return false
 	}
-	return g.storesNothingGlobal(braidPlan.lambda.Body, sc, map[string]bool{})
+	switch p.consumer {
+	case conNth, conSeek, conFirst, conAny, conAll, conNone, conHas, conSeekIdx, conIdx,
+		conSize, conCount, conSum, conProduct:
+	case conBraid:
+		if g.primitiveType(p.braidSeed) == "" || braidPlan.lambda == nil || !g.seesThrough(braidPlan.lambda, sc) {
+			return false
+		}
+	default:
+		return false
+	}
+	for _, st := range p.stages {
+		if st.kind == stageScan {
+			return false
+		}
+	}
+	if !g.seesThrough(p.producer.flowFn, sc) || !g.stagesSeeThrough(p, sc) {
+		return false
+	}
+	// The predicate of a `seek` or a `count` runs inside the turn as well.
+	if p.pred != nil && !g.seesThrough(p.pred, sc) {
+		return false
+	}
+	t, known := g.info.Types[p.producer.flowSeed]
+	return known && g.evacuable(t, map[string]bool{})
+}
+
+// stagesSeeThrough reports whether every stage's function stores nothing
+// global, on the terms seesThrough sets out.
+func (g *gen) stagesSeeThrough(p pipeline, sc *scope) bool {
+	for _, st := range p.stages {
+		if st.fn != nil && !g.seesThrough(st.fn, sc) {
+			return false
+		}
+	}
+	return true
+}
+
+// seesThrough reports whether running e inside a turn can leave nothing in a
+// global: no `remember` table it can reach, and no function it calls whose body
+// cannot be looked at. A name bound outside e that may hold a function is
+// exactly such a call — it could be a remembered function passed in — so it
+// refuses, where a top-level definition is followed into its body.
+func (g *gen) seesThrough(e ast.Expr, sc *scope) bool {
+	inner := sc
+	if lam, ok := e.(*ast.Lambda); ok {
+		inner = g.bodyScope(lam, sc)
+	}
+	if !g.storesNothingGlobal(e, inner, map[string]bool{}) {
+		return false
+	}
+	ok := true
+	g.eachOuterMention(e, map[string]bool{}, func(v *ast.Var) {
+		if _, local := inner.lookup(v.Name); !local {
+			return
+		}
+		if t, known := g.info.Types[v]; !known || mayHoldFunction(t) {
+			if force, vouched := g.handedInHarmless(v.Name, inner); vouched {
+				g.regionForce = append(g.regionForce, force...)
+				return
+			}
+			ok = false
+		}
+	})
+	return ok
+}
+
+// handedIn records which parameter of which definition a C name holds, for the
+// definition being written.
+type handedIn struct {
+	decl  *ast.Decl
+	index int
+}
+
+// handedInHarmless reports whether the local name is a parameter of the
+// definition being written that every call hands something harmless — the
+// question loopReleasable asks of a function passed down a loop, asked here of
+// one passed into a fused loop. `total rule is knots g | bend (lit rule) | sum`,
+// with `total switch` and `total dim` its only calls, is the shape.
+func (g *gen) handedInHarmless(name string, sc *scope) ([]string, bool) {
+	cexpr, ok := sc.lookup(name)
+	if !ok {
+		return nil, false
+	}
+	hp, ok := g.handedIn[cexpr]
+	if !ok {
+		return nil, false
+	}
+	return g.everyCallHandsInNothingGlobal(hp.decl, hp.index)
+}
+
+// eachOuterMention calls f for every name e mentions that e does not bind
+// itself.
+func (g *gen) eachOuterMention(e ast.Expr, bound map[string]bool, f func(*ast.Var)) {
+	with := func(names map[string]bool) map[string]bool {
+		next := copyNames(bound)
+		for n := range names {
+			next[n] = true
+		}
+		return next
+	}
+	switch e := e.(type) {
+	case *ast.Var:
+		if !bound[e.Name] {
+			f(e)
+		}
+	case *ast.App:
+		g.eachOuterMention(e.Fn, bound, f)
+		for _, a := range e.Args {
+			g.eachOuterMention(a, bound, f)
+		}
+	case *ast.Lambda:
+		names := map[string]bool{}
+		for _, p := range e.Params {
+			ast.BindPatternVars(p, names)
+		}
+		g.eachOuterMention(e.Body, with(names), f)
+	case *ast.Let:
+		names := map[string]bool{}
+		for _, b := range e.Binds {
+			if b.Pat != nil {
+				ast.BindPatternVars(b.Pat, names)
+			} else {
+				names[b.Name] = true
+			}
+			for _, p := range b.Params {
+				ast.BindPatternVars(p, names)
+			}
+		}
+		in := with(names)
+		for _, b := range e.Binds {
+			g.eachOuterMention(b.Value, in, f)
+		}
+		g.eachOuterMention(e.Body, in, f)
+	case *ast.Ward:
+		g.eachOuterMention(e.Subject, bound, f)
+		for _, arm := range e.Arms {
+			names := map[string]bool{}
+			ast.BindPatternVars(arm.Pat, names)
+			in := with(names)
+			if arm.Guard != nil {
+				g.eachOuterMention(arm.Guard, in, f)
+			}
+			g.eachOuterMention(arm.Body, in, f)
+		}
+	case *ast.ThreadLit:
+		for _, el := range e.Elems {
+			g.eachOuterMention(el, bound, f)
+		}
+	case *ast.TwineLit:
+		for _, el := range e.Elems {
+			g.eachOuterMention(el, bound, f)
+		}
+	case *ast.WebLit:
+		for _, pr := range e.Pairs {
+			g.eachOuterMention(pr.Key, bound, f)
+			g.eachOuterMention(pr.Val, bound, f)
+		}
+	}
+}
+
+// loopPlan is what a self-tail-recursive definition needs to hand each turn's
+// storage back: the top-level values to build before the loop opens, beyond
+// the ones its own body reaches, and the parameters only the value can vouch
+// for at each jump.
+type loopPlan struct {
+	force   []string
+	dynamic []int
+	// inPlace are the collection parameters the loop owns and writes
+	// through, whose buffer must be made before the mark: see w_own.
+	inPlace []int
+	// evac are the parameters that carry a collection from one turn to the
+	// next. Their storage is new every turn by construction, so a release is
+	// only sound once they have been copied out of the region: see w_evac in
+	// the runtime, and evacuable below.
+	evac []int
+}
+
+// loopReleasable reports whether each turn of a self-tail-recursive definition
+// may hand its storage back at the end of it.
+//
+// This is turnReleasable's question asked of a loop the *user* wrote rather
+// than one the fuser built, and the condition that makes it sound is the same
+// one: nothing allocated during a turn may be reachable after that turn.
+//
+// What makes it answerable here is that a tail loop carries exactly one thing
+// across a turn — its parameters — so it comes down to what each of them can
+// point at. A parameter passes when one of these holds:
+//
+//   - **Its type is a Power carried in the Value itself**, so crossing the
+//     boundary copies bits.
+//   - **It is a collection the loop owns and writes through**, into a buffer
+//     that existed before the loop began. See staysOutsideTheRegion.
+//   - **Every jump passes it on unchanged.** Then it is the value the loop was
+//     called with, made before the loop opened, and nothing a turn builds is
+//     reachable from it — whatever its type. A search carries its target or
+//     its rule this way. The one thing such a value can do that a turn cannot
+//     see is *run*: a function handed in may fill a `remember` table or force
+//     a top-level value, both globals that would keep a pointer into the
+//     turn. So when the type can hold a function, every call of the loop is
+//     looked at, and each must hand in something that does neither.
+//   - **It carries a collection** — a Thread, a Web, some text, a declared
+//     type — built anew each turn. That is the one thing a region cannot
+//     forget, so at a jump what it holds is copied out of the region first,
+//     and the region and the previous copy are released after. It is
+//     amortised: a loop copies only once its region has grown to twice what
+//     the last copy cost. Advent of Code 2015 day 10 carried its digits this
+//     way and kept every one of fifty generations, 1.6 GB.
+//   - **Its type is a variable**, so only the value can say what it is. The
+//     release at a jump is then conditional on each such argument being a
+//     Power when it is passed. Skipping a release is always sound — the
+//     storage just stays — and releasing when every live parameter is a Power
+//     or unchanged is sound whatever earlier turns did. Advent of Code 2015
+//     day 4's search, `coin zeros n`, is inferred for any number, since only
+//     `inc` and `air` touch `n`: it held 10 GB where the same loop with a
+//     signature held 10 MB.
+//
+// The return path needs no condition at all, and it is worth saying why, since
+// it looks like the hole. A turn releases only when it jumps, so the turn that
+// returns keeps its storage; and because no parameter can point into the arena,
+// a returned value cannot point into any turn but its own. So a result may be a
+// Thread, a Web, anything — it is built in the turn that hands it back.
+//
+// What is left is the same global question the fused loop asks. A `remember`
+// table keeps what it is given for the rest of the program, so a loop that can
+// reach one is refused; a top-level value is a memoised accessor, so those are
+// forced before the loop starts, where the storage is outside every region.
+func (g *gen) loopReleasable(d *ast.Decl, sc *scope) (loopPlan, bool) {
+	var plan loopPlan
+	if g.opts.DisableRegions || d.Memo {
+		return plan, false
+	}
+	// A consumed parameter is a collection the caller handed over, which is a
+	// pointer across the turn boundary by construction.
+	for _, takes := range g.consumed[d.Name] {
+		if takes {
+			return plan, false
+		}
+	}
+	sch, ok := g.info.Decls[d.Name]
+	if !ok {
+		return plan, false
+	}
+	owned := g.ownedParams(d)
+	t := types.Resolve(sch.Body)
+	for i := 0; i < d.Arity(); i++ {
+		fn, ok := t.(*types.Fn)
+		if !ok {
+			return plan, false
+		}
+		switch {
+		case immediateType(fn.From):
+		case g.staysOutsideTheRegion(d, i, fn.From, owned):
+			plan.inPlace = append(plan.inPlace, i)
+		case g.slotIsInvariant(d, i):
+			if mayHoldFunction(fn.From) {
+				force, ok := g.everyCallHandsInNothingGlobal(d, i)
+				if !ok {
+					return plan, false
+				}
+				plan.force = append(plan.force, force...)
+			}
+		case isTypeVar(fn.From):
+			plan.dynamic = append(plan.dynamic, i)
+		case g.evacuable(fn.From, map[string]bool{}):
+			plan.evac = append(plan.evac, i)
+		default:
+			return plan, false
+		}
+		t = types.Resolve(fn.To)
+	}
+	for _, cl := range d.Clauses {
+		if cl.Guard != nil && !g.storesNothingGlobal(cl.Guard, sc, map[string]bool{}) {
+			return plan, false
+		}
+		if !g.storesNothingGlobal(cl.Body, sc, map[string]bool{}) {
+			return plan, false
+		}
+	}
+	return plan, true
+}
+
+// evacuable reports whether a value of this type can be copied out of a region:
+// data all the way down, and no function anywhere in it. A function carried
+// across a turn could be called on the next one and fill a `remember` table
+// with pointers into a region, which nothing here can see; and a type variable
+// could be a function.
+func (g *gen) evacuable(t types.Type, seen map[string]bool) bool {
+	switch t := types.Resolve(t).(type) {
+	case *types.Con:
+		switch t.Name {
+		case types.Earth, types.Water, types.Fire, types.Spirit, types.Air, types.KnotCon:
+			return true
+		case types.ThreadCon, types.PatternCon, types.HoldCon, types.WeavingCon, types.WebCon,
+			types.CircleCon, types.TaverenCon, types.LinkCon, types.TwineCon:
+			for _, a := range t.Args {
+				if !g.evacuable(a, seen) {
+					return false
+				}
+			}
+			return true
+		}
+		return g.declaredEvacuable(t, seen)
+	}
+	return false
+}
+
+// declaredEvacuable answers evacuable for a type the program or a module
+// declares, by its constructors' fields.
+func (g *gen) declaredEvacuable(t *types.Con, seen map[string]bool) bool {
+	if seen[t.Name] {
+		return true // a recursive type is data if the rest of it is
+	}
+	for _, u := range g.source.Uses {
+		if m, ok := prelude.Modules[u.Name]; ok {
+			if _, ownType := m.Types[t.Name]; ownType {
+				// A module's types are finite data over Powers and each other.
+				return true
+			}
+		}
+	}
+	var decl *ast.TypeDecl
+	for _, td := range g.source.Types {
+		if td.Name == t.Name {
+			decl = td
+		}
+	}
+	if decl == nil || len(decl.Params) != len(t.Args) {
+		return false
+	}
+	seen[t.Name] = true
+	defer delete(seen, t.Name)
+	args := map[string]types.Type{}
+	for i, p := range decl.Params {
+		args[p] = t.Args[i]
+	}
+	var field func(te *ast.TypeExpr) bool
+	field = func(te *ast.TypeExpr) bool {
+		if te.Name == ast.FuncTypeName {
+			return false
+		}
+		if a, isParam := args[te.Name]; isParam {
+			return g.evacuable(a, seen)
+		}
+		for _, a := range te.Args {
+			if !field(a) {
+				return false
+			}
+		}
+		switch te.Name {
+		case types.Earth, types.Water, types.Fire, types.Spirit, types.Air, types.KnotCon,
+			types.ThreadCon, types.PatternCon, types.HoldCon, types.WeavingCon, types.WebCon,
+			types.CircleCon, types.TaverenCon, types.LinkCon, ast.TwineTypeName:
+			return true
+		}
+		// Another declared type, whose own arguments were checked above.
+		return g.declaredEvacuable(&types.Con{Name: te.Name}, seen) || seen[te.Name]
+	}
+	for _, ct := range decl.Ctors {
+		for _, f := range ct.Fields {
+			if !field(f) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// slotIsInvariant reports whether every self tail call passes, at position i,
+// the parameter itself: the same value the loop was entered with.
+func (g *gen) slotIsInvariant(d *ast.Decl, i int) bool {
+	for _, cl := range d.Clauses {
+		if i >= len(cl.Params) {
+			return false
+		}
+		p, isVar := cl.Params[i].(*ast.PVar)
+		if !isVar {
+			return false
+		}
+		v := &visitor{g: g, name: p.Name, self: d.Name, index: i, arity: d.Arity(), twineAt: -1, unchangedOnly: true}
+		if !tailArgStaysPut(cl.Body, d.Name, i, d.Arity(), p.Name, v) {
+			return false
+		}
+	}
+	return true
+}
+
+// isTypeVar reports whether a parameter's type is still a variable.
+func isTypeVar(t types.Type) bool {
+	_, ok := types.Resolve(t).(*types.Var)
+	return ok
+}
+
+// mayHoldFunction reports whether a value of this type could hold a function,
+// anywhere inside it. A type variable could be anything, and a declared type is
+// not looked into, so both count.
+func mayHoldFunction(t types.Type) bool {
+	switch t := types.Resolve(t).(type) {
+	case *types.Fn, *types.Var:
+		return true
+	case *types.Con:
+		switch t.Name {
+		case types.Earth, types.Water, types.Fire, types.Spirit, types.Air, types.KnotCon:
+			return false
+		case types.ThreadCon, types.PatternCon, types.HoldCon, types.WeavingCon, types.WebCon, types.CircleCon, types.TaverenCon, types.LinkCon, types.TwineCon:
+			for _, a := range t.Args {
+				if mayHoldFunction(a) {
+					return true
+				}
+			}
+			return false
+		}
+		return true
+	}
+	return true
+}
+
+// everyCallHandsInNothingGlobal looks at every mention of d in the program and
+// reports whether each is a call that hands in, at position i, something that
+// can neither fill a `remember` table nor build a top-level value for the first
+// time — answering the top-level values it may force, so that they can be built
+// before the loop opens instead.
+//
+// Anything it cannot see through is refused: d passed as a value or given too
+// few arguments, since then its callers are anyone; and an argument that names
+// a local, since a local could hold any function at all.
+func (g *gen) everyCallHandsInNothingGlobal(d *ast.Decl, i int) ([]string, bool) {
+	var force []string
+	vouch := func(app *ast.App, bound map[string]bool, own string) bool {
+		arg := app.Args[i]
+		// Inside d, handing its own parameter back in is the same value,
+		// which the calls from outside vouch for.
+		if held, isVar := arg.(*ast.Var); isVar && own != "" && held.Name == own {
+			return true
+		}
+		free := map[string]bool{}
+		ast.FreeVars(arg, map[string]bool{}, free)
+		for name := range free {
+			if bound[name] {
+				return false
+			}
+		}
+		if !g.storesNothingGlobal(arg, newScope(nil), map[string]bool{}) {
+			return false
+		}
+		force = append(force, g.topValuesReached(arg, newScope(nil))...)
+		return true
+	}
+	for _, decl := range g.source.Decls {
+		for _, cl := range decl.Clauses {
+			bound := map[string]bool{}
+			for _, p := range cl.Params {
+				ast.BindPatternVars(p, bound)
+			}
+			own := ""
+			if decl.Name == d.Name && i < len(cl.Params) {
+				if p, isVar := cl.Params[i].(*ast.PVar); isVar {
+					own = p.Name
+				}
+			}
+			for _, e := range []ast.Expr{cl.Guard, cl.Body} {
+				if e != nil && !callsOnly(e, d.Name, i, bound, own, vouch) {
+					return nil, false
+				}
+			}
+		}
+	}
+	for _, out := range g.source.Outputs {
+		if !callsOnly(out, d.Name, i, map[string]bool{}, "", vouch) {
+			return nil, false
+		}
+	}
+	return force, true
+}
+
+// callsOnly walks e and reports whether every mention of name in it is the
+// head of a call with more than i arguments, each of which vouch accepts. A
+// mention anywhere else — passed as a value, or given too few arguments — is a
+// function whose callers could be anyone. own is the parameter of name's own
+// clause that holds the value in question, until something rebinds it.
+func callsOnly(e ast.Expr, name string, i int, bound map[string]bool, own string,
+	vouch func(*ast.App, map[string]bool, string) bool) bool {
+	inner := func(names map[string]bool) (map[string]bool, string) {
+		next := copyNames(bound)
+		for n := range names {
+			next[n] = true
+		}
+		if names[own] {
+			return next, ""
+		}
+		return next, own
+	}
+	switch e := e.(type) {
+	case *ast.Var:
+		return e.Name != name || bound[name]
+
+	case *ast.App:
+		if fn, isVar := e.Fn.(*ast.Var); isVar && fn.Name == name && !bound[name] {
+			if len(e.Args) <= i || !vouch(e, bound, own) {
+				return false
+			}
+		} else if !callsOnly(e.Fn, name, i, bound, own, vouch) {
+			return false
+		}
+		for _, a := range e.Args {
+			if !callsOnly(a, name, i, bound, own, vouch) {
+				return false
+			}
+		}
+		return true
+
+	case *ast.Lambda:
+		names := map[string]bool{}
+		for _, p := range e.Params {
+			ast.BindPatternVars(p, names)
+		}
+		b, o := inner(names)
+		return callsOnly(e.Body, name, i, b, o, vouch)
+
+	case *ast.Let:
+		names := map[string]bool{}
+		for _, bind := range e.Binds {
+			if bind.Pat != nil {
+				ast.BindPatternVars(bind.Pat, names)
+			} else {
+				names[bind.Name] = true
+			}
+		}
+		b, o := inner(names)
+		for _, bind := range e.Binds {
+			params := map[string]bool{}
+			for _, p := range bind.Params {
+				ast.BindPatternVars(p, params)
+			}
+			for n := range names {
+				params[n] = true
+			}
+			vb, vo := inner(params)
+			if !callsOnly(bind.Value, name, i, vb, vo, vouch) {
+				return false
+			}
+		}
+		return callsOnly(e.Body, name, i, b, o, vouch)
+
+	case *ast.Ward:
+		if !callsOnly(e.Subject, name, i, bound, own, vouch) {
+			return false
+		}
+		for _, arm := range e.Arms {
+			names := map[string]bool{}
+			ast.BindPatternVars(arm.Pat, names)
+			b, o := inner(names)
+			if arm.Guard != nil && !callsOnly(arm.Guard, name, i, b, o, vouch) {
+				return false
+			}
+			if !callsOnly(arm.Body, name, i, b, o, vouch) {
+				return false
+			}
+		}
+		return true
+
+	case *ast.ThreadLit:
+		for _, el := range e.Elems {
+			if !callsOnly(el, name, i, bound, own, vouch) {
+				return false
+			}
+		}
+		return true
+
+	case *ast.TwineLit:
+		for _, el := range e.Elems {
+			if !callsOnly(el, name, i, bound, own, vouch) {
+				return false
+			}
+		}
+		return true
+
+	case *ast.WebLit:
+		for _, p := range e.Pairs {
+			if !callsOnly(p.Key, name, i, bound, own, vouch) || !callsOnly(p.Val, name, i, bound, own, vouch) {
+				return false
+			}
+		}
+		return true
+	}
+	return true
+}
+
+// paramType is the declared type of one parameter, or nil when the definition
+// has no recorded scheme.
+func (g *gen) paramType(d *ast.Decl, i int) types.Type {
+	sch, ok := g.info.Decls[d.Name]
+	if !ok {
+		return nil
+	}
+	t := types.Resolve(sch.Body)
+	for j := 0; j <= i; j++ {
+		fn, ok := t.(*types.Fn)
+		if !ok {
+			return nil
+		}
+		if j == i {
+			return fn.From
+		}
+		t = types.Resolve(fn.To)
+	}
+	return nil
+}
+
+// staysOutsideTheRegion reports whether a collection parameter can be let
+// across a turn boundary although it is a pointer.
+//
+// It can, when the loop owns it and writes through it: an owned update goes
+// into the buffer the parameter already had, so from the mark onwards the
+// pointer names storage the region never touches. What makes that true rather
+// than nearly true is three things, and each is a way it could stop being.
+//
+//   - **The updates must never reallocate.** `mend`, `twist` and `wind` on a
+//     Thread and `place` on a Pattern write one slot of a buffer whose size
+//     they do not change, and the element's type is the Thread's own, so a
+//     packed Thread cannot be forced to widen. A `Web`, a `Circle` and a `Link`
+//     all grow, and the nodes they grow into would be inside the region.
+//   - **The slot must never be handed something new.** A clause that passes a
+//     freshly built collection at that position — rather than the update or the
+//     parameter itself — would put the loop's own state inside the region.
+//     `ownedParams` allows that; this does not.
+//   - **The buffer must exist before the mark.** The owned update verbs copy
+//     when what they are given is shared, so a loop handed a shared collection
+//     copies it on its first turn — inside the region. codegen forces the copy
+//     before the mark instead; see w_own.
+func (g *gen) staysOutsideTheRegion(d *ast.Decl, i int, t types.Type, owned []bool) bool {
+	// `ownedParams` answers whether the parameter *could* be written through;
+	// whether it *is* depends on the flag, which is read where the update is
+	// emitted rather than where it is proved. This rests on the write actually
+	// happening — with it off the update allocates a new collection every turn,
+	// inside the region, and the release takes back the one the next turn is
+	// using. The differential corpus caught exactly that, and it caught it by
+	// the reference build changing rather than the optimised one.
+	if g.opts.DisableInPlace {
+		return false
+	}
+	if i >= len(owned) || !owned[i] {
+		return false
+	}
+	con, ok := types.Resolve(t).(*types.Con)
+	if !ok {
+		return false
+	}
+	// Only the two whose updates write a slot rather than growing a structure.
+	if con.Name != types.ThreadCon && con.Name != types.PatternCon {
+		return false
+	}
+	return g.slotIsNeverReplaced(d, i, con.Name)
+}
+
+// slotIsNeverReplaced reports whether every tail call passes, at this position,
+// either an update of the parameter or the parameter itself — never a
+// collection built during the turn.
+func (g *gen) slotIsNeverReplaced(d *ast.Decl, i int, con string) bool {
+	for _, cl := range d.Clauses {
+		if i >= len(cl.Params) {
+			return false
+		}
+		p, isVar := cl.Params[i].(*ast.PVar)
+		if !isVar {
+			return false
+		}
+		v := &visitor{g: g, con: con, name: p.Name, self: d.Name, index: i,
+			arity: d.Arity(), kind: ownables[con], twineAt: -1}
+		if !tailArgStaysPut(cl.Body, d.Name, i, d.Arity(), p.Name, v) {
+			return false
+		}
+	}
+	return true
+}
+
+// tailArgStaysPut walks the tail positions of a clause body, checking the
+// argument at slot i of every self call. It mirrors collectTailCalls: anywhere
+// that pass would record a call, this one inspects it.
+func tailArgStaysPut(e ast.Expr, self string, i, arity int, name string, v *visitor) bool {
+	switch e := e.(type) {
+	case *ast.Ward:
+		for _, arm := range e.Arms {
+			bound := map[string]bool{}
+			ast.BindPatternVars(arm.Pat, bound)
+			if bound[name] {
+				return false // shadowed, so what reaches the slot is anyone's guess
+			}
+			if !tailArgStaysPut(arm.Body, self, i, arity, name, v) {
+				return false
+			}
+		}
+		return true
+
+	case *ast.Let:
+		for _, b := range e.Binds {
+			if b.Name == name {
+				return false
+			}
+			if b.Pat != nil {
+				shadowed := map[string]bool{}
+				ast.BindPatternVars(b.Pat, shadowed)
+				if shadowed[name] {
+					return false
+				}
+			}
+		}
+		return tailArgStaysPut(e.Body, self, i, arity, name, v)
+
+	case *ast.App:
+		fn, isVar := e.Fn.(*ast.Var)
+		if !isVar {
+			return true
+		}
+		if _, tail, lazy := lazyArgs(fn.Name, len(e.Args)); lazy && !v.g.defined(fn.Name) {
+			for _, t := range tail {
+				if !tailArgStaysPut(e.Args[t], self, i, arity, name, v) {
+					return false
+				}
+			}
+			return true
+		}
+		if fn.Name != self || len(e.Args) != arity || i >= len(e.Args) {
+			return true
+		}
+		arg := e.Args[i]
+		if held, isVar := arg.(*ast.Var); isVar && held.Name == name {
+			return true
+		}
+		return !v.unchangedOnly && v.isUpdateOf(arg)
+	}
+	return true
+}
+
+// immediateType reports whether a value of this type is carried in the Value
+// itself rather than through a pointer, so that copying one across a turn
+// boundary copies the whole of it.
+//
+// A Knot is here and Air is not: a Knot is two int32s in the union, where Air
+// is a pointer to bytes that may well have been built this turn.
+func immediateType(t types.Type) bool {
+	con, ok := types.Resolve(t).(*types.Con)
+	if !ok || len(con.Args) != 0 {
+		return false
+	}
+	switch con.Name {
+	case types.Earth, types.Water, types.Fire, types.Spirit, types.KnotCon:
+		return true
+	}
+	return false
+}
+
+// loopTopValues lists the top-level values a definition's clauses can force, so
+// that they can be built before its loop opens.
+func (g *gen) loopTopValues(d *ast.Decl, sc *scope) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, cl := range d.Clauses {
+		for _, e := range []ast.Expr{cl.Guard, cl.Body} {
+			if e == nil {
+				continue
+			}
+			for _, name := range g.reachable(e, sc, seen) {
+				if g.topVals[name] {
+					out = append(out, name)
+				}
+			}
+		}
+	}
+	return out
 }
 
 // reachable collects every name e can mention, following into the definitions
@@ -94,6 +939,9 @@ func (g *gen) reachable(e ast.Expr, sc *scope, seen map[string]bool) []string {
 				ast.BindPatternVars(param, bound)
 			}
 			inner := map[string]bool{}
+			if cl.Guard != nil {
+				ast.FreeVars(cl.Guard, bound, inner)
+			}
 			ast.FreeVars(cl.Body, bound, inner)
 			for n := range inner {
 				if !seen[n] {

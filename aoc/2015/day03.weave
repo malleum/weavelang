@@ -1,0 +1,28 @@
+# Advent of Code 2015, day 3: Perfectly Spherical Houses in a Vacuum.
+#
+# Each arrow is a step, and `priors` walks them from the start, keeping the
+# start too — so it is every house Santa stands at, in order.
+
+step '^' is knot (neg 1) 0
+step 'v' is knot 1 0
+step '>' is knot 0 1
+step '<' is knot 0 (neg 1)
+step _ is knot 0 0
+
+visits steps is priors shift (knot 0 0) steps
+
+steps is Source through fires as step
+
+part1 is visits steps through circle through len
+
+# Taken in pairs and pivoted, the steps become two walks: Santa's, from the
+# first of each pair, and Robo-Santa's from the second.
+part2 is
+  steps
+    through chunk 2
+    through pivot
+    through spill visits
+    through circle
+    through len
+
+[part1 part2] as air through join "\n"

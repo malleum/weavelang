@@ -143,7 +143,15 @@ func (s TalentSet) String() string {
 	if len(names) == 0 {
 		return "none"
 	}
-	return strings.Join(names, ", ")
+	// "no Eq or Ord Talent" rather than "no Eq, Ord Talent": these are read
+	// inside a sentence, and a bare comma there says "and" when it means "or".
+	if len(names) == 2 {
+		return names[0] + " or " + names[1]
+	}
+	if len(names) > 2 {
+		return strings.Join(names[:len(names)-1], ", ") + " or " + names[len(names)-1]
+	}
+	return names[0]
 }
 
 // talentRule describes which Talents a type constructor supports: Base holds

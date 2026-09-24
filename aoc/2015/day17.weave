@@ -1,0 +1,24 @@
+# Advent of Code 2015, day 17: No Such Thing as Too Much.
+#
+# Each container is either used or not, so the count splits in two at every
+# one: the ways with it, and the ways without. Counting by how many containers
+# are used answers both parts: all of them added up, and the first count that
+# is not zero.
+
+eggnog is 150
+
+using 0 0 _ is 1
+using left k _ where or (lt 0 left) (lt 0 k) is 0
+using _ _ [] is 0
+using left k [c ..rest] is
+  add (using (sub left c) (dec k) rest) (using left k rest)
+
+containers is Source through earths
+
+counts is span 0 (len containers) as (using eggnog this containers)
+
+part1 is counts through sum
+
+part2 is counts through seek (gt 0) else 0
+
+[part1 part2] as air through join "\n"

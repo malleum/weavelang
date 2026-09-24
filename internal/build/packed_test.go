@@ -30,8 +30,8 @@ func TestPackedThreadsAnswerLikeOrdinaryOnes(t *testing.T) {
 		{"nth", `nth 1 xs | otherwise 0`, "2"},
 		{"len", `len xs`, "3"},
 		{"sum", `sum xs`, "6"},
-		{"rev", `air (rev xs)`, "[3 2 1]"},
-		{"rev of a window", `air (rev (drop 1 xs))`, "[3 2]"},
+		{"unwind", `air (unwind xs)`, "[3 2 1]"},
+		{"unwind of a window", `air (unwind (drop 1 xs))`, "[3 2]"},
 		{"sort", `air (sort ys)`, "[1 2 3 4 5]"},
 		{"sortby", `air (sortby (x : neg x) ys)`, "[5 4 3 2 1]"},
 		{"top", `air (top 2 ys)`, "[5 4]"},
@@ -49,14 +49,14 @@ func TestPackedThreadsAnswerLikeOrdinaryOnes(t *testing.T) {
 		{"repeat", `air (repeat 2 xs)`, "[1 2 3 1 2 3]"},
 		{"chunk", `air (chunk 2 xs)`, "[[1 2] [3]]"},
 		{"windows", `air (windows 2 xs)`, "[[1 2] [2 3]]"},
-		{"flat", `air (flat [xs, xs])`, "[1 2 3 1 2 3]"},
+		{"unravel", `air (unravel [xs, xs])`, "[1 2 3 1 2 3]"},
 		{"pivot", `air (pivot [xs, xs])`, "[[1 1] [2 2] [3 3]]"},
 		{"plait", `air (plait xs xs)`, "[1 1 2 2 3 3]"},
 		{"strands", `air (strands (x : gt 1 x) xs)`, "[[1] [2 3]]"},
 		{"uniq", `air (uniq (weld xs xs))`, "[1 2 3]"},
 		{"takewhile", `air (xs | takewhile (x : lt 3 x))`, "[1 2]"},
 		{"dropwhile", `air (xs | dropwhile (x : lt 3 x))`, "[3]"},
-		{"zip", `air (zip xs xs | bend ((a, b) : add a b))`, "[2 4 6]"},
+		{"bond", `air (bond xs xs | bend ((a, b) : add a b))`, "[2 4 6]"},
 		{"equality", `eq xs [1, 2, 3]`, "Light"},
 		{"ordering", `lt ys xs`, "Light"},
 		{"as a Web key", `get (web [(xs, 7)]) xs | otherwise 0`, "7"},
@@ -66,6 +66,22 @@ func TestPackedThreadsAnswerLikeOrdinaryOnes(t *testing.T) {
 		// A packed Thread that is asked for a Text has to stop being packed,
 		// and everything above still has to work on it afterwards.
 		{"unpacked then read", `sum (mend 1 9 xs)`, "13"},
+
+		// The verbs that now *build* a packed Thread rather than only reading
+		// one. Each is chained into something else, because a verb that hands
+		// back a packed Thread it has described wrongly does not fail where it
+		// is written — it fails in whatever reads it next.
+		{"sorted then summed", `sum (sort ys)`, "15"},
+		{"sorted then windowed", `air (drop 3 (sort ys))`, "[4 5]"},
+		{"sorted twice", `air (sort (sort ys))`, "[1 2 3 4 5]"},
+		{"sortby then read", `nth 0 (sortby (x : neg x) ys) | otherwise 0`, "5"},
+		{"sortby then welded", `air (weld (sortby (x : x) ys) xs)`, "[1 2 3 1 2 3 4 5]"},
+		{"unravelled then sorted", `air (sort (unravel [ys, xs]))`, "[1 1 2 2 3 3 4 5]"},
+		{"unravelled then windowed", `air (take 2 (unravel [xs, xs]))`, "[1 2]"},
+		{"uniq then summed", `sum (uniq (weld ys ys))`, "15"},
+		{"plaited then read", `nth 3 (plait xs xs) | otherwise 0`, "2"},
+		{"pivoted then summed", `sum (unravel (pivot [xs, xs]))`, "12"},
+		{"a pivoted row welded", `air (weld (nth 0 (pivot [xs, xs]) | otherwise []) xs)`, "[1 2 3 1 1]"},
 	}
 	for _, tc := range cases {
 		for _, p := range packings {
@@ -98,11 +114,73 @@ func TestFusedCollectPacksEarths(t *testing.T) {
 		// the allocator rounds to, which is the one thing a buffer of payloads
 		// has to get right that a buffer of Values does not.
 		{"an odd length", "span 1 7 | bend (x : mul x 2) | sever 3 | air\n", "([2 4 6], [8 10 12 14])"},
-		{"an odd length reversed", "span 1 5 | bend (x : mul x 2) | rev | air\n", "[10 8 6 4 2]"},
+		{"an odd length reversed", "span 1 5 | bend (x : mul x 2) | unwind | air\n", "[10 8 6 4 2]"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := strings.TrimRight(compileAndRun(t, "collect.weave", tc.src, ""), "\n")
+			if got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// The verbs that build a packed Thread, at lengths that straddle the place the
+// layout is fragile.
+//
+// A payload is eight bytes and the allocator rounds to sixteen, so an odd
+// number of them does not end on a boundary the allocator knows about. Getting
+// that wrong does not fail where the Thread is built: it hands out a block
+// sitting on top of the elements, and the program goes wrong somewhere else
+// entirely. That is how the first version of the packed layout failed, so the
+// lengths here are deliberate — odd, even, one, and none.
+func TestPackedBuildersAtAwkwardLengths(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		// `sort` allocates its own payload array rather than growing one.
+		{"sort of an odd length", `span 1 7 | unwind | sort | sum`, "28"},
+		{"sort of an even length", `span 1 8 | unwind | sort | sum`, "36"},
+		{"sort of one", `span 1 1 | sort | sum`, "1"},
+		{"sort of none", `span 1 0 | sort | len`, "0"},
+		// Sorting and then allocating again is what catches a block handed out
+		// on top of live elements.
+		{"sort then allocate over it",
+			`a is span 1 101 | unwind | sort` + "\n" + `b is span 1 101 | bend (x : mul x 3)` + "\n" + `add (sum a) (sum b)`,
+			"20604"},
+
+		// `sortby` reserves exactly its length.
+		{"sortby of an odd length", `span 1 9 | sortby neg | first | otherwise 0`, "9"},
+		{"sortby then allocate over it",
+			`a is span 1 51 | sortby neg` + "\n" + `b is span 1 51 | bend (x : mul x 2)` + "\n" + `add (sum a) (sum b)`,
+			"3978"},
+
+		// `unravel` reserves the total it works out from the headers.
+		{"unravel to an odd length", `air (unravel [[1, 2, 3], [4, 5, 6], [7]])`, "[1 2 3 4 5 6 7]"},
+		{"unravel of empties", `air (unravel [[], [1], []])`, "[1]"},
+		{"unravel of nothing at all", `len (unravel [])`, "0"},
+		{"unravel then allocate over it",
+			`a is unravel [span 1 33, span 1 33]` + "\n" + `b is span 1 66 | bend (x : mul x 5)` + "\n" + `add (sum a) (sum b)`,
+			"12177"},
+
+		// `uniq` and `plait` grow by doubling, which is always even.
+		{"uniq to an odd length", `uniq [1, 2, 3, 1, 2] | len`, "3"},
+		{"plait to an odd length", `air (plait [1, 2, 3] [4, 5])`, "[1 4 2 5]"},
+
+		// The buffer starts hoping for Earths and widens on anything else. Over
+		// a typed Thread every element carries the same tag, so this fires on
+		// the first element or never — but it has to fire correctly.
+		{"unravel of texts", `unravel [["a", "b"], ["c"]] | join ","`, "a,b,c"},
+		{"unravel of Threads", `air (unravel [[[1]], [[2]]])`, "[[1] [2]]"},
+		{"uniq of texts", `uniq ["a", "b", "a"] | join ","`, "a,b"},
+		{"plait of texts", `plait ["a", "b"] ["c", "d"] | join ""`, "acbd"},
+		{"sortby over texts", `sortby len ["ccc", "a", "bb"] | join ","`, "a,bb,ccc"},
+		{"uniq of Waters", `uniq [1.5, 1.5, 2.5] | len`, "2"},
+		{"unravel of Holds", `air (unravel [[(Held 1)], [Stilled]])`, "[(Held 1) Stilled]"},
+		{"unravel of Twines", `air (unravel [[(1, 2)], [(3, 4)]])`, "[(1, 2) (3, 4)]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := strings.TrimRight(compileAndRun(t, "awkward.weave", tc.src+"\n", ""), "\n")
 			if got != tc.want {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}

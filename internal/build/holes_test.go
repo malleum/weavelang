@@ -44,7 +44,7 @@ func TestHoleWords(t *testing.T) {
 		{"a triple through a stage", "[(1, 2, 3), (4, 5, 6)] as add fore mid | sum\n", "12"},
 		{"where a dupe found the repeat", "[3 1 2 1] | dupe else (0, 0, 0) | fore\n", "3"},
 		{"what a dupe repeated", "[3 1 2 1] | dupe else (0, 0, 0) | (aft)\n", "1"},
-		{"the cycle a dupe found", "[3 1 2 1] | dupe else (0, 0, 0) | sub fore mid\n", "2"},
+		{"the wheel a dupe found", "[3 1 2 1] | dupe else (0, 0, 0) | sub fore mid\n", "2"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

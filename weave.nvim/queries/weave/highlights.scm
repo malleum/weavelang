@@ -30,37 +30,41 @@
 ((identifier) @function.builtin
   (#any-of? @function.builtin
     "bend" "sift" "braid" "seek" "span" "under" "copies" "flow" "settle" "len" "count" "sum" "prod"
-    "take" "drop" "zip" "zipwith" "sort" "all" "any" "first" "last" "rev"
+    "take" "drop" "bond" "meld" "sort" "all" "any" "first" "last" "unwind"
     "weld" "mend" "sever" "strands" "plait" "cull" "thread" "turn" "wrap"
-    "flat" "uniq" "bendr" "siftr" "zipr" "sums" "prods"
-    "freq" "most" "chunk" "windows" "pivot" "sortby" "group" "idx"
+    "unravel" "uniq" "isuniq" "empty" "same" "choices" "factors" "divisors" "sin" "cos" "tan" "md5" "tuck" "pluck" "bendr" "siftr" "bondr" "sums" "prods"
+    "freq" "most" "chunk" "windows" "pivot" "sortby" "group" "idx" "bidx" "bisect"
     "second" "none" "enum" "scan" "priors" "gentle" "dupe" "top" "bot" "pairs" "couples" "cross"
     "high" "low" "highidx" "lowidx" "seekidx" "siftidx" "idxs" "index" "squeeze" "twist"
-    "combos" "perms" "compact" "takewhile" "dropwhile" "mapcat" "maxby" "minby"
-    "nth" "has" "glean" "harvest" "cycle" "wind"
+    "combos" "perms" "heal" "takewhile" "dropwhile" "spill" "maxby" "minby"
+    "nth" "has" "glean" "harvest" "wheel" "wind"
 
-    "lines" "words" "carve" "fires" "split" "strip" "join" "air" "earths" "spans" "waters" "contains"
+    "lines" "words" "carve" "fires" "spell" "split" "scour" "join" "air" "earths" "spans" "waters" "contains" "mark" "marks" "allmarks" "like" "snare" "snares"
     "earth" "water" "fire"
-    "blocks" "upper" "lower" "padl" "padr" "starts" "ends" "cutstart" "cutend"
+    "rask" "crust" "domain"
+    "cleave" "turns" "blocks" "upper" "lower" "padl" "padr" "starts" "ends" "cutstart" "cutend"
     "replace" "delve" "ord" "spark" "digit" "repeat" "base" "unbase"
 
-    "pattern" "weft" "warp" "spin" "flip" "cell" "set" "knots" "tallies" "tallied" "sited" "sites" "cells" "cellwise" "nb4" "nb8" "rows" "cols" "knot"
+    "pattern" "weft" "warp" "spin" "mirror" "cell" "place" "knots" "tallies" "tallied" "sited" "sites" "cells" "cellwise" "nb4" "nb8" "rows" "cols" "knot"
     "row" "col" "shape" "inb" "dirs4" "dirs8" "around4" "around8" "mdist"
+    "shift" "kscale" "extent" "cast" "patches" "area" "enclose"
 
-    "get" "put" "known" "forget" "keys" "vals" "items" "web" "merge" "mapvals"
+    "get" "put" "tend" "known" "forget" "keys" "vals" "items" "web" "merge" "mapvals"
     "circle" "member" "insert" "remove" "members" "union" "inter" "diff" "covers"
-    "taveren" "push" "pop" "dijkstra" "reach" "route" "toposort" "clumps"
+    "taveren" "push" "pop" "skim" "foretell" "reach" "waygate" "unsnarl" "clumps"
     "link" "bind" "bound" "clumped"
 
     "add" "sub" "mul" "div" "mod" "gcd" "lcm" "abs" "neg" "min" "max"
-    "inc" "dec" "even" "odd" "divBy" "sign" "sqrt" "cbrt" "ceil" "floor" "round" "clamp"
-    "pow" "bor" "band" "bxor" "bnot" "shl" "shr" "pi" "e" "inf"
+    "modpow" "minv" "crt" "isprime" "primes"
+    "inc" "dec" "even" "odd" "divby" "sign" "sqrt" "cbrt" "ceil" "floor" "round" "clamp"
+    "pow" "bor" "band" "bxor" "bnot" "shl" "shr" "pi" "e" "inf" "nan" "isnan" "isinf"
+    "log" "log2" "log10"
     "solve"
 
     "eq" "neq" "lt" "lte" "gt" "gte" "and" "or" "not" "pick"
     "otherwise" "holds" "woven" "rescue" "snag"
     "overlaps" "overlapping" "within" "spanning" "holding" "width" "mesh"
-    "isDigit" "isAlpha" "isSpace"))
+    "isdigit" "isalpha" "isspace"))
 
 ; The Five Powers and the built-in type constructors.
 ((type_name) @type.builtin
@@ -131,19 +135,24 @@
   "channel"
   "into"
   "remember"
+  "daes"
 ] @keyword
 
 "ward" @keyword.conditional
+"glimpse" @keyword.conditional
 
 ; The pipeline and the particles that read as prose.
 [
   "|"
-  "where"
   "as"
   "through"
   "else"
   "failing"
 ] @operator
+
+; `where` is a clause guard, not a particle: it narrows a pattern match rather
+; than feeding a pipeline, so it colours as the conditional it is.
+"where" @keyword.conditional
 
 [
   "::"

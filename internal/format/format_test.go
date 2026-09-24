@@ -26,6 +26,39 @@ func fmtOK(t *testing.T, src string) string {
 func TestCanonicalises(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"equals becomes is", "a   =  1\na\n", "a is 1\n\na\n"},
+
+		// Digit grouping. The lexer accepts underscores and throws them away,
+		// so the formatter prints them rather than remembering them: two people
+		// who write the same number get the same line. Four digits is where it
+		// starts, because `1_000` is the number people write the underscore in.
+		{"three digits are left alone", "a is 999\na\n", "a is 999\n\na\n"},
+
+		// A one-line `weave … into` is the same Let as a block and neither is
+		// more canonical, so whichever was written is kept for as long as it
+		// fits — the courtesy a one-line ward already got.
+		{"a one-line weave stays one line",
+			"f x is weave y is add x 1 into mul y 2\n\nf 3\n",
+			"f x is weave y is add x 1 into mul y 2\n\nf 3\n"},
+		{"two bindings on one line stay",
+			"f x is weave a is inc x, b is dec x into add a b\n\nf 3\n",
+			"f x is weave a is inc x, b is dec x into add a b\n\nf 3\n"},
+		{"a block weave stays a block",
+			"f x is\n  weave y is add x 1\n  mul y 2\n\nf 3\n",
+			"f x is\n  weave y is add x 1\n  mul y 2\n\nf 3\n"},
+		{"a one-line weave too long for the margin opens a block",
+			"f x is weave verylongname is add x 111111111 into mul verylongname 22222222222222222\n\nf 3\n",
+			"f x is\n  weave verylongname is add x 111_111_111\n  mul verylongname 22_222_222_222_222_222\n\nf 3\n"},
+		{"four digits are grouped", "a is 1000\na\n", "a is 1_000\n\na\n"},
+		{"underscores written are kept", "a is 1_000\na\n", "a is 1_000\n\na\n"},
+		{"underscores written oddly are regrouped", "a is 10_0000\na\n", "a is 100_000\n\na\n"},
+		{"a long number", "a is 100000000000\na\n", "a is 100_000_000_000\n\na\n"},
+		{"a pattern is grouped too", "f 1000 is 1\nf _ is 2\n\nf 1000\n", "f 1_000 is 1\nf _ is 2\n\nf 1_000\n"},
+		// Only the whole part of a Water, and never in exponent notation:
+		// there is no exponent in the number syntax, so `1e+09` was a literal
+		// the language could not read back.
+		{"a Water groups its whole part", "a is 1234.5678\na\n", "a is 1_234.5678\n\na\n"},
+		{"a big Water stays readable", "a is 1000000000.0\na\n", "a is 1_000_000_000.0\n\na\n"},
+		{"a small Water keeps its digits", "a is 0.000001\na\n", "a is 0.000001\n\na\n"},
 		{"spacing is normalised", "a is add   1    2\na\n", "a is add 1 2\n\na\n"},
 		{"redundant parens go", "a is ((1))\na\n", "a is 1\n\na\n"},
 		{"needed parens stay", "a is add (mul 2 3) 4\na\n", "a is add (mul 2 3) 4\n\na\n"},
@@ -33,21 +66,23 @@ func TestCanonicalises(t *testing.T) {
 		// same token, so either spelling comes back as `through`.
 		// `sift` and `bend` have particles of their own, and the words are what
 		// the wordy style prints whichever way the author wrote them.
-		{"a sift becomes where", "a is [1 2] | sift even | sum\na\n",
-			"a is [1 2] where even through sum\n\na\n"},
+		// `sift` lost its particle: `where` is a clause guard now, and a name
+		// cannot mean two things. It prints as the verb it is.
+		{"a sift stays a sift", "a is [1 2] | sift even | sum\na\n",
+			"a is [1 2] through sift even through sum\n\na\n"},
 		{"a bend becomes as", "a is [1 2] through bend inc\na\n",
 			"a is [1 2] as inc\n\na\n"},
 		{"a bracketed ward stays on its line", "a is ward Light (Light : 1) (_ : 0)\na\n",
 			"a is ward Light (Light gives 1) (_ gives 0)\n\na\n"},
-		{"a block ward stays a block",
+		{"a block ward stays a block, with its gives lined up",
 			"a is\n  ward Light\n    Light : 1\n    _ : 0\na\n",
-			"a is\n  ward Light\n    Light gives 1\n    _ gives 0\n\na\n"},
+			"a is\n  ward Light\n    Light gives 1\n    _     gives 0\n\na\n"},
 		{"an otherwise becomes else", "a is first [1 2] | otherwise 0\na\n",
 			"a is first [1 2] else 0\n\na\n"},
 		{"through stays through", "a is [1 2] through take 1\na\n",
 			"a is [1 2] through take 1\n\na\n"},
-		{"where survives", "a is [1 2] where even | sum\na\n",
-			"a is [1 2] where even through sum\n\na\n"},
+		{"a clause guard survives", "f n where gt 0 n is 1\nf _ is 0\n\nf 1\n",
+			"f n where gt 0 n is 1\nf _ is 0\n\nf 1\n"},
 		// A one-off function is shorter written with the hole words, so that is
 		// what comes back — but only where it reads as the same function.
 		{"a lambda becomes a hole", "a is [1 2] | bend (x : add x 1)\na\n",
@@ -78,6 +113,12 @@ func TestCanonicalises(t *testing.T) {
 		{"remember goes once, on the first clause",
 			"remember f 0 is 1\nremember f n is n\n\nf 1\n",
 			"remember f 0 is 1\nf n is n\n\nf 1\n"},
+		{"glimpse goes once, on the first clause",
+			"f 0 is 1\nglimpse f 1 is 2\n\nf 1\n",
+			"glimpse f 0 is 1\nf 1 is 2\n\nf 1\n"},
+		{"both markers, in one order",
+			"glimpse remember f 0 is 1\n\nf 1\n",
+			"remember glimpse f 0 is 1\n\nf 1\n"},
 		{"signatures are kept", "f :: Earth -> Earth\nf n is n\nf 1\n",
 			"f :: Earth -> Earth\nf n is n\n\nf 1\n"},
 
@@ -99,8 +140,8 @@ func TestCanonicalises(t *testing.T) {
 			"Move is Step Earth | Rest\n\na is [Step 1, Rest]\na\n",
 			"Move is Step Earth | Rest\n\na is [Step 1, Rest]\n\na\n"},
 
-		{"a hole keeps its brackets", "a is [1 2] where (mod  _  2)\na\n",
-			"a is [1 2] where (mod this 2)\n\na\n"},
+		{"a hole keeps its brackets", "a is [1 2] | sift (mod  _  2)\na\n",
+			"a is [1 2] through sift (mod this 2)\n\na\n"},
 		{"a piped hole stays a pipeline", "a is web [] | get  _  \"k\"\na\n",
 			"a is web [] through get this \"k\"\n\na\n"},
 		{"a piped `former` stays a pipeline", "a is (1, 2) | sub  former  latter\na\n",
@@ -200,10 +241,15 @@ func formatCorpus(t *testing.T) []string {
 		"Move is Step Earth Earth | Rest\n\na is [Step 1 2, Rest, Step 3 4]\nlen a\n",
 		"a is span 1 10 | sift (mod _ 3 | eq 0) | bend (mul _ _) | sum\na\n",
 		"a is web [(\"k\", 1)] | get _ \"k\" | otherwise 0\na\n",
-		"a is span 1 10 where (mod _ 2 | eq 0) | len\na\n",
+		"a is span 1 10 | sift (mod _ 2 | eq 0) | len\na\n",
 		"a is [1 2] | bend (n : ward (even n) (Light : n) (Shadow : 0))\na\n",
 		"a is ward Light (Light : \"a very long answer indeed for this one case here\") (_ : \"and another long one\")\na\n",
-		"a is [1 2] | cycle | scan add 0 | gentle (s n : pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0]) | snag 0\na\n",
+		"a is [1 2] | wheel | scan add 0 | gentle (s n : pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0]) | snag 0\na\n",
+		// A bracketed ward long enough to be broken, which is the one place a
+		// ward cannot take the block form: inside a lambda, the arms have to
+		// stay in their brackets.
+		"a is [1 2 3] | bend (n : ward n (0 : \"alpha\") (1 : \"bravo\") (2 : \"charlie\") (3 : \"delta\") (_ : \"echo\")) | join \",\"\na\n",
+		"a is [1 2] | bend (n : ward n (0 : add (mul n 100000) (add (mul n 10000) (add (mul n 1000) n))) (_ : 0)) | sum\na\n",
 		"a is [1 2] | sift (n : gt 100000000 (mul n (mul n (mul n (mul n n)))))\na\n",
 		"f p is\n  weave (a, b) is p\n  weave (m, _) is (b, a)\n  add m a\nf (1, 2)\n",
 		"g p is weave (a, b) is p into add a b\ng (1, 2)\n",
@@ -261,7 +307,7 @@ func TestLongPipelineWraps(t *testing.T) {
 	}
 	stages := 0
 	for _, line := range strings.Split(out, "\n") {
-		for _, particle := range []string{"through ", "where ", "as "} {
+		for _, particle := range []string{"through ", "as "} {
 			if strings.HasPrefix(strings.TrimSpace(line), particle) {
 				stages++
 			}
@@ -276,7 +322,7 @@ func TestLongPipelineWraps(t *testing.T) {
 // pipeline is one stage to a line, a stage that still runs past the margin is
 // broken at its arguments rather than left long.
 func TestALongStageBreaksInside(t *testing.T) {
-	src := "a is [1 2] | cycle | scan add 0 | gentle (s n : pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0]) | snag 0\na\n"
+	src := "a is [1 2] | wheel | scan add 0 | gentle (s n : pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0]) | snag 0\na\n"
 	out := fmtOK(t, src)
 	for _, line := range strings.Split(out, "\n") {
 		if len(line) > Width {
@@ -371,13 +417,13 @@ func TestALongArgumentBreaksInsideItsBrackets(t *testing.T) {
 			// element to a line the way a Thread literal already did.
 			"a Twine literal",
 			"f xs is\n  xs through bend (l gives (split \":\" l through first else \"\" " +
-				"through strip, split \":\" l through second else \"\" through words))\n\nf [\"a: b\"]\n",
+				"through scour, split \":\" l through second else \"\" through words))\n\nf [\"a: b\"]\n",
 		},
 		{
 			// The same, written with the hole words: the lambda prints as its
 			// body, so the seam is the body's.
 			"a Twine literal under a hole word",
-			"f xs is\n  xs as (split \":\" this through first else \"\" through strip, " +
+			"f xs is\n  xs as (split \":\" this through first else \"\" through scour, " +
 				"split \":\" this through second else \"\" through words)\n\nf [\"a: b\"]\n",
 		},
 		{
@@ -445,5 +491,218 @@ func TestATopLevelDestructuringPrintsAsWritten(t *testing.T) {
 	}
 	if again := fmtOK(t, out); again != out {
 		t.Errorf("not idempotent:\n%s\n%s", out, again)
+	}
+}
+
+// A bracketed ward that outgrows the margin breaks one arm to a line.
+//
+// The block form cannot go in expression position — an arm on an indented
+// following line would close the brackets around it — so a ward inside a lambda
+// used to print on one line however long it got. The choice looked like
+// dropping arms or running past the margin, and it is neither: the bracketed
+// form breaks, and what comes back reads as the ward it was.
+func TestALongBracketedWardBreaks(t *testing.T) {
+	cases := []struct{ name, src string }{
+		{
+			"inside a lambda",
+			"a is [1, 2, 3] | bend (n : ward n (0 : add (mul n 1000) (add (mul n 100) " +
+				"(add (mul n 10) n))) (1 : 7) (_ : 999)) | sum\na\n",
+		},
+		{
+			// The same under a hole word, where the lambda prints as its body
+			// and the ward is what is left holding the brackets.
+			"under a hole word",
+			"a is [1, 2, 3] | bend (n : ward n (0 : \"alpha\") (1 : \"bravo\") " +
+				"(2 : \"charlie\") (3 : \"delta\") (4 : \"echo\") (_ : \"foxtrot\")) | join \",\"\na\n",
+		},
+		{
+			// An arm too long even on a line of its own opens under its own
+			// `gives`, which is what the block form already does with one.
+			"an arm that is long on its own",
+			"a is [1, 2] | bend (n : ward n (0 : add (mul n 100000) (add (mul n 10000) " +
+				"(add (mul n 1000) (add (mul n 100) n)))) (_ : 0)) | sum\na\n",
+		},
+		{
+			"a ward nested in an arm",
+			"a is [1, 2] | bend (n : ward n (0 : ward n (0 : \"zero and zero again, a long arm\") " +
+				"(_ : \"no\")) (_ : \"other things entirely here\")) | join \",\"\na\n",
+		},
+		{
+			// A short one is untouched: the formatter has an opinion about
+			// spelling and none about how much of a decision deserves lines.
+			"a short one stays on its line",
+			"a is [1, 2] | bend (n : ward n (0 : 1) (_ : 2)) | sum\na\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := fmtOK(t, tc.src)
+			for _, line := range strings.Split(out, "\n") {
+				if len(line) > Width {
+					t.Errorf("line runs past the margin:\n%s", out)
+				}
+			}
+			if again := fmtOK(t, out); again != out {
+				t.Errorf("not idempotent:\n%s\n%s", out, again)
+			}
+		})
+	}
+}
+
+// A pipeline stage with no named verb — `xs through (n : ...)`, the lambda
+// standing in the verb's own place — used to print on one line however long it
+// got, because the seam-finding code asked the stage for its arguments and a
+// stage shaped like this has none: the lambda is not an argument to a verb,
+// it *is* the verb. `through bend (n : ...)` already broke correctly, since
+// `bend` gives stageParts a named verb and the lambda a normal argument
+// position; a bare `through (n : ...)` fell through the gap between that case
+// and the ordinary-call one, since a pipeline stage's own breaking code never
+// tried the lambda's own seam.
+func TestABareLambdaStageBreaks(t *testing.T) {
+	src := "f xs is\n  xs through ([inst ..params] gives ward inst " +
+		"(\"snd\" gives Word (first params else \"\")) (\"set\" gives Number 0) " +
+		"(_ gives Number 1))\n\nValue is Word Air | Number Earth\n\nf [\"snd\", \"a\"]\n"
+	out := fmtOK(t, src)
+	for _, line := range strings.Split(out, "\n") {
+		if len(line) > Width {
+			t.Errorf("line runs past the margin:\n%s", out)
+		}
+	}
+	if again := fmtOK(t, out); again != out {
+		t.Errorf("not idempotent:\n%s\n%s", out, again)
+	}
+	// The stage keeps its verb and every arm survives the break.
+	for _, want := range []string{"through", "\"snd\"", "\"set\"", "_"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in the output:\n%s", want, out)
+		}
+	}
+}
+
+// `glimpse` is a different word from `ward`, not a different spelling of it: a
+// glimpse answers a Hold and a ward does not, so printing one as the other
+// would change what the program means. Unlike `is`/`=` there is no style that
+// flips it, and both forms have to come back as they were written.
+func TestGlimpseIsNotPrintedAsWard(t *testing.T) {
+	cases := []struct{ name, src string }{
+		{"inline", "f n is glimpse n (0 gives \"zero\") (1 gives \"one\")\n\nf 3\n"},
+		{"a block of arms", "f n is\n  glimpse n\n    0 gives \"zero\"\n    1 gives \"one\"\n\nf 3\n"},
+		{"inside a lambda", "a is [1, 2] | bend (n : glimpse n (0 gives 1)) | len\na\n"},
+		{"a ward inside a glimpse", "f n is glimpse n (0 gives ward n (0 gives 1) (_ gives 2))\n\nf 0\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			out := fmtOK(t, tc.src)
+			if !strings.Contains(out, "glimpse") {
+				t.Errorf("the glimpse came back as something else:\n%s", out)
+			}
+			if again := fmtOK(t, out); again != out {
+				t.Errorf("not idempotent:\n%s\n%s", out, again)
+			}
+		})
+	}
+	// And a plain ward is still a ward, so the two are told apart rather than
+	// one of them swallowing the other.
+	out := fmtOK(t, "f n is ward n (0 gives 1) (_ gives 2)\n\nf 0\n")
+	if strings.Contains(out, "glimpse") {
+		t.Errorf("a ward came back as a glimpse:\n%s", out)
+	}
+}
+
+// A ward is read as a table, so the `gives` line up in one column and the
+// bodies start where the eye already is. These are the rules about when they
+// do not.
+func TestAWardLinesUpItsArms(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{
+			"the patterns are padded to the widest",
+			"f n is\n  ward n\n    0 : \"zero\"\n    117 : \"many\"\n    _ : \"other\"\n\nf 1\n",
+			"f n is\n  ward n\n    0   gives \"zero\"\n    117 gives \"many\"\n    _   gives \"other\"\n\nf 1\n",
+		},
+		{
+			// One pattern far wider than the rest would push every short arm's
+			// body out to meet it, so the run splits and each part lines up
+			// among its own.
+			"a pattern too wide to line up with starts a run of its own",
+			"f n is\n  ward n\n    0 : 1\n    1 : 2\n    (Held (a, b), Held c) : 3\n    _ : 4\n\nf 1\n",
+			"f n is\n  ward n\n    0 gives 1\n    1 gives 2\n    (Held (a, b), Held c) gives 3\n    _ gives 4\n\nf 1\n",
+		},
+		{
+			// A comment between two arms is a divider the author wrote, and
+			// lining up across it would join what they separated.
+			"a comment ends the run above it",
+			"f n is\n  ward n\n    0 : 1\n    117 : 2\n    # and the rest\n    2 : 3\n    _ : 4\n\nf 1\n",
+			"f n is\n  ward n\n    0   gives 1\n    117 gives 2\n    # and the rest\n    2 gives 3\n    _ gives 4\n\nf 1\n",
+		},
+		{
+			// A one-line ward is one line: padding inside it is noise rather
+			// than a column, since there is nothing above or below to line up
+			// with.
+			"a bracketed ward on one line is not padded",
+			"f n is ward n (0 : 1) (117 : 2) (_ : 3)\n\nf 1\n",
+			"f n is ward n (0 gives 1) (117 gives 2) (_ gives 3)\n\nf 1\n",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fmtOK(t, tc.src)
+			if got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if again := fmtOK(t, got); again != got {
+				t.Errorf("not idempotent:\n%s\n%s", got, again)
+			}
+		})
+	}
+}
+
+// The bracketed form breaks into lines too, and lines up the same way.
+func TestABrokenBracketedWardLinesUp(t *testing.T) {
+	src := "a is [1, 2, 3] | bend (n : ward n (0 : \"alpha\") (117 : \"bravo\") " +
+		"(2 : \"charlie\") (3 : \"delta\") (4 : \"echo\") (_ : \"foxtrot\")) | join \",\"\na\n"
+	out := fmtOK(t, src)
+	if !strings.Contains(out, "(0   gives \"alpha\")") {
+		t.Errorf("expected the arms lined up:\n%s", out)
+	}
+	if again := fmtOK(t, out); again != out {
+		t.Errorf("not idempotent:\n%s\n%s", out, again)
+	}
+}
+
+// A guard round-trips, in both spellings and in all three places a ward or a
+// clause can carry one.
+func TestAGuardRoundTrips(t *testing.T) {
+	cases := []struct{ name, src, want string }{
+		{"on a clause",
+			"f n where gt 0 n is 1\nf _ is 0\n\nf 1\n",
+			"f n where gt 0 n is 1\nf _ is 0\n\nf 1\n"},
+		{"on a block ward arm",
+			"f n is\n  ward n\n    x where gt 3 x : 1\n    _ : 0\n\nf 1\n",
+			"f n is\n  ward n\n    x where gt 3 x gives 1\n    _ gives 0\n\nf 1\n"},
+		{"on a bracketed arm",
+			"f n is ward n (x where gt 3 x : 1) (_ : 0)\n\nf 1\n",
+			"f n is ward n (x where gt 3 x gives 1) (_ gives 0)\n\nf 1\n"},
+		{"a pipeline in a guard keeps its brackets",
+			"f n where (n | mod 2 | eq 0) is 1\nf _ is 0\n\nf 1\n",
+			"f n where (n through mod 2 through eq 0) is 1\nf _ is 0\n\nf 1\n"},
+		{
+			// What lines up is everything before the `gives`, guard included —
+			// so a guarded arm beside a bare one is usually too far apart to
+			// line up with, and the run splits rather than dragging the short
+			// arms out.
+			"the guard counts towards what lines up",
+			"f n is\n  ward n\n    x where gt 3 x : 1\n    117 : 2\n    _ : 0\n\nf 1\n",
+			"f n is\n  ward n\n    x where gt 3 x gives 1\n    117 gives 2\n    _   gives 0\n\nf 1\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := fmtOK(t, tc.src)
+			if got != tc.want {
+				t.Errorf("got:\n%s\nwant:\n%s", got, tc.want)
+			}
+			if again := fmtOK(t, got); again != got {
+				t.Errorf("not idempotent:\n%s\n%s", got, again)
+			}
+		})
 	}
 }

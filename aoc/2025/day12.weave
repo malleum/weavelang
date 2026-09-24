@@ -1,0 +1,149 @@
+# Advent of Code 2025, day 12: do the listed presents fit inside the region
+# under each tree? Shapes may be turned and flipped, may not overlap, and need
+# not fill the space.
+#
+# The search is a backtrack over cells in reading order. At the first cell not
+# yet decided, either some present covers it or it stays empty for good. That
+# is what keeps the branching down: a present covering the cell must have its
+# own first cell — first in the same reading order — sitting exactly there, so
+# each orientation offers one placement rather than one per square it has.
+records is Source through lines through sift (neq "" this)
+
+# A region line is the only one carrying an `x`, as in `12x5:`.
+isRegion l is contains "x" l
+
+shapeLines is records through sift (l gives not (isRegion l))
+
+# A shape is a header line and the rows under it, which is what `cleave` cuts.
+byShape is shapeLines through cleave (ends ":")
+
+kinds is len byShape
+
+rowsOf i is nth i byShape else [] through drop 1
+
+cellsOf i is
+  rowsOf i
+    through enum
+    through spill ((r, row) gives marks "#" row as (c gives knot r c))
+
+# `turns` anchors each orientation on its first cell in reading order, which is
+# what makes a placement a single offset rather than a search.
+orients i is turns (cellsOf i)
+
+# Worked out once: the shapes never change from region to region.
+allOrients is under kinds as orients
+
+areas is under kinds as (i gives len (cellsOf i))
+
+# ------------------------------------------------- an orientation as numbers
+#
+# A present is three rows tall at most, and anchoring left no cell above its
+# first row. So an orientation is three row patterns, how far left of the anchor
+# its leftmost cell sits, and how wide it is — all numbers, worked out once,
+# which is what lets the search below carry a board without ever building one.
+colsOf o is o as col
+
+rowPattern o dr lo is
+  o
+    through sift (k gives eq dr (row k))
+    as (k gives shl (sub (col k) lo) 1)
+    through braid bor 0
+
+shaped o is
+  weave lo is low (colsOf o) else 0
+  weave wide is sub (high (colsOf o) else 0) lo
+  (rowPattern o 0 lo, rowPattern o 1 lo, rowPattern o 2 lo, lo, wide)
+
+# Grouped by kind rather than flattened into one list of placements, so a kind
+# already spent is refused once instead of once per orientation. That is the
+# cheapest thing in the search and it is done the most often.
+placements is under kinds as (this, nth this allOrients else [] as shaped)
+
+# --------------------------------------------------------------- the regions
+# `12x5: 1 2 3` is five numbers in a row: the two dimensions and then the wants.
+regionOf l is
+  weave ns is earths l
+  (nth 0 ns else 0, nth 1 ns else 0, drop 2 ns)
+
+regions is records through sift isRegion as regionOf
+
+# ------------------------------------------------------- what is left to place
+#
+# The counts live in one number, a byte a present, so that spending one is
+# arithmetic rather than a fresh Thread on every placement. Seven kinds of
+# present of at most 255 each is more than any puzzle asks for, and it is what
+# keeps a search of fifteen million placements from allocating fifteen million
+# of anything.
+slot si is mul 8 si
+
+held counts si is band 255 (shr (slot si) counts)
+
+spend counts si is sub counts (shl (slot si) 1)
+
+packed want is
+  want through enum through braid (n (i, v) gives bor n (shl (slot i) v)) 0
+
+need counts is
+  counts through enum as ((i, v) gives mul v (nth i areas else 0)) through sum
+
+# ------------------------------------------------------------------ the search
+#
+# The board is never built either. The sweep runs in reading order and a present
+# is three rows tall at most, so the only occupancy it can still reach is the
+# row it is on and the two below: `m0`, `m1` and `m2` are those three rows as
+# bitmasks, and stepping off the end of a row drops the one behind. Regions may
+# be any height and up to sixty-two columns wide.
+#
+# `r` and `c` are the first cell not yet decided and `holes` is how many cells
+# may still be left empty — the region's area less what the presents will cover.
+# Running out of those is what stops the search wandering: without it every
+# subset of empty cells is its own branch.
+fit w h m0 m1 m2 r c counts holes is
+  ward counts
+    0 gives Light
+    _ where lt 0 holes gives Shadow
+    _ where gte h r    gives Shadow
+    _ where gte w c    gives fit w h m1 m2 0 (add r 1) 0 counts holes
+    _ where neq 0 (band m0 (shl c 1)) gives
+      fit w h m0 m1 m2 r (add c 1) counts holes
+    _ where tryHere w h m0 m1 m2 r c counts holes gives Light
+    _ gives fit w h m0 m1 m2 r (add c 1) counts (sub holes 1)
+
+tryHere w h m0 m1 m2 r c counts holes is
+  placements
+    through any
+      ((si, os) gives
+        (pick (gt 0 (held counts si))
+          (os through any (o gives attempt w h m0 m1 m2 r c counts holes si o))
+          Shadow))
+
+# Every reason to refuse, one to a line and in the order they are cheapest to
+# find. `and` and `or` are verbs, so they take both sides whether or not the
+# first settled it; a guard apiece is what stops a placement paying for the
+# bounds it already failed. `base` is where the leftmost column lands, and may
+# be off the board to the left — a shift nobody should be asked to work out.
+attempt w h m0 m1 m2 r c counts holes si o is
+  ward o
+    (_, _, _, lo, _) where lt 0 (add c lo) gives Shadow
+    (_, _, _, lo, wide) where gte w (add (add c lo) wide)   gives Shadow
+    (_, p1, _, _, _) where and (neq 0 p1) (gte h (add r 1)) gives Shadow
+    (_, _, p2, _, _) where and (neq 0 p2) (gte h (add r 2)) gives Shadow
+    (p0, p1, p2, lo, _) gives
+      lay w h m0 m1 m2 r c counts holes si (add c lo) p0 p1 p2
+
+lay w h m0 m1 m2 r c counts holes si base p0 p1 p2 is
+  weave s0 is shl base p0
+  weave s1 is shl base p1
+  weave s2 is shl base p2
+  pick (eq 0 (bor (bor (band m0 s0) (band m1 s1)) (band m2 s2)))
+    (fit w h (bor m0 s0) (bor m1 s1) (bor m2 s2) r (add c 1) (spend counts si)
+      holes)
+    Shadow
+
+part1 is
+  regions
+    through count
+      ((w, h, want) gives
+        fit w h 0 0 0 0 0 (packed want) (sub (mul w h) (need want)))
+
+[part1] as air through join "\n"

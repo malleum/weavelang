@@ -83,6 +83,9 @@ func declRefs(d *ast.Decl, byName map[string]*ast.Decl) []string {
 		for _, p := range cl.Params {
 			ast.BindPatternVars(p, bound)
 		}
+		if cl.Guard != nil {
+			ast.FreeVars(cl.Guard, bound, free)
+		}
 		ast.FreeVars(cl.Body, bound, free)
 	}
 

@@ -70,9 +70,9 @@ clumps step [1] as air through join " "`,
 func TestClumpsFindsTheRegionsOfAGrid(t *testing.T) {
 	const src = `grid is Source through pattern
 
-filled is knots grid where (k gives cell grid k | otherwise '.' | eq '#') through circle
+filled is knots grid | sift (k gives cell grid k | otherwise '.' | eq '#') through circle
 
-step p is around4 grid p where (member filled this)
+step p is around4 grid p | sift (member filled this)
 
 regions is clumps step (members filled)
 

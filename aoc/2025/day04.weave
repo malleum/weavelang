@@ -1,0 +1,26 @@
+# Advent of Code 2025, day 4: rolls of paper on a grid. A roll is reachable
+# when fewer than four of its eight neighbours are rolls.
+#
+# Part two removes every reachable roll, then looks again, until nothing more
+# can be taken. Each round is a whole pass over the sheet, which is enough here
+# and says what it means; a worklist would be faster and much less clear.
+sheet is Source through pattern
+
+roll g k is cell g k else '.' through eq '@'
+
+reachable g k is and (roll g k) (lt 4 (nb8 g k through count (eq '@')))
+
+loose g is knots g through sift (reachable g)
+
+part1 is loose sheet through len
+
+# One round: every reachable roll taken away at once, and `settle` runs the
+# rounds until one takes nothing. What is left is the sheet that cannot erode
+# any further, so the answer is what went missing between the two.
+erode g is loose g through braid (place this that '.') g
+
+rolls g is cells g through count (eq '@')
+
+part2 is sub (rolls sheet) (rolls (settle erode sheet))
+
+[part1 part2] as air through join "\n"

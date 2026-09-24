@@ -1,0 +1,25 @@
+# Advent of Code 2015, day 8: Matchsticks.
+#
+# Walk the characters of a literal: each escape is several characters of code
+# and one in memory. The quotes at either end are two characters of code and
+# none in memory.
+
+decoded ['\\' '\\' ..rest] is inc (decoded rest)
+decoded ['\\' '"' ..rest] is inc (decoded rest)
+decoded ['\\' 'x' _ _ ..rest] is inc (decoded rest)
+decoded [_ ..rest] is inc (decoded rest)
+decoded [] is 0
+
+memory line is sub (decoded (fires line)) 2
+
+# Going the other way, every quote and backslash gains a backslash, and the
+# whole thing gains a pair of quotes.
+growth line is fires line through count (has this (fires "\"\\")) through add 2
+
+literals is Source through lines
+
+part1 is literals as (l gives sub (len l) (memory l)) through sum
+
+part2 is literals as growth through sum
+
+[part1 part2] as air through join "\n"

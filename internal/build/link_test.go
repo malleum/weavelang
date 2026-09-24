@@ -90,7 +90,7 @@ walk es l made is
 done is walk edges (link (span 0 5)) 0
 
 ward done
-  (l, made) : join " " [air made, air (clumped l | bend len | sort | rev)]
+  (l, made) : join " " [air made, air (clumped l | bend len | sort | unwind)]
 `
 	if got := strings.TrimRight(compileAndRun(t, "kruskal.weave", src, ""), "\n"); got != "4 [4 2]" {
 		t.Errorf("got %q, want %q", got, "4 [4 2]")

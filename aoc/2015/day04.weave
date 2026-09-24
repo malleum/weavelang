@@ -1,0 +1,18 @@
+# Advent of Code 2015, day 4: The Ideal Stocking Stuffer.
+#
+# A coin is a number that, after the key, hashes to enough leading zeros. The
+# search tries each number in turn until one does.
+
+key is Source through scour
+
+mines zeros n is
+  key through weld (air n) through md5 through starts (repeat zeros "0")
+
+coin zeros n is pick (mines zeros n) n (coin zeros (inc n))
+
+part1 is coin 5 1
+
+# Six zeros start with five, so the search picks up where the first left off.
+part2 is coin 6 part1
+
+[part1 part2] as air through join "\n"

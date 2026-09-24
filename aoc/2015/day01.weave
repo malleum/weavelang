@@ -1,0 +1,19 @@
+# Advent of Code 2015, day 1: Not Quite Lisp.
+#
+# `(` is a floor up and `)` a floor down, so the directions are a Thread of
+# steps and where they end is their sum.
+
+step '(' is 1
+step ')' is neg 1
+step _ is 0
+
+steps is Source through fires as step
+
+part1 is steps through sum
+
+# The floors he stands on, starting from the ground: with the ground in front,
+# the place of each floor in the Thread is the position of the step that took
+# him there. A list that never reaches the basement answers 0.
+part2 is steps through priors add 0 through seekidx (eq (neg 1)) else 0
+
+[part1 part2] as air through join "\n"

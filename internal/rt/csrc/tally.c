@@ -4,10 +4,10 @@
 // every heap profiler sees the same thing — one 1 MB `malloc`, charged to
 // whichever call happened to exhaust the previous chunk, and nothing at all
 // about the thousands of objects that then went into it. On Advent of Code 2024
-// day 22 that call is `wp_rev`, and massif duly reports 131 MB of live memory
-// under `rev`, which reads as a leak in a function that allocates one array and
-// hands it straight back. It is not a leak and it is not `rev`; it is 125
-// chunks that `rev` happened to ask for first.
+// day 22 that call is `wp_unwind`, and massif duly reports 131 MB of live memory
+// under `unwind`, which reads as a leak in a function that allocates one array and
+// hands it straight back. It is not a leak and it is not `unwind`; it is 125
+// chunks that `unwind` happened to ask for first.
 //
 // So the arena keeps its own books instead. Every live block is recorded
 // against the `file:line` that asked for it — the two entry points are macros

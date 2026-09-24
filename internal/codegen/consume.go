@@ -108,22 +108,73 @@ func anyOf(bs []bool) bool {
 	return false
 }
 
-// namedInEveryClause reports whether parameter i is bound to a plain name, or
-// ignored, in every clause. A destructuring pattern is refused: `f [x ..rest]`
-// binds `rest` to a window on the argument's own array, and handing that back
-// would be a second way to see storage the caller has given up.
+// namedInEveryClause reports whether parameter i can be consumed: bound to a
+// plain name, ignored, or matched by a pattern that cannot hand back a view of
+// the argument's own storage.
+//
+// The rule that matters is the last one, and it is narrower than "no pattern".
+// What must not happen is a clause handing back a *window* on the array the
+// caller has given up — `f [x ..rest]` binds `rest` to exactly that. But a
+// pattern with no rest in it binds no window: `f []` binds nothing at all, and
+// `f [a b]` binds two elements, which are values copied out of the array rather
+// than views onto it. Neither is a second way to reach the storage.
+//
+// Refusing those cost more than it sounds. A helper written with a base case —
+//
+//	bump i [] is []
+//	bump i xs is mend i 1 xs
+//
+// lost consumption for the whole function because of the first line, and a loop
+// calling it copied the whole Thread every turn: 462 ms and 921 MB against
+// 1.6 ms and 10 MB once the base case is allowed.
 func namedInEveryClause(d *ast.Decl, i int) bool {
 	for _, cl := range d.Clauses {
 		if i >= len(cl.Params) {
 			return false
 		}
-		switch cl.Params[i].(type) {
+		switch p := cl.Params[i].(type) {
 		case *ast.PVar, *ast.PWild:
 		default:
-			return false
+			if bindsAWindow(p) {
+				return false
+			}
 		}
 	}
 	return true
+}
+
+// bindsAWindow reports whether a pattern binds a name to part of the value's own
+// storage rather than to a value copied out of it. Only a rest pattern does —
+// `[x ..rest]` hands `rest` a Thread over the same array — and it counts however
+// deep it is nested.
+func bindsAWindow(p ast.Pattern) bool {
+	found := false
+	var walk func(ast.Pattern)
+	walk = func(p ast.Pattern) {
+		if found || p == nil {
+			return
+		}
+		switch p := p.(type) {
+		case *ast.PThread:
+			if p.Rest != nil {
+				found = true
+				return
+			}
+			for _, e := range p.Elems {
+				walk(e)
+			}
+		case *ast.PTwine:
+			for _, e := range p.Elems {
+				walk(e)
+			}
+		case *ast.PCtor:
+			for _, a := range p.Args {
+				walk(a)
+			}
+		}
+	}
+	walk(p)
+	return found
 }
 
 // resultCon names the collection a definition hands back, or "" when its result
@@ -170,7 +221,12 @@ func (g *gen) paramIsConsumed(d *ast.Decl, i int, con string) bool {
 			continue // `_`: the clause cannot reach it at all
 		}
 		v := &visitor{g: g, con: con, name: p.Name, kind: kind, fold: true, twineAt: -1}
+		if cl.Guard != nil && !v.walk(cl.Guard, false) {
+			g.whyCopied(v, "`%s` copies `%s` rather than taking it over from its caller", d.Name, p.Name)
+			return false
+		}
 		if !v.walk(cl.Body, true) {
+			g.whyCopied(v, "`%s` copies `%s` rather than taking it over from its caller", d.Name, p.Name)
 			return false
 		}
 		updated = updated || v.updated
@@ -183,7 +239,7 @@ func (g *gen) paramIsConsumed(d *ast.Decl, i int, con string) bool {
 
 // isMoveOf reports whether e is a call that consumes the traced collection and
 // hands back a collection of the same type — the call-boundary counterpart of
-// `set g k v`.
+// `place g k v`.
 func (v *visitor) isMoveOf(e ast.Expr) bool {
 	if v.g == nil {
 		return false

@@ -1,0 +1,25 @@
+# Advent of Code 2015, day 20: Infinite Elves and Infinite Houses.
+#
+# A sieve: every elf walks its street once, adding its presents to each house
+# it calls at, and the answer is the first house with enough.
+#
+# No house past wanted / 10 has to be looked at, because house n gets at least
+# 10 n from elf n alone (11 n in part two, where elf n still calls at house n).
+
+wanted is Source through scour through earth else 0
+
+limit is div wanted 10
+
+# Elf e leaves `per` presents for each unit of its number, at e, 2e, 3e, … and
+# stops after `stops` houses.
+deliver per stops houses e is
+  span 1 (min stops (div limit e))
+    through braid (h k gives twist (mul k e) (add (mul per e)) h) houses
+
+lowest per stops is
+  span 1 limit
+    through braid (deliver per stops) (copies (inc limit) 0)
+    through seekidx (gte wanted)
+    else 0
+
+[lowest 10 limit, lowest 11 50] as air through join "\n"

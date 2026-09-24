@@ -1,15 +1,15 @@
 # AoC 2024 day 1: total distance between two sorted columns, then a similarity
 # score weighting each left id by how often it appears on the right.
-rows is Source | lines | sift (l : gt 0 (len l)) | bend earths
+readings is Source through lines through sift (l gives gt 0 (len l)) as earths
 
-left is rows | bend (r : r | first | otherwise 0) | sort
+left is readings as (this through first else 0) through sort
 
-right is rows | bend (r : r | drop 1 | first | otherwise 0) | sort
+right is readings as (this through drop 1 through first else 0) through sort
 
-part1 is zipwith (a b : abs (sub a b)) left right | sum
+part1 is meld (a b gives abs (sub a b)) left right through sum
 
-counts is right | freq
+counts is right through freq
 
-part2 is left | bend (a : mul a (get counts a | otherwise 0)) | sum
+part2 is left as (a gives mul a (get counts a else 0)) through sum
 
-[part1, part2] | bend air | join "\n"
+[part1 part2] as air through join "\n"

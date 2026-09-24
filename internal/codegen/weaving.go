@@ -40,7 +40,7 @@ func (g *gen) splittableWeaving(e ast.Expr, sc *scope) bool {
 			return isWeaving
 		}
 		if v, ok := n.Fn.(*ast.Var); ok && v.Name == "pick" && len(n.Args) == 3 {
-			if _, shadowed := sc.lookup(v.Name); shadowed {
+			if !g.isVerb(v.Name, sc) {
 				return false
 			}
 			return g.splittableWeaving(n.Args[1], sc) && g.splittableWeaving(n.Args[2], sc)

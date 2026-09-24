@@ -31,8 +31,11 @@ holds. That is the call you would have made by hand, and it survives a
 definition that never finishes: a loop that times out still shows what its first
 step held.
 
-A definition that runs out of time shows **`⧖`**, and one that asks for more
-memory than `memory_mb` shows **`⊘`**. Neither is a value. The rest of the file
+A definition that runs out of time shows **`⧖`**, one that asks for more memory
+than `memory_mb` shows **`⊘`**, and one that *crashes* shows **`⊠`** — nearly
+always a recursion with no base case that is not tail-recursive, so it runs the
+C stack out rather than looping for ever. None of the three is a value. The rest
+of the file
 is traced without it, so one slow part two costs its own ghost text and nobody
 else's — the compiler does that itself, which is why this plugin no longer kills
 `weave trace` and throws away everything it had said.

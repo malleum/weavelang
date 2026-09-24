@@ -1,0 +1,21 @@
+# Advent of Code 2015, day 2: I Was Told There Would Be No Math.
+#
+# A present is three numbers, and its paper is the surface area plus the
+# smallest side again as slack.
+
+presents is Source through lines as earths
+
+paper [l w h] is
+  weave sides is [mul l w, mul w h, mul h l]
+  add (mul 2 (sum sides)) (low sides else 0)
+paper _ is 0
+
+# The ribbon goes round the two shortest edges, and the bow is the volume.
+ribbon sizes is
+  add (mul 2 (sizes through sort through take 2 through sum)) (prod sizes)
+
+part1 is presents as paper through sum
+
+part2 is presents as ribbon through sum
+
+[part1 part2] as air through join "\n"

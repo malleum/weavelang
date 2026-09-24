@@ -16,7 +16,7 @@ func TestEveryEqTypeReallyCompares(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"two grids that differ", `eq ("ab\ncd" | pattern) ("ab\ncx" | pattern)`, "Shadow"},
 		{"two grids that agree", `eq ("ab\ncd" | pattern) ("ab\ncd" | pattern)`, "Light"},
-		{"a grid against itself changed", `g is "ab" | pattern` + "\n" + `eq g (set g (knot 0 0) 'z')`, "Shadow"},
+		{"a grid against itself changed", `g is "ab" | pattern` + "\n" + `eq g (place g (knot 0 0) 'z')`, "Shadow"},
 		{"a shorter grid is not the longer one", `eq ("ab" | pattern) ("ab\nab" | pattern)`, "Shadow"},
 		{"grids as Circle members", `["ab" | pattern, "ab" | pattern, "cd" | pattern] | circle | len`, "2"},
 
@@ -55,7 +55,7 @@ func TestSettleStopsWhenNothingChanges(t *testing.T) {
 			// compared equal whatever they held.
 			"over a grid: the rounds run until one takes nothing",
 			`g is "..#..\n.###.\n..#.." | pattern` + "\n" +
-				`thin p is knots p | braid (q k gives pick (lt 3 (nb4 p k | count (eq '#'))) (set q k '.') q) p` + "\n" +
+				`thin p is knots p | braid (q k gives pick (lt 3 (nb4 p k | count (eq '#'))) (place q k '.') q) p` + "\n" +
 				`settle thin g | cells | count (eq '#')`,
 			"0",
 		},

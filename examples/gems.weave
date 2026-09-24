@@ -1,0 +1,62 @@
+# A turn-based gem hunt: walk the `@` with the arrows, collect every `*`, and the
+# game ends when the last one is yours. `parley` waits for a key, so nothing
+# happens until you press one — which is what makes a puzzle a puzzle.
+daes daemar
+
+plan is
+  ["#########"
+   "#@..*...#"
+   "#.###.#.#"
+   "#...*.#.#"
+   "#.#####.#"
+   "#....*..#"
+   "#########"]
+
+maze is plan through join "\n" through pattern
+
+# Where you are, and which gems you have picked up.
+Walk is Walk Knot (Circle Knot)
+
+wall k is eq (cell maze k else '#') '#'
+
+gem k is eq (cell maze k else '.') '*'
+
+toward k key is
+  ward key
+    Up    gives knot (sub (row k) 1) (col k)
+    Down  gives knot (add (row k) 1) (col k)
+    Left  gives knot (row k) (sub (col k) 1)
+    Right gives knot (row k) (add (col k) 1)
+    _     gives k
+
+gems is maze through knots through sift gem through circle
+
+step (Walk you got) key is
+  weave next is toward you key
+  weave here is pick (wall next) you next
+  weave taken is pick (gem here) (insert got here) got
+  ward key
+    Escape gives Gentled "you gave up"
+    _      gives
+      weave done is eq (len taken) (len gems)
+      ward done
+        Light  gives Gentled "you got them all"
+        Shadow gives Woven (Walk here taken)
+
+look (Walk you got) k is
+  ward eq k you
+    Light  gives paint '@' (Bright Yellow)
+    Shadow gives
+      weave loose is and (gem k) (not (member got k))
+      ward loose
+        Light  gives paint '*' (Bright Cyan)
+        Shadow gives
+          ward wall k
+            Light  gives paint '#' Blue
+            Shadow gives paint ' ' Plain
+
+(height, breadth) is shape maze
+
+draw w is warp (look w this) height breadth
+
+parley step draw (Walk (knot 1 1) (circle []))

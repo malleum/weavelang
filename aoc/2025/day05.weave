@@ -1,0 +1,19 @@
+# Advent of Code 2025, day 5: inclusive ranges of fresh ingredient IDs, then a
+# list of IDs to test against them.
+#
+# Part two wants how many IDs the ranges call fresh altogether, and the ranges
+# overlap, so they have to be merged before their widths mean anything — which
+# is `mesh`, and then the widths add up.
+parts is Source through blocks
+
+ranges is parts through first else "" through spans
+
+wanted is parts through second else "" through earths
+
+fresh n is ranges through any (holding this n)
+
+part1 is wanted through count fresh
+
+part2 is ranges through mesh as width through sum
+
+[part1 part2] as air through join "\n"

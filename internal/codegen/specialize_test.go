@@ -20,7 +20,7 @@ func TestPrimitivesAreSpecialised(t *testing.T) {
 		{"earth comparison", "gt 1 2", "w_gt_e", "wp_gt"},
 		{"water comparison", "lt 1.5 2.5", "w_lt_w", "wp_lt"},
 		{"spark comparison", "eq 'a' 'b'", "w_eq_f", "wp_eq"},
-		{"spirit logic", "and Light Shadow", "w_and_s", "wp_and"},
+		{"spirit logic", "not Light", "w_not_s", "wp_not"},
 		{"even", "even 4", "w_even_e", "wp_even"},
 	}
 

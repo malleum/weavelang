@@ -9,7 +9,7 @@
 // grammar rather than by tracking tokens itself, since a block is exactly the
 // position where `$._indent` is a valid symbol.
 
-const PARTICLES = ['|', 'where', 'as', 'through', 'else', 'failing'];
+const PARTICLES = ['|', 'as', 'through', 'else', 'failing'];
 
 module.exports = grammar({
   name: 'weave',
@@ -59,12 +59,24 @@ module.exports = grammar({
     // readings are explored and the one that parses wins. When both parse,
     // `application`'s dynamic -1 gives the arm.
     [$._ward_inline],
+    // A `(` after a ward's subject is either one more argument to that subject
+    // or the first inline arm, and the subject's own juxtaposition is where
+    // the two part company. `application` settles that with `prec.left`, which
+    // takes the reduce and loses the block form for good — so the ward's
+    // subject gets its own copy of the rule, without the associativity, and
+    // this is where both readings are kept. Confining it to that copy is what
+    // keeps the split off every other run of atoms in the file: declaring the
+    // conflict on `application` itself parses the same programs and halves the
+    // parser's throughput.
+    [$._ward_app_or_atom, $._ward_application],
+    [$._ward_application],
   ],
 
   rules: {
     source_file: $ => repeat($._top_level),
 
     _top_level: $ => choice(
+      $.use,
       $.signature,
       $.type_declaration,
       $.definition,
@@ -72,6 +84,15 @@ module.exports = grammar({
     ),
 
     // ------------------------------------------------------------ top level
+
+    // `daes daemar` brings a built-in module's vocabulary into the file. Not an
+    // import of Weave code: there is no path, and what may be named is a fixed
+    // list the compiler holds.
+    use: $ => seq(
+      'daes',
+      field('name', $.identifier),
+      $._newline,
+    ),
 
     // `name :: Thread a -> Earth`
     signature: $ => seq(
@@ -87,12 +108,22 @@ module.exports = grammar({
     definition: $ => seq(
       choice(
         seq(
-          optional('remember'),
+          // `remember` and `glimpse` both mark the definition rather than one
+          // clause, they answer different questions, and either order reads,
+          // so both may be written and neither implies the other. Spelled out
+          // rather than repeated so that a leading `glimpse` — which is also
+          // how a ward starts — is still told apart by the lookahead the
+          // conflicts above already buy for a definition.
+          optional(choice(
+            seq('remember', optional('glimpse')),
+            seq('glimpse', optional('remember')),
+          )),
           field('name', $.identifier),
           field('parameters', repeat($._pattern_atom)),
         ),
         field('pattern', $._destructuring),
       ),
+      optional($.guard),
       $._is,
       field('body', $._body),
     ),
@@ -100,7 +131,13 @@ module.exports = grammar({
     // The program's final bare expression: what it prints. Dynamically the
     // weakest top-level reading, so a line that could pass for one but has an
     // `is` in it is read as the declaration it is.
-    output: $ => prec.dynamic(-1, seq($._expression, $._newline)),
+    output: $ => prec.dynamic(-1, choice(
+      seq($._expression, $._newline),
+      // A ward whose arms are laid out under it is an expression like any
+      // other, and a program may end with one. It carries its own dedent
+      // instead of a newline, which is why it has to be said here.
+      alias($._ward_block, $.ward),
+    )),
 
     // `Direction is North | South | East | West`
     type_declaration: $ => seq(
@@ -130,6 +167,11 @@ module.exports = grammar({
     _body: $ => choice(
       seq($._expression, $._newline),
       seq($._indent, $._block, $._dedent),
+      // A block-form ward written on the `is` line itself, with its arms
+      // indented under it. It ends with its own dedent and has no newline
+      // after it, so it is not the shape the first alternative describes —
+      // the same reason `_block` has to spell it out separately.
+      alias($._ward_block, $.ward),
     ),
 
     // A ward ends with its own dedent, so it needs no newline after it; every
@@ -264,22 +306,62 @@ module.exports = grammar({
     // see `_indent` there and the inline form must not, so exactly one of the
     // two GLR branches can finish, and the scanner decides which by whether the
     // next line is indented. Nothing here needs a precedence.
-    _ward_block: $ => seq(
-      'ward',
-      field('subject', $._expression),
+    // `glimpse` is `ward` that answers a Hold. It parses identically — only
+    // what the arms mean differs, and that is the compiler's business — so
+    // both keywords open both forms.
+    // The dynamic weight is the other half of the split above, and it is what
+    // decides the cases where *both* readings run to the end of the file
+    // rather than one dying. Without it the inline reading wins those, because
+    // dynamic precedence is summed over a whole parse and the inline reading
+    // of a block ward swallows the arms as arguments of one long application,
+    // which is fewer `application` nodes at -1 each than the block reading's
+    // properly nested ones. Weighting the block form says outright which is
+    // meant: an indented block under a `ward` is a ward's arms.
+    _ward_block: $ => prec.dynamic(2, seq(
+      choice('ward', 'glimpse'),
+      field('subject', $._ward_subject),
       $._indent,
       repeat1($.ward_arm),
       $._dedent,
-    ),
+    )),
 
     _ward_inline: $ => seq(
-      'ward',
-      field('subject', $._application_or_atom),
+      choice('ward', 'glimpse'),
+      field('subject', $._ward_app_or_atom),
       repeat1($.ward_arm_inline),
     ),
 
+    // The ward's subject, which is `_expression` with one rule swapped: the
+    // juxtaposition directly under the `ward` is `_ward_application` rather
+    // than `application`, so the choice between another argument and the first
+    // arm is made in states no other expression reaches. Everything nested
+    // inside an atom — the body of a group, a pipeline's stages — is ordinary
+    // expression again, and parses at ordinary speed.
+    _ward_subject: $ => choice(
+      alias($._ward_pipeline, $.pipeline),
+      $.inline_let,
+      $._ward_app_or_atom,
+    ),
+
+    // A pipeline in subject position has to be ward-flavoured too, or its own
+    // first stage puts the ordinary `application` back in the state this was
+    // written to keep it out of.
+    _ward_pipeline: $ => prec.left(seq(
+      $._ward_subject,
+      field('particle', choice(...PARTICLES)),
+      $._application_or_atom,
+    )),
+
+    _ward_app_or_atom: $ => choice(alias($._ward_application, $.application), $._atom),
+
+    _ward_application: $ => prec.dynamic(-1, seq(
+      field('function', $._atom),
+      field('arguments', repeat1($._atom)),
+    )),
+
     ward_arm: $ => seq(
       field('pattern', $._pattern),
+      optional($.guard),
       choice(':', 'gives'),
       field('body', $._body),
     ),
@@ -287,10 +369,16 @@ module.exports = grammar({
     ward_arm_inline: $ => seq(
       '(',
       field('pattern', $._pattern),
+      optional($.guard),
       choice(':', 'gives'),
       field('body', $._expression),
       ')',
     ),
+
+    // The `where` a clause or an arm may carry: a pattern says what shape the
+    // argument has, and a guard says what has to be true of it. One
+    // application, so that the `is` or the `gives` after it is still findable.
+    guard: $ => seq('where', field('condition', $._application_or_atom)),
 
     inline_let: $ => prec.right(seq(
       choice('weave', 'channel'),

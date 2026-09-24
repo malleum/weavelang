@@ -1,0 +1,27 @@
+# Advent of Code 2025, day 3: from each bank of digits, turn on exactly k of
+# them — keeping their order — to make the largest number you can.
+#
+# Greedy, left to right: to fill the first of k remaining slots you may take any
+# digit early enough to leave k-1 behind it, so take the largest of those, and
+# the leftmost of equals. That is the classic "maximum subsequence of length k",
+# and it beats trying combinations, of which there are far too many for twelve.
+banks is
+  Source
+    through lines
+    through sift (neq "" this)
+    as (fires this through glean digit)
+
+# The best k digits of xs, in order, as a number.
+best 0 xs is 0
+best k xs is
+  weave room is sub (len xs) (sub k 1)
+  weave head is take room xs
+  weave pos is head through highidx else 0
+  add (mul (nth pos xs else 0) (pow 10 (sub k 1)))
+    (best (sub k 1) (drop (add pos 1) xs))
+
+part1 is banks as best 2 through sum
+
+part2 is banks as best 12 through sum
+
+[part1 part2] as air through join "\n"

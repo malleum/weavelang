@@ -1,0 +1,48 @@
+# Advent of Code 2015, day 6: Probably a Fire Hazard.
+#
+# A grid of lights, and each order changes one rectangle of it. The grid is
+# threaded through the folds, so every `place` writes into the one grid.
+
+Change is On | Off | Flip
+
+Order is Order Change Knot Knot
+
+change line where starts "turn on" line is On
+change line where starts "turn off" line is Off
+change _ is Flip
+
+order line is
+  glimpse earths line
+    [a b c d] gives Order (change line) (knot a b) (knot c d)
+
+orders is Source through lines through glean order
+
+# Both parts keep a number in each light and add them up at the end. In the
+# first a light is 0 or 1; in the second it is a brightness.
+switch On _ is 1
+switch Off _ is 0
+switch Flip v is sub 1 v
+
+dim On v is inc v
+dim Off v is max 0 (dec v)
+dim Flip v is add 2 v
+
+light rule c g k is place g k (rule c (cell g k else 0))
+
+apply rule grid (Order c lo hi) is
+  span (row lo) (row hi)
+    through braid
+      (g r gives
+        (span (col lo) (col hi)
+          through braid (h x gives light rule c h (knot r x)) g))
+      grid
+
+dark is warp (k gives 0) 1_000 1_000
+
+total rule is orders through braid (apply rule) dark through cells through sum
+
+part1 is total switch
+
+part2 is total dim
+
+[part1 part2] as air through join "\n"

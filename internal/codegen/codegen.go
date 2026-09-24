@@ -19,6 +19,8 @@ import (
 	"github.com/malleum/weave/internal/ast"
 	"github.com/malleum/weave/internal/check"
 	"github.com/malleum/weave/internal/diag"
+	"github.com/malleum/weave/internal/prelude"
+	"github.com/malleum/weave/internal/regex"
 	"github.com/malleum/weave/internal/token"
 	"github.com/malleum/weave/internal/types"
 )
@@ -37,17 +39,38 @@ var builtins = map[string]builtin{
 	"div": {"wp_div", 2}, "mod": {"wp_mod", 2}, "abs": {"wp_abs", 1},
 	"inc": {"wp_inc", 1}, "dec": {"wp_dec", 1},
 	"neg": {"wp_neg", 1}, "min": {"wp_min", 2}, "max": {"wp_max", 2},
-	"even": {"wp_even", 1}, "odd": {"wp_odd", 1}, "divBy": {"wp_divBy", 2},
+	"even": {"wp_even", 1}, "odd": {"wp_odd", 1}, "divby": {"wp_divby", 2},
 
 	"eq": {"wp_eq", 2}, "neq": {"wp_neq", 2}, "lt": {"wp_lt", 2},
 	"lte": {"wp_lte", 2}, "gt": {"wp_gt", 2}, "gte": {"wp_gte", 2},
 	"and": {"wp_and", 2}, "or": {"wp_or", 2}, "not": {"wp_not", 1},
 
-	"isDigit": {"wp_isDigit", 1}, "isAlpha": {"wp_isAlpha", 1},
-	"isSpace": {"wp_isSpace", 1},
+	// daemar, the game module. Present in the table always: the checker is what
+	// keeps them out of a file that did not ask, and a name that never reaches
+	// codegen costs nothing here.
+	// `play` and `parley` are in the table so the coverage tests count them as
+	// implemented, but g.gameLoop compiles them: they take one more argument
+	// than the program wrote. See there.
+	"play": {"wg_play", 4}, "parley": {"wg_parley", 3},
+	"blank": {"wg_blank", 3}, "paint": {"wg_paint", 2},
+	// A lower-case constructor is applied like a verb, so it needs a runtime
+	// function as well as a place in the constructor table — the same as `knot`.
+	"glyph":  {"wg_glyph", 3},
+	"sense":  {"wg_sense", 2},
+	"screen": {"wg_screen", 2},
+
+	"key": {"wg_key", 1}, "tick": {"wg_tick", 1}, "beat": {"wg_beat", 2},
+	"down": {"wg_down", 2}, "loosed": {"wg_loosed", 2},
+	"noise": {"wg_noise", 2},
+	// The terminal's size takes no arguments, so naming one calls it. See the
+	// zero-arity case in `g.varValue`.
+	"wide": {"wg_wide", 0}, "tall": {"wg_tall", 0},
+
+	"isdigit": {"wp_isdigit", 1}, "isalpha": {"wp_isalpha", 1},
+	"isspace": {"wp_isspace", 1},
 
 	"lines": {"wp_lines", 1}, "words": {"wp_words", 1}, "fires": {"wp_fires", 1},
-	"split": {"wp_split", 2}, "strip": {"wp_strip", 1}, "join": {"wp_join", 2},
+	"split": {"wp_split", 2}, "scour": {"wp_scour", 1}, "join": {"wp_join", 2},
 	"air": {"wp_air", 1}, "earth": {"wp_earth", 1},
 	"water": {"wp_water", 1}, "fire": {"wp_fire", 1},
 
@@ -57,18 +80,18 @@ var builtins = map[string]builtin{
 	"bend": {"wp_bend", 2}, "sift": {"wp_sift", 2}, "braid": {"wp_braid", 3},
 	"seek": {"wp_seek", 2}, "span": {"wp_span", 2}, "len": {"wp_len", 1},
 	"count": {"wp_count", 2}, "sum": {"wp_sum", 1}, "prod": {"wp_prod", 1},
-	"take": {"wp_take", 2}, "drop": {"wp_drop", 2}, "zip": {"wp_zip", 2},
+	"take": {"wp_take", 2}, "drop": {"wp_drop", 2}, "bond": {"wp_bond", 2},
 	"sort": {"wp_sort", 1}, "all": {"wp_all", 2}, "any": {"wp_any", 2},
-	"zipwith": {"wp_zipwith", 3}, "thread": {"wp_thread", 1}, "weld": {"wp_weld", 2}, "mend": {"wp_mend", 3},
+	"meld": {"wp_meld", 3}, "thread": {"wp_thread", 1}, "weld": {"wp_weld", 2}, "mend": {"wp_mend", 3},
 	"sever": {"wp_sever", 2}, "strands": {"wp_strands", 2},
 	"turn": {"wp_turn", 2}, "wrap": {"wp_wrap", 2},
 	"plait": {"wp_plait", 2}, "cull": {"wp_cull", 2}, "bendr": {"wp_bendr", 2}, "siftr": {"wp_siftr", 2},
-	"zipr": {"wp_zipr", 3}, "sums": {"wp_sums", 1}, "prods": {"wp_prods", 1},
+	"bondr": {"wp_bondr", 3}, "sums": {"wp_sums", 1}, "prods": {"wp_prods", 1},
 	"cellwise": {"wp_cellwise", 2},
-	"first":    {"wp_first", 1}, "last": {"wp_last", 1}, "rev": {"wp_rev", 1},
-	"flat": {"wp_flat", 1}, "uniq": {"wp_uniq", 1},
+	"first":    {"wp_first", 1}, "last": {"wp_last", 1}, "unwind": {"wp_unwind", 1},
+	"unravel": {"wp_unravel", 1}, "uniq": {"wp_uniq", 1},
 
-	"web": {"wp_web", 1}, "get": {"wp_get", 2}, "put": {"wp_put", 3},
+	"web": {"wp_web", 1}, "get": {"wp_get", 2}, "put": {"wp_put", 3}, "tend": {"wp_tend", 4},
 	"known": {"wp_known", 2}, "forget": {"wp_forget", 2}, "keys": {"wp_keys", 1},
 	"vals": {"wp_vals", 1}, "items": {"wp_items", 1}, "merge": {"wp_merge", 2},
 	"freq": {"wp_freq", 1}, "most": {"wp_most", 1},
@@ -77,8 +100,8 @@ var builtins = map[string]builtin{
 	"remove": {"wp_remove", 2}, "members": {"wp_members", 1},
 
 	"taveren": {"wp_taveren", 1}, "push": {"wp_push", 2}, "pop": {"wp_pop", 1},
-	"dijkstra": {"wp_dijkstra", 2}, "reach": {"wp_reach", 2},
-	"route": {"wp_route", 3}, "toposort": {"wp_toposort", 2},
+	"skim": {"wp_skim", 2}, "reach": {"wp_reach", 2},
+	"waygate": {"wp_waygate", 3}, "unsnarl": {"wp_unsnarl", 2},
 	"clumps": {"wp_clumps", 2}, "settle": {"wp_settle", 2},
 	"couples": {"wp_couples", 1}, "index": {"wp_index", 1},
 	"squeeze": {"wp_squeeze", 1}, "mesh": {"wp_mesh", 1},
@@ -88,10 +111,26 @@ var builtins = map[string]builtin{
 	"tallies": {"wp_tallies", 1}, "tallied": {"wp_tallied", 3},
 
 	"earths": {"wp_earths", 1}, "spans": {"wp_spans", 1}, "waters": {"wp_waters", 1}, "contains": {"wp_contains", 2},
+	"mark": {"wp_mark", 2}, "marks": {"wp_marks", 2}, "allmarks": {"wp_allmarks", 2},
+	"like": {"wp_like", 2}, "snare": {"wp_snare", 2}, "snares": {"wp_snares", 2},
 	"chunk": {"wp_chunk", 2}, "windows": {"wp_windows", 2},
 	"pivot": {"wp_pivot", 1}, "gcd": {"wp_gcd", 2}, "lcm": {"wp_lcm", 2},
-	"solve":  {"wp_solve", 1},
-	"sortby": {"wp_sortby", 2}, "group": {"wp_group", 2},
+	"solve":    {"wp_solve", 1},
+	"foretell": {"wp_foretell", 4},
+	"spell":    {"wp_spell", 1},
+	"tuck":     {"wp_tuck", 3},
+	"pluck":    {"wp_pluck", 2},
+	"isuniq":   {"wp_isuniq", 1},
+	"empty":    {"wp_empty", 1},
+	"same":     {"wp_same", 1},
+	"choices":  {"wp_choices", 1},
+	"factors":  {"wp_factors", 1},
+	"divisors": {"wp_divisors", 1},
+	"sin":      {"wp_sin", 1},
+	"cos":      {"wp_cos", 1},
+	"tan":      {"wp_tan", 1},
+	"md5":      {"wp_md5", 1},
+	"sortby":   {"wp_sortby", 2}, "group": {"wp_group", 2},
 	"idx": {"wp_idx", 2}, "nth": {"wp_nth", 2}, "has": {"wp_has", 2},
 	"glean": {"wp_glean", 2}, "harvest": {"wp_harvest", 2},
 
@@ -113,12 +152,13 @@ var builtins = map[string]builtin{
 	"cross":     {"wp_cross", 2},
 	"combos":    {"wp_combos", 2},
 	"perms":     {"wp_perms", 1},
-	"compact":   {"wp_compact", 1},
+	"heal":      {"wp_heal", 1},
 	"takewhile": {"wp_takewhile", 2},
 	"dropwhile": {"wp_dropwhile", 2},
-	"mapcat":    {"wp_mapcat", 2},
+	"spill":     {"wp_spill", 2},
 	"maxby":     {"wp_maxby", 2},
 	"minby":     {"wp_minby", 2},
+	"cleave":    {"wp_cleave", 2},
 	"blocks":    {"wp_blocks", 1},
 	"upper":     {"wp_upper", 1},
 	"lower":     {"wp_lower", 1},
@@ -149,9 +189,29 @@ var builtins = map[string]builtin{
 	"shr":    {"wp_shr", 2},
 	"base":   {"wp_base", 2}, "unbase": {"wp_unbase", 2},
 	"mdist":   {"wp_mdist", 2},
+	"shift":   {"wp_shift", 2},
+	"kscale":  {"wp_kscale", 2},
+	"extent":  {"wp_extent", 1},
+	"turns":   {"wp_turns", 1},
+	"rask":    {"wp_rask", 2},
+	"crust":   {"wp_crust", 2},
+	"domain":  {"wp_domain", 2},
+	"cast":    {"wp_cast", 3},
+	"patches": {"wp_patches", 2},
+	"area":    {"wp_area", 1},
+	"enclose": {"wp_enclose", 1},
+	"bidx":    {"wp_bidx", 2},
+	"bisect":  {"wp_bisect", 2},
+	"modpow":  {"wp_modpow", 3},
+	"minv":    {"wp_minv", 2},
+	"crt":     {"wp_crt", 1},
+	"isprime": {"wp_isprime", 1},
 	"pi":      {"wp_pi", 0},
 	"e":       {"wp_e", 0},
 	"inf":     {"wp_inf", 0},
+	"nan":     {"wp_nan", 0},
+	"isnan":   {"wp_isnan", 1}, "isinf": {"wp_isinf", 1},
+	"log": {"wp_log", 1}, "log2": {"wp_log2", 1}, "log10": {"wp_log10", 1},
 	"inb":     {"wp_inb", 2},
 	"shape":   {"wp_shape", 1},
 	"dirs4":   {"wp_dirs4", 0},
@@ -164,7 +224,7 @@ var builtins = map[string]builtin{
 	"diff":    {"wp_diff", 2},
 
 	"pattern": {"wp_pattern", 1}, "weft": {"wp_weft", 2},
-	"spin": {"wp_spin", 1}, "flip": {"wp_flip", 1}, "cell": {"wp_cell", 2}, "set": {"wp_set", 3},
+	"spin": {"wp_spin", 1}, "mirror": {"wp_mirror", 1}, "cell": {"wp_cell", 2}, "place": {"wp_place", 3},
 	"knots": {"wp_knots", 1}, "cells": {"wp_cells", 1},
 	"sited": {"wp_sited", 2}, "sites": {"wp_sites", 2},
 	"under": {"wp_under", 1}, "copies": {"wp_copies", 2},
@@ -222,6 +282,18 @@ type Options struct {
 	// than only the output expression, which is what lets an editor show each
 	// line's result beside it. See `weave trace`.
 	Trace bool
+
+	// Why, when set, collects an explanation for every collection the in-place
+	// analysis had to refuse: which name, in which definition, and the mention
+	// that lost it.
+	//
+	// It is a Bag because a Bag already renders a position with its line and a
+	// caret under it, which is exactly the shape this wants — but it is not the
+	// Bag the compilation is reported into, and nothing ever asks it whether it
+	// is empty. A note here is not a problem with the program; it is an answer
+	// to "why did this copy", asked by someone who went looking. See
+	// `weave build -why`.
+	Why *diag.Bag
 }
 
 // Generate compiles a checked file to C source. Problems are reported into bag.
@@ -238,13 +310,38 @@ func Generate(f *ast.File, info *check.Info, bag *diag.Bag, opts Options) string
 		cnames:      map[string]string{},
 		wrappers:    map[string]string{},
 		closures:    map[string]string{},
+		rePrograms:  map[string]string{},
 		owned:       map[string]bool{},
+		handedIn:    map[string]handedIn{},
 		consumed:    map[string][]bool{},
 		userCtors:   map[string]userCtor{},
 	}
+	g.onlyCtor = map[string]bool{}
 	for _, td := range f.Types {
 		for i, ct := range td.Ctors {
 			g.userCtors[ct.Name] = userCtor{Index: i, Arity: len(ct.Fields)}
+		}
+		if len(td.Ctors) == 1 {
+			g.onlyCtor[td.Ctors[0].Name] = true
+		}
+	}
+	// A module's sum types are compiled exactly as if the program had declared
+	// them, which is why none of the machinery below knows a module exists:
+	// building one, matching one and checking a ward over one are the paths a
+	// declared type already takes.
+	for _, u := range f.Uses {
+		m, known := prelude.Modules[u.Name]
+		if !known {
+			continue // the checker has already said so
+		}
+		for _, names := range m.TypeCtors {
+			for i, name := range names {
+				for _, ct := range m.Ctors {
+					if ct.Name == name {
+						g.userCtors[name] = userCtor{Index: i, Arity: ct.Arity}
+					}
+				}
+			}
 		}
 	}
 	return g.file(f)
@@ -261,6 +358,9 @@ type gen struct {
 	// and closureDecls holds their definitions.
 	closures     map[string]string
 	closureDecls []string
+	// rePrograms is the compiled form of each regex pattern the program uses,
+	// keyed by the pattern so that the same one written twice is emitted once.
+	rePrograms map[string]string
 
 	// watching is set while the body of Options.Watch's definition is being
 	// emitted, and is what turns g.watch from nothing into a record.
@@ -275,6 +375,15 @@ type gen struct {
 	// is reported line by line already; a function's body is not, because it
 	// holds a different thing on every call. See firstValue.
 	inFunc bool
+	// named holds the lambdas made out of a named definition's body, which are
+	// compiled in a scope of their own wherever they are inlined.
+	named map[*ast.Lambda]bool
+	// prebound holds, for a definition inlined partly applied, the C
+	// variables its leading parameters were bound to before the loop.
+	prebound map[*ast.Lambda]map[string]string
+	// onlyCtor marks the constructors that are the whole of their type, whose
+	// patterns cannot fail to match.
+	onlyCtor map[string]bool
 	// lifted holds the lambdas made out of a named definition's body, so that
 	// inlining one still counts as being inside that definition.
 	lifted map[*ast.Lambda]bool
@@ -298,6 +407,15 @@ type gen struct {
 	foldOwnedName string
 	foldOwnedAt   int
 
+	// endless holds the top-level values that are an endless Thread — a
+	// `flow`, a `wheel`, `primes` — which are never built, only read through.
+	// See endlessBody.
+	endless map[string]*ast.Decl
+
+	// source is the file being compiled, for the questions that have to look
+	// at every call of a definition rather than at the definition alone.
+	source *ast.File
+
 	byName  map[string]*ast.Decl // top-level definitions, for inlining a named step
 	topVals map[string]bool      // top-level value name (arity 0)
 	cnames  map[string]string
@@ -305,10 +423,24 @@ type gen struct {
 	wrappers  map[string]string // builtin name -> closure wrapper C name
 	userCtors map[string]userCtor
 
+	// nullaries are the accessors for constructors that carry nothing, in the
+	// order they were first needed. Each builds its value once and keeps it in
+	// a static, so they are built at startup rather than wherever they happen
+	// to be first mentioned — see emitInternNullary.
+	nullaries []string
+
 	// owned holds the C variables that hold a collection nothing else can see,
 	// so an update to one may write through. A fused fold puts its accumulator
 	// here for as long as its body is being emitted. See inplace.go.
 	owned map[string]bool
+
+	// handedIn maps the C variable holding each parameter of the definition
+	// being written to the parameter it is, so that a fused loop can ask what
+	// every call hands in there. regionForce collects the top-level values a
+	// function handed in can reach, found while a loop's region is decided and
+	// built before it opens. See handedInHarmless.
+	handedIn    map[string]handedIn
+	regionForce []string
 
 	// consumed names, for each top-level function that has one, the parameters
 	// a caller may hand over outright rather than lend. Those functions get a
@@ -380,6 +512,7 @@ func (b *body) tmp() string {
 // --------------------------------------------------------------------- file
 
 func (g *gen) file(f *ast.File) string {
+	g.source = f
 	for _, d := range f.Decls {
 		g.byName[d.Name] = d
 		if d.Arity() > 0 {
@@ -410,10 +543,19 @@ func (g *gen) file(f *ast.File) string {
 	}
 	g.computeConsumed(f, merged)
 
+	// A value that is an endless Thread is never built: every use of it reads
+	// through it into the chain that stops it. See endlessBody.
+	g.endless = map[string]*ast.Decl{}
+	for _, d := range f.Decls {
+		if d.Arity() == 0 && g.endlessBody(d) != nil {
+			g.endless[d.Name] = d
+		}
+	}
+
 	// Values first, in declaration order; then the functions, grouped so that a
 	// set which tail-calls itself round becomes one loop.
 	for _, d := range f.Decls {
-		if d.Arity() == 0 {
+		if d.Arity() == 0 && g.endless[d.Name] == nil {
 			g.emitTopValue(d)
 		}
 	}
@@ -428,6 +570,7 @@ func (g *gen) file(f *ast.File) string {
 	main := &body{g: g}
 	main.open("int main(void) {")
 	main.line("w_init();")
+	main.line("w_intern_nullary();")
 	if g.opts.Trace {
 		g.emitTrace(main, f)
 		if g.opts.Watch != "" {
@@ -448,6 +591,8 @@ func (g *gen) file(f *ast.File) string {
 	}
 	main.line("return 0;")
 	main.close("}")
+
+	g.emitInternNullary()
 
 	var sb strings.Builder
 	sb.WriteString("// Generated by the Weave compiler. Do not edit.\n")
@@ -499,6 +644,11 @@ func (g *gen) emitTrace(b *body, f *ast.File) {
 				b.line("w_trace_text(%d, \"%s\", \"%s\");", d.NamePos.Line, escape(d.Name), escape(text))
 				continue
 			}
+			if g.endless[d.Name] != nil {
+				// Never built, so there is nothing to show but what it is.
+				b.line("w_trace_text(%d, \"%s\", \"an endless Thread\");", d.NamePos.Line, escape(d.Name))
+				continue
+			}
 			// The accessor reports itself, line by line; forcing it is enough.
 			// A definition ExpandPatterns generated reports nothing of its own —
 			// the line already reported the whole value it was taken out of —
@@ -510,6 +660,32 @@ func (g *gen) emitTrace(b *body, f *ast.File) {
 		outs = outs[1:]
 		g.traced(b, e, newScope(nil), "", e.Pos().Line)
 	}
+}
+
+// endlessBody is the definition's endless producer when that is the whole of
+// it — `saying is flow say start` — and nil otherwise.
+//
+// Such a value cannot be built, and never needs to be: every use that can
+// finish at all is a chain that stops it, and that chain reads straight
+// through the name to the `flow` it stands for. Advent of Code 2015 day 10
+// wanted exactly this — the same sequence read at the 40th and the 50th
+// place — and had to make it a function of the place instead.
+func (g *gen) endlessBody(d *ast.Decl) *ast.App {
+	if len(d.Clauses) != 1 {
+		return nil
+	}
+	app, ok := d.Clauses[0].Body.(*ast.App)
+	if !ok {
+		return nil
+	}
+	fn, ok := app.Fn.(*ast.Var)
+	if !ok || g.defined(fn.Name) {
+		return nil
+	}
+	if (fn.Name == "flow" && len(app.Args) == 2) || (fn.Name == "wheel" && len(app.Args) == 1) {
+		return app
+	}
+	return nil
 }
 
 // emitTopValue compiles a nullary definition into a memoised accessor, so that
@@ -589,6 +765,8 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 	for i := range params {
 		params[i] = fmt.Sprintf("p%d", g.fresh())
 		b.line("Value %s = args[%d];", params[i], i)
+		g.handedIn[params[i]] = handedIn{decl: d, index: i}
+		defer delete(g.handedIn, params[i])
 	}
 
 	// The consumed parameters are ours for the length of the body, so an update
@@ -615,6 +793,46 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 			}
 		}
 		ti = &tailInfo{name: d.Name, params: params, owned: owned, ownedVars: vars}
+		// Nothing is shadowed at the top level, so an empty scope is the right
+		// question to ask: a parameter sharing a name with a `remember`ed
+		// definition is read as the definition, which refuses the region rather
+		// than wrongly allowing it.
+		outer := newScope(nil)
+		if plan, ok := g.loopReleasable(d, outer); ok {
+			// A top-level value is a memoised accessor, and one first mentioned
+			// inside a turn would leave a global pointing at storage that turn
+			// is about to forget. Forcing them here puts them outside every
+			// region, which is where they were always going to end up. That
+			// includes the ones a function handed in unchanged can reach.
+			for _, name := range append(g.loopTopValues(d, outer), plan.force...) {
+				b.line("(void)%s();", g.cnames[name])
+			}
+			for _, i := range plan.dynamic {
+				ti.checked = append(ti.checked, params[i])
+			}
+			for _, i := range plan.evac {
+				ti.evac = append(ti.evac, params[i])
+			}
+			// A collection the loop owns is copied here rather than on the first
+			// turn, where the owned update verbs would otherwise do it — inside
+			// the region, so that the release at the end of that turn would take
+			// back the buffer every later turn writes to. See w_own.
+			for _, i := range plan.inPlace {
+				b.line("%s = w_own(%s);", params[i], params[i])
+			}
+			ti.region = fmt.Sprintf("mk%d", g.fresh())
+			// One mark for the whole loop rather than one a turn. Releasing to
+			// where the loop started gives back everything every turn so far
+			// built, which is sound for the same reason releasing one turn is —
+			// nothing that survives a turn points into it — and is both less
+			// work per turn and more storage reclaimed.
+			b.line("WMark %s = w_mark();", ti.region)
+			if len(ti.evac) > 0 {
+				ti.evacState = fmt.Sprintf("ev%d", g.fresh())
+				b.line("WEvac %s;", ti.evacState)
+				b.line("w_evac_init(&%s);", ti.evacState)
+			}
+		}
 		b.open("for (;;) {")
 	}
 
@@ -699,7 +917,7 @@ func (g *gen) emitClauses(b *body, d *ast.Decl, params []string, ti *tailInfo) {
 
 		g.escaping, g.released = g.releasable(cl), nil
 
-		if len(conds) == 0 {
+		if len(conds) == 0 && cl.Guard == nil {
 			g.emitBound(b, binds, sc)
 			v, jumped := g.exprTail(b, cl.Body, sc, ti)
 			if !jumped {
@@ -708,11 +926,26 @@ func (g *gen) emitClauses(b *body, d *ast.Decl, params []string, ti *tailInfo) {
 			g.escaping, g.released = nil, nil
 			return // an unconditional clause ends the chain
 		}
-		b.open("if (%s) {", strings.Join(conds, " && "))
+		// The clause chain already falls through — each arm is an `if` that
+		// returns, not an `else` — so a guard only has to nest one level
+		// further in. It goes *after* the bindings because it reads what they
+		// bound, and inside the pattern test because reading them before the
+		// pattern matched would be reading the wrong constructor's fields.
+		if len(conds) > 0 {
+			b.open("if (%s) {", strings.Join(conds, " && "))
+		} else {
+			b.open("{")
+		}
 		g.emitBound(b, binds, sc)
+		if cl.Guard != nil {
+			b.open("if ((%s).spirit) {", g.expr(b, cl.Guard, sc))
+		}
 		v, jumped := g.exprTail(b, cl.Body, sc, ti)
 		if !jumped {
 			g.emitReturn(b, v)
+		}
+		if cl.Guard != nil {
+			b.close("}")
 		}
 		b.close("}")
 		g.escaping, g.released = nil, nil
@@ -830,6 +1063,27 @@ func (g *gen) fresh() int {
 
 // match compiles a pattern into a test on subject plus the variables it binds.
 // An empty condition means the pattern always matches.
+// matchFailure is the message a pattern trap carries: where it is written, and
+// what shape it wanted. A failure with no position is a failure you cannot
+// find — the program stops, says four words, and leaves you grepping.
+func (g *gen) matchFailure(pos token.Pos, what string) string {
+	return fmt.Sprintf("%q", fmt.Sprintf("%s:%d:%d: %s did not match the value given to it",
+		g.bag.File, pos.Line, pos.Col, what))
+}
+
+// isText answers whether a `[…]` pattern is taking text apart rather than a
+// Thread. The checker settled that during inference; a type variable resolves
+// in place, so what it recorded reads correctly here even when it was still
+// undecided when it was written down.
+func (g *gen) isText(p *ast.PThread) bool {
+	t, ok := g.info.Pats[p]
+	if !ok {
+		return false
+	}
+	con, named := types.Resolve(t).(*types.Con)
+	return named && con.Name == types.Air
+}
+
 func (g *gen) match(p ast.Pattern, subject string) (string, []binding) {
 	switch p := p.(type) {
 	case *ast.PWild, *ast.PBad:
@@ -861,16 +1115,34 @@ func (g *gen) match(p ast.Pattern, subject string) (string, []binding) {
 
 	case *ast.PThread:
 		// A length test, then the elements by position. The rest, when there
-		// is one, is a slice sharing the same storage — Threads are arrays, so
-		// that costs a header and no copying.
-		op := "=="
-		if p.Rest != nil {
-			op = ">="
+		// is one, is a slice sharing the same storage — Threads are arrays and
+		// text is a pointer and a length, so either way that costs a header and
+		// no copying, and `wp_drop` already knows which it was handed.
+		//
+		// The same pattern serves both: `[a b]` over a Thread binds two
+		// elements and over text binds two Fires. Only the two reads differ,
+		// and the checker recorded which subject this was.
+		n := len(p.Elems)
+		text := g.isText(p)
+		var length string
+		switch {
+		case text && p.Rest != nil:
+			length = fmt.Sprintf("w_air_runes_upto(%s, %d) == %d", subject, n, n)
+		case text:
+			length = fmt.Sprintf("w_air_runes_upto(%s, %d) == %d", subject, n+1, n)
+		case p.Rest != nil:
+			length = fmt.Sprintf("w_thread_len(%s) >= %d", subject, n)
+		default:
+			length = fmt.Sprintf("w_thread_len(%s) == %d", subject, n)
 		}
-		conds := []string{fmt.Sprintf("w_thread_len(%s) %s %d", subject, op, len(p.Elems))}
+		at := "w_thread_at(%s, %d)"
+		if text {
+			at = "w_air_rune_at(%s, %d)"
+		}
+		conds := []string{length}
 		var binds []binding
 		for i, sub := range p.Elems {
-			c, bs := g.match(sub, fmt.Sprintf("w_thread_at(%s, %d)", subject, i))
+			c, bs := g.match(sub, fmt.Sprintf(at, subject, i))
 			if c != "" {
 				conds = append(conds, c)
 			}
@@ -878,7 +1150,7 @@ func (g *gen) match(p ast.Pattern, subject string) (string, []binding) {
 		}
 		if v, ok := p.Rest.(*ast.PVar); ok {
 			binds = append(binds, binding{v.Name,
-				fmt.Sprintf("wp_drop(w_earth(%d), %s)", len(p.Elems), subject), v.P})
+				fmt.Sprintf("wp_drop(w_earth(%d), %s)", n, subject), v.P})
 		}
 		return strings.Join(conds, " && "), binds
 
@@ -996,7 +1268,19 @@ func (g *gen) expr(b *body, e ast.Expr, sc *scope) string {
 
 	case *ast.Let:
 		inner := newScope(sc)
+		done := map[*ast.Bind]bool{}
+		groups := ast.ChannelGroups(e.Binds)
 		for _, bind := range e.Binds {
+			if done[bind] {
+				continue // emitted with the rest of its group
+			}
+			if group, mutual := groups[bind]; mutual {
+				g.bindGroup(b, group, inner)
+				for _, m := range group {
+					done[m] = true
+				}
+				continue
+			}
 			g.bind(b, bind, inner)
 		}
 		return g.expr(b, e.Body, inner)
@@ -1046,6 +1330,12 @@ func (g *gen) variable(b *body, e *ast.Var, sc *scope) string {
 	if e.Name == "Source" {
 		return "w_get_source()"
 	}
+	if d := g.endless[e.Name]; d != nil {
+		g.bag.AddHint(e.P,
+			fmt.Sprintf("read it through something that stops: `%s | nth 10`, `%s | take 5`, `%s | seek …`", e.Name, e.Name, e.Name),
+			"`%s` is an endless Thread, and here nothing stops it", e.Name)
+		return "w_thread_empty()"
+	}
 	if g.topVals[e.Name] {
 		return g.cnames[e.Name] + "()"
 	}
@@ -1065,13 +1355,16 @@ func (g *gen) variable(b *body, e *ast.Var, sc *scope) string {
 
 // unsupported reports a prelude name the runtime does not implement yet.
 func (g *gen) unsupported(pos token.Pos, name string) {
-	if name == "flow" || name == "cycle" {
-		// Neither is ever built, only run: the loop that consumes one holds a
+	if name == "flow" || name == "wheel" || name == "primes" {
+		// None is ever built, only run: the loop that consumes one holds a
 		// single element at a time. So it has to be created and consumed in
 		// the same pipeline, where the compiler can see both ends.
 		example := "`flow (add 1) 1 | take 10`"
-		if name == "cycle" {
-			example = "`cycle [1 2 3] | take 10`"
+		switch name {
+		case "wheel":
+			example = "`wheel [1 2 3] | take 10`"
+		case "primes":
+			example = "`primes | takewhile (gt 100)`"
 		}
 		g.bag.AddHint(pos,
 			"consume it in the same pipeline that creates it, as in "+example,
@@ -1143,6 +1436,32 @@ func (g *gen) ctorValue(b *body, name string, args []string, pos token.Pos, sc *
 
 // nullaryCtor emits an accessor for a constructor that carries nothing, so the
 // one object it needs is built once rather than on every mention.
+// emitInternNullary builds every constructor that carries nothing, once, at
+// startup — before anything can have taken a region mark.
+//
+// A nullary constructor's value is a singleton kept in a static, so the *first*
+// mention of `Green` decides where it lives for the rest of the program. Inside
+// a region that is a dangling pointer the moment the turn is released, and the
+// static goes on handing it out: a game drew its first frame in colour and its
+// second in whatever the arena had put there since, and a loop that named one
+// segfaulted outright. It is the third memoised global, after a `remember`
+// table (which refuses the region) and a top-level value (which is forced
+// before it) — and the only one that can simply be built up front, because it
+// depends on nothing.
+//
+// The call is unconditional so that main reads the same either way; with no
+// such constructors the function is empty and the C compiler drops it.
+func (g *gen) emitInternNullary() {
+	var b strings.Builder
+	b.WriteString("static void w_intern_nullary(void) {\n")
+	for _, fn := range g.nullaries {
+		fmt.Fprintf(&b, "  (void)%s();\n", fn)
+	}
+	b.WriteString("}\n")
+	g.decls = append(g.decls, "static void w_intern_nullary(void);")
+	g.defs = append(g.defs, b.String())
+}
+
 func (g *gen) nullaryCtor(name string, index int) string {
 	key := "nullary:" + name
 	if w, ok := g.wrappers[key]; ok {
@@ -1150,6 +1469,7 @@ func (g *gen) nullaryCtor(name string, index int) string {
 	}
 	fn := "wd_" + sanitize(name)
 	g.wrappers[key] = fn
+	g.nullaries = append(g.nullaries, fn)
 	g.decls = append(g.decls, fmt.Sprintf("static Value %s(void);", fn))
 	g.defs = append(g.defs, fmt.Sprintf(`static Value %s(void) {
   static Value v;
@@ -1219,10 +1539,15 @@ func (g *gen) app(b *body, e *ast.App, sc *scope) string {
 		return out
 	}
 
-	// `pick` must not evaluate the branch it does not take.
-	if v, ok := e.Fn.(*ast.Var); ok && v.Name == "pick" && len(e.Args) == 3 {
-		if _, shadowed := sc.lookup(v.Name); !shadowed {
-			return g.pick(b, e, sc)
+	// `pick` must not evaluate the branch it does not take, and the other
+	// verbs with a lazy argument must not evaluate it until they know they
+	// need it. See lazyArgs.
+	if v, ok := e.Fn.(*ast.Var); ok && g.isVerb(v.Name, sc) {
+		if _, tail, lazy := lazyArgs(v.Name, len(e.Args)); lazy {
+			if v.Name == "pick" {
+				return g.pick(b, e, sc)
+			}
+			return g.lazy(b, e, v.Name, tail[0], sc)
 		}
 	}
 
@@ -1249,24 +1574,103 @@ func (g *gen) app(b *body, e *ast.App, sc *scope) string {
 				args := g.args(b, e.Args, sc)
 				return fmt.Sprintf("%s(NULL, %s)", g.cnames[v.Name], g.arrayOf(b, args))
 			}
-			if bi, ok := builtins[v.Name]; ok && len(e.Args) == bi.arity {
-				args := g.args(b, e.Args, sc)
-				// With the operand type known, call the typed helper rather
-				// than the verb that has to dispatch on tags.
-				if typed, ok := g.specialiseCall(v.Name, e.Args); ok {
-					return fmt.Sprintf("%s(%s)", typed, strings.Join(args, ", "))
+			// A definition of the program's own that shares a verb's name
+			// hides the verb whatever it is applied to. Called with fewer
+			// arguments than it takes it is a partial application of *it*:
+			// reading `round 10` as the prelude's `round`, because one
+			// argument happens to be the prelude's arity, handed a number to
+			// a fold that wanted a function.
+			if g.isVerb(v.Name, sc) {
+				if out, ok := g.verbCall(b, e, v.Name, sc); ok {
+					return out
 				}
-				return fmt.Sprintf("%s(%s)", bi.cname, strings.Join(args, ", "))
 			}
 		}
 	}
 
 	// General case: build the callee, then apply the arguments one at a time.
 	fn := g.expr(b, e.Fn, sc)
-	args := g.args(b, e.Args, sc)
+	args := g.regexArgs(g.args(b, e.Args, sc), e)
 	arr := fmt.Sprintf("a%d", g.fresh())
 	b.line("Value %s[] = {%s};", arr, strings.Join(args, ", "))
 	return fmt.Sprintf("w_call(%s, %s, %d)", fn, arr, len(args))
+}
+
+// verbCall compiles a saturated call of a prelude verb as a direct call into
+// the runtime, when the verb has one.
+func (g *gen) verbCall(b *body, e *ast.App, name string, sc *scope) (string, bool) {
+	// The game loops are the one place a Weave function is called from C, so
+	// nothing that reasons about loops reaches inside them. What can still be
+	// said is what a turn's *drawing* costs: see gameLoop.
+	if out, ok := g.gameLoop(b, e, name, sc); ok {
+		return out, true
+	}
+	bi, ok := builtins[name]
+	if !ok || len(e.Args) != bi.arity {
+		return "", false
+	}
+	if out, ok := g.updateInline(b, e, name, false, sc); ok {
+		return out, true
+	}
+	args := g.regexArgs(g.args(b, e.Args, sc), e)
+	// An argument built for this call and reachable from nothing else goes
+	// back the moment the call returns. It has to be in a variable first: what
+	// `args` holds is the expression that *builds* the Thread, and naming it
+	// twice would build two. See escape.go.
+	throwaway := g.throwawayArgs(e, name, sc)
+	for _, i := range throwaway {
+		args[i] = g.hoist(b, args[i])
+	}
+	call := fmt.Sprintf("%s(%s)", bi.cname, strings.Join(args, ", "))
+	// With the operand type known, call the typed helper rather than the verb
+	// that has to dispatch on tags.
+	if typed, ok := g.specialiseCall(name, e.Args); ok {
+		call = fmt.Sprintf("%s(%s)", typed, strings.Join(args, ", "))
+	}
+	if len(throwaway) == 0 {
+		return call, true
+	}
+	out := fmt.Sprintf("z%d", g.fresh())
+	b.line("Value %s = %s;", out, call)
+	for _, i := range throwaway {
+		b.line("w_thread_release(%s);", args[i])
+	}
+	return out, true
+}
+
+// regexArgs puts the compiled program in place of the pattern a regex call was
+// written with.
+//
+// The pattern is parsed by the *checker* — it has to be, since the number of
+// capture groups is what decides the type of a match — so by the time the
+// backend sees the call there is a program to hand and no text worth passing.
+// What arrives in the runtime is an array of instructions, which is why the
+// machine there has no parser and a regex cannot fail at runtime.
+func (g *gen) regexArgs(args []string, e *ast.App) []string {
+	pattern, isRegex := g.info.Regex[e]
+	if !isRegex || len(args) == 0 {
+		return args
+	}
+	name, seen := g.rePrograms[pattern]
+	if !seen {
+		prog, err := regex.Compile(pattern)
+		if err != nil {
+			// The checker reported this already and stopped the build; reaching
+			// here at all would mean the two disagree.
+			return args
+		}
+		name = fmt.Sprintf("re%d", len(g.rePrograms))
+		g.rePrograms[pattern] = name
+		g.closureDecls = append(g.closureDecls,
+			fmt.Sprintf("static const int64_t %s_code[] = {%s};", name, prog.GoString()),
+			// The header a packed Thread has: `obj.kind` is the tag its
+			// elements share rather than W_THREAD, and `elems == NULL` is what
+			// says it is packed. See w_thread_packed.
+			fmt.Sprintf("static WThread %s = {{W_SHARED, W_EARTH}, %d, NULL, (int64_t *)%s_code};",
+				name, len(prog.Code), name))
+	}
+	args[0] = fmt.Sprintf("w_thread_value(&%s)", name)
+	return args
 }
 
 func (g *gen) args(b *body, exprs []ast.Expr, sc *scope) []string {
@@ -1291,6 +1695,45 @@ func (g *gen) pick(b *body, e *ast.App, sc *scope) string {
 	b.line("%s = %s;", res, w)
 	b.close("}")
 	return res
+}
+
+// lazy compiles `and`, `or`, `otherwise`, `rescue` or `snag` so that the
+// argument it may not need is worked out only when it is. See lazyArgs.
+func (g *gen) lazy(b *body, e *ast.App, name string, tail int, sc *scope) string {
+	cond, now, _ := g.lazyTest(b, e, name, sc)
+	res := b.tmp()
+	b.open("if (%s) {", cond)
+	b.line("%s = %s;", res, now)
+	b.close("} else {")
+	b.indent++
+	v := g.expr(b, e.Args[tail], sc)
+	b.line("%s = %s;", res, v)
+	b.close("}")
+	return res
+}
+
+// lazyTest evaluates the argument a lazy verb always needs and answers the C
+// condition under which the other one is *not* needed, together with what
+// the call answers in that case.
+func (g *gen) lazyTest(b *body, e *ast.App, name string, sc *scope) (cond, now string, first int) {
+	switch name {
+	case "and":
+		a := g.hoist(b, g.expr(b, e.Args[0], sc))
+		return fmt.Sprintf("!(%s).spirit", a), "w_spirit(false)", 0
+	case "or":
+		a := g.hoist(b, g.expr(b, e.Args[0], sc))
+		return fmt.Sprintf("(%s).spirit", a), "w_spirit(true)", 0
+	case "otherwise":
+		h := g.hoist(b, g.expr(b, e.Args[1], sc))
+		return fmt.Sprintf("w_is_held(%s)", h), fmt.Sprintf("w_hold_inner(%s)", h), 1
+	case "rescue":
+		w := g.hoist(b, g.expr(b, e.Args[1], sc))
+		return fmt.Sprintf("w_data_index(%s) == 0", w), fmt.Sprintf("w_data_field(%s, 0)", w), 1
+	case "snag":
+		w := g.hoist(b, g.expr(b, e.Args[1], sc))
+		return fmt.Sprintf("w_data_index(%s) == 1", w), fmt.Sprintf("w_data_field(%s, 0)", w), 1
+	}
+	panic("lazyTest: " + name)
 }
 
 // lambda lifts an anonymous function to the top level, capturing whatever it
@@ -1377,18 +1820,31 @@ func (g *gen) lambdaFn(e *ast.Lambda, sc *scope) (string, []string) {
 	lb := &body{g: g}
 	lb.open("static Value %s(Value *env, Value *args) {", cname)
 	lb.line("(void)env; (void)args;")
+	// A lambda whose Thread pattern cannot cover everything answers a Hold, so
+	// a value it does not match leaves by the front door rather than stopping
+	// the program. See check.Info.Partial.
+	partial := g.info.Partial[e]
 	var binds []binding
 	for i, p := range e.Params {
 		cond, bs := g.match(p, fmt.Sprintf("args[%d]", i))
 		if cond != "" {
-			// A refutable lambda parameter cannot fail in a checked program,
-			// but keep the test honest rather than silently ignoring it.
-			lb.line("if (!(%s)) w_fail(\"lambda argument did not match\");", cond)
+			if partial {
+				lb.line("if (!(%s)) return w_stilled();", cond)
+			} else {
+				// The checker refuses anything else that could miss, so this is
+				// only reachable through a soft diagnostic the REPL let past, a
+				// line at a time. When it happens it has to say where.
+				lb.line("if (!(%s)) w_fail(%s);", cond,
+					g.matchFailure(p.Pos(), "this lambda's argument"))
+			}
 		}
 		binds = append(binds, bs...)
 	}
 	g.emitBound(lb, binds, inner)
 	v := g.expr(lb, e.Body, inner)
+	if partial {
+		v = fmt.Sprintf("w_held(%s)", v)
+	}
 	lb.line("return %s;", v)
 	lb.close("}")
 	g.defs = append(g.defs, lb.sb.String())
@@ -1407,7 +1863,7 @@ func (g *gen) bind(b *body, bind *ast.Bind, sc *scope) {
 		b.line("Value %s = %s;", name, v)
 		cond, binds := g.match(bind.Pat, name)
 		if cond != "" {
-			b.line("if (!(%s)) w_fail(\"the binding did not match\");", cond)
+			b.line("if (!(%s)) w_fail(%s);", cond, g.matchFailure(bind.Pos(), "this binding"))
 		}
 		g.emitBound(b, binds, sc)
 		return
@@ -1424,10 +1880,19 @@ func (g *gen) bind(b *body, bind *ast.Bind, sc *scope) {
 		sc.bind(bind.Name, name)
 		return
 	}
+	owned := g.yieldsOwned(bind.Value, sc)
 	v := g.expr(b, bind.Value, sc)
 	name := fmt.Sprintf("l%d", g.fresh())
 	b.line("Value %s = %s;", name, v)
 	sc.bind(bind.Name, name)
+	// An update that wrote through hands back the very storage it was given, so
+	// the name it is bound to holds it on the same terms — which is what makes a
+	// chain of named updates cost one copy rather than one per link. The
+	// analysis has already refused the clause unless the collection was
+	// genuinely handed over here; see movesInto.
+	if owned {
+		g.owned[name] = true
+	}
 	g.watch(b, bind.NamePos, bind.Name, name)
 	g.firstValue(b, bind.NamePos, bind.Name, name)
 	if g.escaping[bind] {
@@ -1469,6 +1934,91 @@ func (g *gen) recursiveBind(b *body, bind *ast.Bind, lam *ast.Lambda, sc *scope)
 	b.line("w_closure_env(%s, %s, %d);", name, arr, len(captured))
 }
 
+// bindGroup compiles a set of local functions that call each other.
+//
+// It is recursiveBind's trick done once for the whole set rather than once for
+// one binding: every closure is made empty and its name bound first, so that by
+// the time any environment is filled in, every name the set can mention already
+// stands for something. A set of one is not sent here — recursiveBind still
+// handles it — so this is only ever reached by a genuinely mutual set, which
+// did not compile at all before.
+//
+// The whole set is emitted where its first member is written, which is what the
+// checker inferred it at, so what a member can capture is what was in scope
+// there.
+func (g *gen) bindGroup(b *body, group []*ast.Bind, sc *scope) {
+	names := make([]string, len(group))
+	lams := make([]*ast.Lambda, len(group))
+	for i, bind := range group {
+		names[i] = fmt.Sprintf("l%d", g.fresh())
+		lams[i] = &ast.Lambda{Params: bind.Params, Body: bind.Value, P: bind.Pos()}
+		sc.bind(bind.Name, names[i])
+	}
+	captures := make([][]string, len(group))
+	for i, lam := range lams {
+		var cname string
+		cname, captures[i] = g.lambdaFn(lam, sc)
+		b.line("Value %s = w_closure(%s, %d, NULL, 0);", names[i], cname, len(lam.Params))
+	}
+	// Only now, with every local declared, can an environment name the others.
+	for i, captured := range captures {
+		if len(captured) == 0 {
+			continue
+		}
+		arr := g.captureArray(b, captured, sc)
+		b.line("w_closure_env(%s, %s, %d);", names[i], arr, len(captured))
+	}
+}
+
+// gameLoop compiles `play` and `parley`, which differ from every other builtin
+// in one way that is worth a special case: they call back into the program, so
+// a turn of theirs allocates and nothing above knows it.
+//
+// Half of what a turn allocates can be handed back with no analysis of the
+// program at all. A turn draws, renders what it drew, and throws it away — so
+// the loop marks the arena before calling `draw` and releases after rendering,
+// and everything the drawing built goes back. A `draw` that answers part of the
+// world rather than a fresh screen is safe for the reason a fused fold over a
+// Thread is safe: the world was built before the mark, and a release does not
+// reach storage older than the mark it is given.
+//
+// The one thing that would break it is a global that outlives the region, of
+// which a program has two. A `remember` table keeps what it is given for the
+// rest of the program, so a `draw` that can reach one is refused. A top-level
+// value is a memoised accessor, so the ones the drawing reaches are forced
+// before the loop starts, where the storage is outside every region.
+//
+// What this does *not* reclaim is the other half: whatever the step allocates,
+// including the world it answers, which has to survive the turn by definition.
+// A game that threads a board through the world and updates it therefore still
+// copies the board every turn. See TODO.md.
+func (g *gen) gameLoop(b *body, e *ast.App, name string, sc *scope) (string, bool) {
+	var cname string
+	switch {
+	case name == "play" && len(e.Args) == 4:
+		cname = "wg_play"
+	case name == "parley" && len(e.Args) == 3:
+		cname = "wg_parley"
+	default:
+		return "", false
+	}
+	// The draw is the argument before the world, in both.
+	draw := e.Args[len(e.Args)-2]
+	tidy := !g.opts.DisableRegions &&
+		g.storesNothingGlobal(draw, sc, map[string]bool{})
+	if tidy {
+		for _, top := range g.topValuesReached(draw, sc) {
+			b.line("(void)%s();", g.cnames[top])
+		}
+	}
+	args := g.args(b, e.Args, sc)
+	spirit := "W_SHADOW"
+	if tidy {
+		spirit = "W_LIGHT"
+	}
+	return fmt.Sprintf("%s(%s, %s)", cname, strings.Join(args, ", "), spirit), true
+}
+
 // ward compiles a pattern match into ordered tests over a temporary.
 func (g *gen) ward(b *body, e *ast.Ward, sc *scope) string {
 	v, _ := g.wardWith(b, e, sc, nil)
@@ -1482,7 +2032,23 @@ func (g *gen) ward(b *body, e *ast.Ward, sc *scope) string {
 //
 // When ti is non-nil the arms are in tail position, and the second result says
 // whether every one of them jumped rather than producing a value.
+// wardWith lays a ward out as an if/else chain: each arm's test opens an `if`
+// and the rest of the chain goes in its `else`, which is the shape that costs
+// one comparison per arm tried and none per arm skipped.
+//
+// A guard cannot be part of that test — it reads what the pattern bound, so it
+// can only be evaluated once the pattern has matched, and by then the `else`
+// holding the rest of the chain is out of reach. So a ward with a guard in it
+// is laid out flat instead, with a jump out of the arm that wins. It is kept
+// to the wards that need it rather than made the one shape: a ward is the
+// match construct and sits in the hot path of most programs, and this way not
+// one line of what any existing program compiles to moves.
 func (g *gen) wardWith(b *body, e *ast.Ward, sc *scope, ti *tailInfo) (string, bool) {
+	for _, arm := range e.Arms {
+		if arm.Guard != nil {
+			return g.wardGuarded(b, e, sc, ti)
+		}
+	}
 	subject := g.expr(b, e.Subject, sc)
 	sv := fmt.Sprintf("s%d", g.fresh())
 	b.line("Value %s = %s;", sv, subject)
@@ -1530,6 +2096,64 @@ func (g *gen) wardWith(b *body, e *ast.Ward, sc *scope, ti *tailInfo) (string, b
 	b.line("w_fail(\"no ward arm matched\");")
 	b.line("%s = w_earth(0);", res)
 	closeAll()
+	return res, allJumped
+}
+
+// wardGuarded is wardWith for a ward at least one of whose arms carries a
+// `where`. Every arm is tested at the same level and the arm that wins jumps
+// to the end, so an arm whose pattern matched but whose guard declined falls
+// through to the next one — which is what a guard means.
+func (g *gen) wardGuarded(b *body, e *ast.Ward, sc *scope, ti *tailInfo) (string, bool) {
+	subject := g.expr(b, e.Subject, sc)
+	sv := fmt.Sprintf("s%d", g.fresh())
+	b.line("Value %s = %s;", sv, subject)
+
+	res := b.tmp()
+	end := fmt.Sprintf("wend%d", g.fresh())
+	allJumped := true
+	// Whether the chain can reach its end at all. An arm with no pattern test
+	// and no guard always matches, so nothing after it — including the trap —
+	// is reachable.
+	open := true
+
+	for _, arm := range e.Arms {
+		cond, binds := g.match(arm.Pat, sv)
+		inner := newScope(sc)
+
+		if cond != "" {
+			b.open("if (%s) {", cond)
+		} else {
+			b.open("{")
+		}
+		g.emitBound(b, binds, inner)
+		if arm.Guard != nil {
+			b.open("if ((%s).spirit) {", g.expr(b, arm.Guard, inner))
+		}
+		v, jumped := g.exprTail(b, arm.Body, inner, ti)
+		if !jumped {
+			b.line("%s = %s;", res, v)
+			allJumped = false
+			b.line("goto %s;", end)
+		}
+		if arm.Guard != nil {
+			b.close("}")
+		}
+		b.close("}")
+		if cond == "" && arm.Guard == nil {
+			open = false
+			break
+		}
+	}
+
+	if open {
+		// Exhaustiveness is checked before this point, and a guarded arm covers
+		// nothing — so a ward whose arms are all guarded has an unguarded one
+		// at the end and never lands here. Reaching it means the compiler is
+		// wrong rather than the program.
+		b.line("w_fail(\"no ward arm matched\");")
+		b.line("%s = w_earth(0);", res)
+	}
+	b.line("%s:;", end)
 	return res, allJumped
 }
 

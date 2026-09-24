@@ -1,0 +1,25 @@
+# Advent of Code 2015, day 14: Reindeer Olympics.
+#
+# A reindeer's day is the same cycle over and over — fly, then rest — so how
+# far it has gone is the whole cycles it has finished, and whatever part of a
+# flight it has managed since.
+
+race is 2_503
+
+flown t [speed fly rest] is
+  weave cycle is add fly rest
+  mul speed (add (mul fly (div t cycle)) (min fly (mod t cycle)))
+flown _ _ is 0
+
+herd is Source through lines as earths
+
+# Whoever has gone furthest after t seconds, and so every deer that far.
+lead t is herd as flown t through high else 0
+
+points deer is span 1 race through count (t gives eq (lead t) (flown t deer))
+
+part1 is herd as flown race through high else 0
+
+part2 is herd as points through high else 0
+
+[part1 part2] as air through join "\n"

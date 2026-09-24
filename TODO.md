@@ -9,10 +9,175 @@ a line under **Documentation owed** at the bottom of this file; the SPEC, the
 README and the tutorial are brought up to date in batches, once the feature has
 been used enough to be worth writing about.
 
+The open work below is grouped by what would be *built together* rather than by
+what it is about: each `##` heading from **Text is a Thread of Fire** onwards is
+one batch, sharing a file, a mechanism or a decision, so that the same machinery
+is not opened twice. **Performance** keeps its own heading because it is a
+measurement log as much as a task list.
+
+What Advent of Code turned up lives in [AOC-TODO.md](AOC-TODO.md), and is
+worked on only when it is asked for by name.
+
+## Red now
+
+- [ ] **`Source` read for the first time inside a region is a segfault.** The
+  same shape as the nullary-constructor bug below, and the last of the three
+  memoised globals to be unaccounted for. `w_get_source()` reads the input once
+  and keeps it in a static; a loop whose turn is the first to touch it leaves
+  that static pointing into storage the turn is about to take back.
+
+  ```
+  loop 0 acc is acc
+  loop n acc is loop (sub n 1) (add acc (len (Source through lines)))
+
+  loop 6 0
+  ```
+
+  Segfaults with regions on, answers 18 with `-no-regions`. Two of the three
+  globals are handled — a `remember` table refuses the region, a top-level value
+  is forced before it — and this one wants the same treatment as the second:
+  force it before the mark when the loop body can reach it. What it needs that
+  the others did not is a way to *see* it, since `Source` is a constructor and
+  the reachability walk is built on `ast.FreeVars`, which collects variables. A
+  sibling of `FreeVars` that answers "does this mention the `Source`
+  constructor" is the missing piece; teaching `FreeVars` itself to report it
+  would change what four other analyses see.
+
+  Rarer than it sounds, which is why it is here rather than fixed alongside the
+  other: idiomatic Weave binds the input to a top-level value — `sheet is Source
+  through pattern` — and those are already forced. It bites only where `Source`
+  is named directly inside a hot loop. `TestATimeoutClimbsTheOptimisationLadder` failed a `nix build` of the
+flake — a machine slower or more heavily emulated than the ones this was
+developed on could not clear `-O1` inside the 2s the test gave it either, so
+the ladder ran out of rungs and the definition it was proving *would* come
+home reported the hourglass instead. The same lesson as every timeout in this
+section, at a different scale: the test's 400,000,000-iteration workload was
+sized against one machine's speed, with about 4x margin at `-O1` on it — real,
+but not enough for a builder several times slower again.
+
+Fixed by cutting the workload to 20,000,000, twenty times smaller rather than
+the timeout twenty times larger, because it is the fast rungs whose margin
+matters: `-O0` only has to be slower than `-O1`/`-O3` to exercise the climb,
+however slow that is in absolute terms, but `-O1` and `-O3` have to fit inside
+whatever the real budget turns out to be on a machine nobody has measured. At
+the new size they take tens of milliseconds here rather than hundreds, which
+is margin an emulated or oversubscribed builder can actually spend. The
+timeout also grew, 2s to 3s, since raising both costs nothing when neither
+rests on the other.
+
+Before that, `internal/build` had outgrown its own timeout twice, for the same
+reason both times: it compiles and runs a program per case and the case list
+only goes up. 33 minutes to 42 over one afternoon, which is why the timeout is
+not 40m; then 63 to 65 when `turns` and `cleave` brought 23 cases with them,
+which is why it is not 70. Both times it failed as a *timeout* rather than as a
+test, which reads like a hang and is not one. `make test` and CI now allow 100
+minutes on a 65-minute run, with the job at 115.
+
+Two things worth keeping from the second time. The headroom is the point and it
+has to be read, not assumed: the run that prompted this *passed* at 3910s of a
+4200s budget, and a green exit code five minutes from the edge is the same
+warning as a red one. So when a change adds cases, read the elapsed time.
+
+And the gate is deliberately in two halves — `-short` for everything, and the
+four-way differential corpus alone in a job of its own — because between them
+they need more than either budget. Running `go test ./...` without `-short`
+puts both under one timeout and fails at the corpus with no test having
+actually failed. That is not a slower machine, it is the wrong command:
+
+```
+make test                                                        # 65 min
+go test -timeout 80m -run TestOptimisationsPreserveMeaning ./internal/build/
+```
+
+Before that, the last red was `docs/tutorial.md:548` — a Twine of two addressed
+with the words for a Twine of three — fixed in `a0af030`, and every run since
+has been green on both jobs.
+
+What is worth keeping from it is why it got through: the prose around the
+example was updated and the fenced example under it was not, and the check that
+would have caught it lives in `internal/build`, which takes half an hour. The
+guard is not more discipline, it is knowing that the check is cheap on its own:
+
+```
+go test -run TestDocumentationExamplesRun ./internal/build/    # 49s
+```
+
+129 snippets, no shared state. That is the first thing to run after touching a
+document, and it is a minute rather than the half hour that made it skippable.
+
 ## Done
 
 One line each; the detail lives in the commits.
 
+- [x] **A tutorial for `daes daemar`, built from nothing.** `docs/games.md`:
+  twelve sections that each add one thing, from the line that brings the module
+  into scope to a forty-line game that catches falling stars. Every one of its
+  eighteen code blocks is compiled by `TestDocumentationExamplesRun` and
+  fourteen of them have their output checked against what the page says, so the
+  page cannot rot — which also meant every example had to be written to
+  *terminate* under a pipe with nothing typed, and the printed frames are part
+  of what is checked.
+
+  What it covers: the module's consent argument; the one decision (the module
+  owns the loop) and the `Weaving` a step answers; three ways to build a screen
+  and the fact that a screen is a Pattern, so `place`, `cells` and `warp` are
+  already there; `Hue`, `Bright`, `Plain` and `glyph`'s background; a world that
+  changes; `parley` against `play`; reading a frame with `key` and `tick`; why a
+  game has more than one speed and how `beat` is the whole of the answer;
+  holding a key, what a TTY will and will not report, and the measured table
+  showing `down` at 17 frames either way against `key` at 14 and 8; `noise`;
+  `wide`/`tall` and the environment overrides; the complete game; and how to
+  record a transcript and test one.
+
+- [x] **The game verbs hover as manual pages, not types.** Asked for directly,
+  and the complaint was exact: `play :: Earth -> (w -> Sense -> Weaving w Air)
+  -> (w -> Pattern Glyph) -> w -> Air` says everything about the shape and
+  nothing about the meaning — which Earth is the frame rate, which function
+  thinks and which draws. Every verb the module brings now has a page in
+  `internal/docs/games.go`: the call with its arguments named, a line per
+  argument saying what it *is*, what comes back, and one line of a real
+  program. The signature is rendered underneath rather than repeated in the
+  page, so there is one place to change it.
+
+  Only the game module. `add`, `sum` and `nth` are what they look like, and a
+  page on one of those would be a second place to keep its documentation — a
+  test says so in both directions. Two more hold the pages shut: every module
+  verb has one, and a page names one argument per argument its signature takes,
+  with the call line spelling exactly those names.
+
+- [x] **A constructor that carries nothing, first built inside a region, was a
+  dangling pointer for the rest of the program.** Found by asking why
+  `snake.weave` draws its first frame in colour and every frame after it in
+  none: the `Hue` the glyphs name is a singleton kept in a static, the game
+  loop's draw region was the first thing to build it, and the release at the
+  end of that frame took it back. Every later frame read whatever the arena had
+  put there since — `\033[32m` became `\033[44m` and then nothing.
+
+  Not a game bug. The same shape segfaults a plain tail-recursive loop whose
+  turn is the first to name one, which has been true since the loop regions
+  landed. It is the third memoised global — a `remember` table refuses the
+  region, a top-level value is forced before it — and the only one that can
+  simply be built up front, because it depends on nothing. `main` now interns
+  them all as its first act. The corpus case that would have caught it is in
+  `TestOptimisationsPreserveMeaning`, which already runs a releasing-only
+  build; the shape was just never in it.
+
+- [x] **An owned collection could leave a loop still writable, one constructor
+  in.** A wrong answer, not a slow one, and the third of its family after the
+  missing `W_THREAD` in `w_disown` and the fold's own escape. The analysis let
+  the collection be named anywhere tail position reached inside a constructor;
+  codegen only marked a *bare name directly among that constructor's
+  arguments*. So `Held (Box xs)` and `Held (pick Light xs [])` both handed the
+  caller a Thread still marked owned, and the next loop over it wrote through
+  the value the earlier one had answered with — visible only by reading the
+  older Thread after the later loop has run, which is how the two new cases in
+  `TestOptimisationsPreserveMeaning` are written. The two rules are now one
+  rule: `ctorEscape` walks into nested constructors and marks what leaves, and
+  `walkEscaping` allows exactly that and reads everything else. `Held (Box xs)`
+  gains the optimisation it never safely had; `Held (pick …)` loses it and
+  copies.
+
+- [x] **`Gentled` from `solve` carries the loose unknowns** — `(point, free, dirs)`, so `bond free dirs` says which unknown each direction moves.
 - [x] **Verbs named after the Powers, and `parse` retired.**
 - [x] **Indexing, membership, and the endless Thread that repeats** — `nth`, `has`, `glean`, `cycle`, `weft`, `digit`.
 - [x] **A rename ledger**, so a retired name cannot come back anywhere.
@@ -148,67 +313,328 @@ One line each; the detail lives in the commits.
 - [x] **`:AocTime` says what you already answered, not just that it was wrong.** The verdict alone is the least useful half of a wrong answer: "too high" tells you nothing you can act on, and *which* answer was too high tells you what the next one has to be. Every submission is now appended to `.aoc-answers` beside the program — when, which part, the answer, the verdict — and the report lists the distinct answers tried per part with what came back. The bracket is stated outright rather than left to be worked out: a `too low` is a lower bound and a `too high` an upper one, so two of them say the answer is *between 4000 and 9000*, which is the whole reason the site bothers to say which way you were wrong. Only whole numbers count as bounds, since nothing else compares. A submission held back by the cooldown prints the same report, because that is exactly when it is worth reading.
 - [x] **`:AocSubmit` refuses an answer already known to be wrong.** Two ways the record can rule one out before the request goes: the same answer graded before is graded the same way now, and a bound already found puts everything past it out of reach — an answer at or below a `too low` is too low whatever else is true of it. Both cost a submission and the ten minutes after it, which is the whole point of not spending them. Only a verdict the site actually reached counts: `too soon` means the answer was never graded, so repeating it has to be allowed. `:AocSubmit!` sends it anyway, which is what the bang already meant for the wait.
 - [x] **A fused `gentle` builds neither its Weaving nor its state Twine.** The largest measured miss in the compiler, and it is gone: the trampoline walk of 2017 day 5 went from **2.9 GB and 5.5 s to 51.7 KB and 0.46 s** — nine allocations for the whole program, twelve times faster. Four allocations a turn, 112 million of them, every one dead before the next turn began. Two objects, and both were built only to be taken straight back apart by the very next lines of the loop. The Weaving: `res = step(...); if (w_data_index(res)) break; res_acc = w_data_field(res, 0);`. And the state Twine, taken apart by the step's own pattern on the way in and written out again on the way out. So the step is compiled in *statement* position instead — `Woven x` assigns, `Gentled y` assigns and sets a flag — and a state Twine is carried one component to a variable. Both are put together once when the loop ends, because `gentle` answers with a Weaving and `failing` reads which case it was. Every component is worked out before any is assigned, since the second half of a state Twine routinely reads the first and writing it early would be reading the next turn's. It is all-or-nothing per loop: the shape is checked before a line is emitted, so a step ending in a `ward`, or handing on something that is not a Twine written out on the spot, compiles exactly as it did. Eight shapes went into the differential corpus, including the ones it declines — and they earned their keep at once, turning up a bug older than this work: a `gentle` folding into a Web reserved its capacity against the loop's *answer* rather than its accumulator, which for a `gentle` means reading a WData as a WMap. Undefined behaviour that happened to be harmless, invisible until the Weaving stopped existing until the loop was over.
-- [x] **A fused fold hands back what its turn allocated, so a backtracking search forgets the branches it abandons.** Measured first: of the whole of 2025, day 10 was 816 ms of 1.2 s and 296 MB, and 70% of that was `wp_mend` *copying* — the branch shape no ownership analysis can ever bless, because a backtrack uses the collection it was handed once per **option** and the old value has to survive for the next one. So instead of freeing those copies one at a time, the turn forgets them all at once: the arena is a bump pointer, so a turn marks where it has got to, allocates whatever it likes, and puts the pointer back. **893 ms to 98 ms and 297 MB to 7 MB**, same compiler, one flag apart.
-
-  The whole difficulty is the one condition that makes it sound — nothing allocated during a turn may be reachable after it — and that is a question about the loop, not the arena. Four things have to hold, each of them a way for something to escape: the accumulator must be an unboxed Power, so what deliberately outlives the turn carries no pointer into it; the elements likewise; no stage may hold state across turns, since `scan` and `dupe` keep exactly what a release would take; and nothing reachable may store into a global, of which a Weave program has two — a `remember` table, which rules the loop out, and the memoised accessor a top-level value compiles to, which is dealt with by forcing those values before the region opens, where they were always going to end up. Anything that cannot be shown to satisfy all four compiles exactly as it did.
-
-  Chunks carry a serial so a release frees what was taken since the mark wherever it sits in the list, and the free lists are emptied only if something was freed while the region was open — a block freed before it was opened lives outside it and is still good. `-no-regions` turns it off, and nine shapes went into the differential corpus including the four kinds it declines.
+- [x] **A fused fold hands back what its turn allocated**, so a backtracking search forgets the branches it abandons: day 10 went 893 ms to 98 ms and 297 MB to 7 MB, behind four escape conditions and `-no-regions`.
 
 ## Performance
 
-- [ ] **"However you write it" still needs a real reference count.** The static
-  proof is wide now — a blacklist plus a type rule for reading, folds and tail
-  recursions and Twines of state for threading, and consumed parameters for
-  carrying ownership across a call — but it is still a proof, and a proof has
-  shapes it cannot see. The one that matters is a collection genuinely used
-  twice on a branch that only ever takes one of them, which no amount of
-  single-threading analysis will bless. A reference count would; weave.h already
-  sizes the field for it, and the ownership bit is the degenerate one-bit case.
+- [x] **Two of the three shapes the ownership proof could not see.** A
+  reference count would have covered these and is not being built, so they were
+  permanent until taken one at a time. Two were, and both were far more
+  expensive than "cheap on its own" suggested — each was measured before it was
+  touched and after.
 
-  Three known gaps, each cheap on its own if the count is not built:
+  | | before | after |
+  | :--- | ---: | ---: |
+  | a Web through two mutually recursive functions | 630 ms / 1102 MB | **8.8 ms / 10.1 MB** |
+  | a helper with a `[]` base case, consuming its Thread | 463 ms / 921 MB | **1.6 ms / 10.0 MB** |
 
-  - A member of a *mutually* tail-recursive group cannot consume a parameter.
-    The group compiles to one C function over a shared slot array, and a second
-    entry point per member is not a shape that fits.
-  - `isFoldOf` — a fold *over* the threaded collection, seeded with it — knows
-    `braid` and not `gentle`.
-  - A consumed parameter must be a plain name in every clause. Destructuring one
-    binds a window on its own array, and handing that back would be a second way
-    to see storage the caller has given up.
+  **A merged group updates in place.** The refusal was on the grounds that a
+  proof "would have to hold for every path through every member, not one loop".
+  It does have to, and that is the whole of it: the members *are* one loop over
+  one slot array, so slot i is the same C variable in every member and a jump
+  between them rebinds it exactly as a self-call rebinds a parameter. The proof
+  is the existing proof run once per member and required of all of them.
 
-- [ ] **Monomorphised container storage — the rest of the Thread half.** The
-  packed layout is built and measured: a `Thread Earth` stores eight bytes to
-  the element with the tag they share held once in `obj.kind`, `elems == NULL`
-  says which layout a Thread has, and `thr_at` rebuilds a Value from the two.
-  Advent of Code 2024 day 22 went from 682 ms and 566 MB to 546 ms and 351 MB.
+  One thing had to change underneath, and it was a wrong answer rather than a
+  slow one. A merged group passed `slots[1]` as its parameter, which is not a C
+  identifier, so `emitBound` copied it into an anonymous local — and the
+  ownership bookkeeping, which works by name, could not recognise it. The escape
+  then left *without* its `w_disown`: a Web handed back to a caller who keeps
+  it, still marked writable. Each member now reads its slots into named locals
+  first. My own test caught it, which is the only reason it is written here
+  rather than shipped.
 
-  What packs today is `earths`, any fused chain whose result type is
-  `Thread Earth`, and `rev`. What is left is the rest of the producers, and each
-  of them is the same shape of change — a packed branch beside the boxed one:
+  **A consumed parameter may be pattern-matched, so long as the pattern binds no
+  window.** The rule was "a plain name in every clause", and it is narrower than
+  that: what must not happen is a clause handing back a *view* of the array the
+  caller gave up, which only a rest pattern does. `f []` binds nothing at all
+  and `f [a b]` binds elements — values copied out, not views onto storage.
+  Refusing those cost a helper its consumption for having a base case, which is
+  how anyone writes one.
 
-  - **`sort` and `sortby`.** A sort of Earths is the most-written line in Advent
-    of Code that still unpacks, and the radix sort underneath already works on
-    an `int64` key. It wants its own pass over payloads rather than Values.
-  - **`flat`, `uniq`, `plait`, `pivot`, `col`.** All of them build a Thread out
-    of elements they read one at a time, so they can build a packed one when the
-    elements they read are packed. `flat` is the one that matters: a Thread of
-    Threads flattened is how a parsed input becomes a working set.
-  - **Water and Fire.** The layout is written for any Power that lives in the
-    Value itself, and `packedElem` in the compiler and `wp_waters` in the
-    runtime turn one on each. Nothing in the benchmarks wants them yet, which is
-    why they are not on.
-  - **Twine.** A `Twine (Earth, Earth)` is 64 bytes where 16 would do, and that
-    is what day 22's remaining 351 MB is mostly made of. It is the same trick
-    against a different header, and it is the next one worth measuring.
+- [x] **The third shape: `isFoldOf` knew `braid` and not `gentle`** — a fold that may stop early now owns its accumulator too, and the door it comes through is `rescue`. A Web threaded through a nested `gentle` went **696 ms and 1096 MB to 10.3 ms and 10.0 MB**, which is the plain `braid` control to within noise. Accepting `gentle` is the one-line half and buys nothing on its own: a bare gentle answers a `Weaving`, so the only way one reaches a fold's tail position is `rescue d w`, and the analysis has to look through that. The condition is the default. `rescue` picks `d` when the fold gave up, and writing through means the accumulator's storage already changed by then — so `gentle step t xs | rescue t` would answer a `t` the language says was never touched, which is both the natural spelling of "if an item fails, keep what we had" and exactly the shape that must be refused. A default that does not name the collection is safe, because the collection is dead the moment the default is chosen. The refusal is spelled dynamically: the accumulator is handed to `w_disown` before the `rescue`, so the runtime finds it shared and the first write copies. Verified in both directions by a program that stops after writing — 3 keys with the collection as default, and 5 without the check.
 
-  The one thing to keep in mind when adding a producer: the payload array is
-  freed at the size the elements round up to, and an odd number of them does not
-  end on the sixteen-byte boundary the allocator rounds to. `w_thread_packed_fit`
-  handles that for a buffer; anything that allocates payloads directly has to
-  agree with it. Getting it wrong hands out a block sitting on top of the
-  elements, which is how the first version of this failed.
+- [x] **A loop the user wrote hands its turns back.** A self-tail-recursive
+  definition whose parameters are *all* immediate Powers may release the arena
+  at every jump, because the parameters are the only thing crossing a turn
+  boundary and none of them is a pointer. `regions.go`'s question asked of a
+  loop the user wrote rather than one the fuser built.
 
-- [ ] **Reclaim memory.** The runtime allocates from an arena and does not
+  | 300k turns, peak RSS | before | after |
+  | :--- | ---: | ---: |
+  | a 64-element fused chain a turn | 270 MB | **1.9 MB** |
+  | a 256-element Thread built and `unwind`ed a turn | 1219 MB | **1.9 MB** |
+  | a Thread state carried across turns | 610 MB | 609 MB — refused, correctly |
+  | a `Web` state carried across turns | 469 MB | 466 MB — refused, correctly |
+
+  Flat at 1.9 MB from 100k turns to 10M — a hundredfold range, one number. So a
+  Weave loop can now run without end, which it could not before.
+
+  Three things worth keeping from doing it.
+
+  - **The mark is taken once, outside the loop, not once a turn.** Releasing to
+    where the loop *started* gives back every turn's storage at once and is
+    sound for exactly the reason releasing one turn is. It is less work and
+    reclaims more. A per-turn mark cost day 12 20%; hoisted, it is free.
+
+  - **The return path needs no condition**, which looks like the hole and is
+    not. A turn releases only when it jumps, so the turn that returns keeps its
+    storage; and since no parameter can point into the arena, a returned value
+    cannot point into any turn but its own. So the result may be a Thread or
+    Air — there are tests for both.
+
+  - `w_mark` and `w_release` are inlined in weave.h now, with the fast path
+    being "no chunk taken and nothing freed since the mark", which is two
+    counter compares and two stores. The slow path walks the whole chunk list,
+    and day 12 releases fifteen million times while allocating on almost none
+    of them.
+
+- [x] **`c->serial` was never assigned, and a region freed chunks on
+  uninitialised memory.** `w_release` decides what a region owns by
+  `c->serial > m.serial`; nothing ever wrote `c->serial`, and nothing ever
+  incremented the global it was compared against, so the test read whatever
+  `malloc` left behind and called `free` on the answer. It had not bitten —
+  large chunks come back kernel-zeroed often enough — but "works because the
+  garbage is usually zero" is not a memory model. Stamped in `new_chunk` now,
+  which is the one place a chunk is taken.
+
+  The same pass found `g_mem_taken` never coming down although `w_release_slow`
+  does `free(c)`, so `WEAVE_MEM_CAP` counted what a program had ever asked for
+  rather than what it held. It now rises and falls.
+
+- [x] **A read that changes the element type no longer defeats the in-place
+  update.** The result rule asked whether the collection's type *constructor*
+  occurred in a call's result, which refused every verb returning a Thread when
+  the collection was a Thread — most of the ways a program reads one. It now
+  asks whether the collection's whole type occurs: `rows as air` hands back a
+  `Thread Air` from a `Thread Earth`, and no `Thread Earth` is anywhere in the
+  answer, so the argument cannot have ended up in it.
+
+  It stays exactly as strict where it was doing work — `copies 3 g`,
+  `weld [g] xs` and `put w k g` all have the collection's own type in their
+  result, because that is what putting it inside something does — and the
+  twelve verbs that hand back a *window* on the buffer still block on their own
+  account. `rows as (mul 2)` is still refused, since its result really is the
+  collection's type; that is the remaining conservatism and it is sound.
+
+  What it unlocks is rendering. A board updated in place and read every turn to
+  draw it was the shape that had no way through.
+
+- [x] **A loop may keep a board.** `loopReleasable` now accepts a parameter that
+  is immediate *or* a collection the loop owns and writes through: an owned
+  update goes into the buffer the parameter already had, so from the mark
+  onwards it names storage the region never touches.
+
+  Three conditions, each a way that could stop being true. The updates must
+  never reallocate — `mend`, `twist`, `wind` on a Thread and `place` on a
+  Pattern write one slot of a fixed-size buffer, and the element's type is the
+  Thread's own so a packed Thread cannot be forced to widen; a `Web`, a `Circle`
+  and a `Link` grow, and are refused. No clause may hand the slot a freshly
+  built collection, which `ownedParams` allows and this does not. And the buffer
+  has to exist before the mark: the owned update verbs copy when handed a shared
+  collection, so a loop given one copied it on its first turn — *inside* the
+  region — and the release at the end of that turn would take back the buffer
+  every later turn writes to. `w_own` forces that copy before the mark instead.
+
+  | peak RSS | before | after |
+  | :--- | ---: | ---: |
+  | a Thread board, updated in place, rendered every frame, 2M frames | 4647 MB | **2.1 MB** |
+  | a Pattern board, likewise, read through `cell`, 200k frames | 3139 MB | **2.0 MB** |
+
+  A TUI game is now possible on the memory question alone. Two things a program
+  has to get right, neither of them obvious: the update must be written *inline
+  in the tail call* rather than bound to a name first, and a Pattern must be
+  read through `cell` rather than `cells`, since `cells` hands back a window on
+  the Pattern's own array and writing through it would be visible there. Both
+  are the analysis being right; both would be worth a diagnostic.
+
+- [x] **Two things about ownership that should be easier to get right.** Found
+  while making a game loop work, and each cost a whole board copy per turn with
+  nothing said. Both are done.
+
+  - [x] `weave rows2 is mend … rows` is refused where the same update written
+    inline in the tail call is allowed. The binding is not a second owner in any
+    real sense — nothing else can reach it — so this looks like a gap rather
+    than a rule.
+
+    It was a gap, and it was one line of the walk: a binding's value is walked
+    out of tail position, so the mention of `rows` inside the update failed the
+    rule that a bare mention anywhere but the tail hands out a second reference.
+    Right for a mention, wrong for a *handover*. A binding now moves the
+    collection when its value is an update of it and nothing after the binding
+    mentions the old name — and from there the collection *is* the new name, so
+    a second reference to `rows2` fails exactly where a second reference to
+    `rows` would have. The old name being dead is asked bluntly, of the
+    remaining bindings and the body together: a mention anywhere in them refuses
+    the move, even one the scoping rules would have shadowed.
+
+    The generator needed one line too, and it is what makes a chain work: a
+    binding whose value wrote through holds that storage on the same terms, so
+    `weave a is mend … rows` then `weave b is mend … a` is two writes rather
+    than one write and one copy.
+
+    Measured on a 5,000-element Thread updated through a named intermediate:
+    **1.0 MB and 0.002s, against 1.5 GB and 0.936s** at twenty thousand turns,
+    with the same answer. At two hundred thousand turns the copying build is
+    killed by the operating system and the writing one is unchanged at 1.0 MB.
+    Six tests, one of them a ceiling.
+  - [x] Nothing tells you when an update has quietly stopped writing through. The
+    difference between `wp_mend_owned` and `wp_mend` is a whole buffer a turn,
+    and the only way to see it is to read the generated C. `weave build -tally`
+    knows where the memory went; something should be able to say *why*.
+
+    It is `weave build -why` (and `weave run -why`), and it says which
+    collection, in which definition, and — the part that makes it worth having —
+    the *mention that lost it*, with the line and a caret under it:
+
+    ```
+    board.weave:3:18: `step` copies `rows` on every turn instead of writing through it
+     3 |   weave alias is rows
+       |                  ^
+     hint: `rows` is named here, where a second reference to it could outlive the call
+    ```
+
+    Four hints, one per way of losing it: named outside tail position, captured
+    by a lambda, named twice in one call, and read in a sibling argument after
+    the update beside it has already written through. The analysis already knew
+    all of this — it answers a bool to the code generator — so the work was
+    giving it somewhere to say so: the visitor records the first refusal and
+    where, and every entry point that walks a body hands it on. The first
+    refusal is the one kept, because the walk goes outside-in and the innermost
+    refusal names an expression the reader actually wrote.
+
+    Three things it deliberately does not do. It says nothing about a loop that
+    never updates its collection, because nothing was lost there and a report
+    that fires on every program is one nobody reads. It reports each mention
+    once, though four analyses may lose the same lambda capture — they are all
+    the same sentence and the same caret. And it changes nothing about the
+    program that comes out, which is what makes it safe to leave on; a test
+    compiles the same source both ways and compares the C.
+
+    The channel it uses is a second `diag.Bag`, which already renders a position
+    with its line and a caret, and which nothing ever asks whether it is empty.
+    A note there is not a problem with the program: it is an answer to "why did
+    this copy", asked by someone who went looking.
+
+- [x] **A fused fold over a *Thread* releases its turns too.** The one
+  condition `turnReleasable` names that does not survive examination: it
+  requires a span producer, on the grounds that "a Thread being walked does
+  not [count], because its elements are pointers into storage older than the
+  region". Older than the region is exactly why it is *safe* — the release puts
+  the bump pointer back to the mark, and storage predating the mark is not
+  touched. The producer is evaluated before the mark is taken, so even a Thread
+  built in the same expression is outside the region.
+
+  So the accumulator being immediate is the whole condition, and the element
+  type does not enter into it: an element cannot reach the next turn except
+  through the accumulator, which cannot hold a pointer. That would cover
+  `nums | braid ... 0`, which is most folds anyone writes, and the fused `bend`
+  building a Web per iteration two items below.
+
+  **Done, and the argument held.** `turnReleasable` now takes a span *or* a
+  Thread somebody already built, and the element type is no longer asked about
+  at all — the accumulator being an unboxed Power is the whole condition, which
+  is what the paragraphs above said it should be. Two edits: the producer test,
+  and the `WMark` line, which was emitted only in the span branch of the fused
+  loop and now also in the Thread one.
+
+  Measured on a fold over 200,000 strings whose step allocates. With the release
+  the arena stays **flat at 22.1 MB — the input Thread and nothing else — as the
+  work per turn quadruples**; without it, 55.1 MB and then 93.1 MB. It is also
+  *faster*: 0.061s against 0.094s, because reusing hot storage beats asking the
+  operating system for more. Two ceiling tests pin it, both of which pass with
+  the release and go over the ceiling without it.
+
+  Left where it is, deliberately, and pinned by a test so that moving it is a
+  decision: the pair producers (`enum`, `bond`, `items`, `couples`) and the ones
+  that walk a Pattern (`knots`, `cells`, the neighbour verbs) are safe by exactly
+  the same argument — they read out of storage older than the mark and carry
+  nothing of their own across a turn — but the mark is emitted in each
+  producer's own branch of the loop, so reaching them is eight edits rather than
+  two, and they want their own differential run. Day 12 is the program that
+  would notice.
+
+- [x] **Measured: how much a long-running loop leaks, and where the floor is.**
+  Asked whether Weave could run something unbounded — a TUI game loop — and
+  measured it rather than guessing. The first table is kept below because it is
+  what the numbers *were*, and because the difference is the point.
+
+  **Then.** Seven loop shapes, `-tally`, turn counts varied tenfold. Every one
+  that allocated grew exactly linearly in turns: ten times the turns, ten times
+  the bytes, no sublinear term anywhere. 61.0 MB at a million turns for one
+  two-element Thread a turn; 503.3 MB at a hundred thousand for a `Web` built
+  per iteration of a fused `bend`. The floor was zero — a loop over scalars
+  allocates nothing — so the constraint was never "long running", it was
+  "allocates per turn", and the smallest allocation there is cost 64 bytes that
+  never came back.
+
+  **Now.** Re-measured after the four releases built since: a user-written
+  loop's turns, a fused fold's turns, the fused fold's turns through a stage,
+  and the nameless buffer a chain builds for one call. The same shapes, the
+  arena's own figure for what it holds from the operating system:
+
+  | shape | 10k turns | 100k turns |
+  | :--- | ---: | ---: |
+  | scalars only, no collection | 1.0 MB | 1.0 MB |
+  | one two-element Thread, dead at the end of the turn | 1.0 MB | 1.0 MB |
+  | a 64-element chain built and unwound a turn, read once | 1.0 MB | 1.0 MB |
+  | a 256-entry `Web` built per iteration of a fused `bend` | 1.0 MB | 1.0 MB |
+  | a `Web` *state*, one `put` a turn | 1.0 MB | 1.0 MB |
+  | a 256-element Thread built and unwound a turn, then dropped | 1.0 MB | 1.0 MB |
+  | **a 256-element Thread *state*, `bend`ed a turn** | **20.0 MB** | **199.0 MB** |
+
+  1.0 MB is one arena chunk: the floor, and six of the seven sit on it however
+  long they run. Answers unchanged at every turn count, checked.
+
+  **One shape still grows, and it is the one the item below names.** A
+  collection carried *across* a turn and rebuilt by something that is not an
+  update verb: `xs as (x : add x 1)` builds a new Thread, the old one is dead,
+  and nothing frees it. In-place update does not apply because `bend` is not an
+  update; the loop's region does not apply because a region needs every
+  parameter to be an unboxed Power and this one is a Thread; escape analysis
+  does not apply because the Thread is a loop parameter rather than a binding
+  the function made. Perfectly linear at 2.05 KB a turn — 25k turns is 50.0 MB,
+  50k is 100.0 MB, 100k is 199.0 MB — which is the 256 payloads plus a header,
+  exactly once per turn.
+
+  Note the `Web` state is *not* in that case: a `put` is an update verb, so it
+  writes through and the loop is flat. The gap is a collection rebuilt rather
+  than updated.
+
+  What that means for anything frame-driven, which is what the question was
+  about: a game loop that keeps its world in numbers, in a `Pattern` or a `Web`
+  it updates, or in Threads it builds and drops within the turn, runs for ever
+  in one megabyte. One that rebuilds a collection into the next turn's state
+  with `bend` grows at the size of that collection per frame — at 60 frames a
+  second and a 256-element Thread, 442 MB an hour.
+
+- [ ] **A self-recursive local function is a reference cycle, and it is the only
+  one.** Weave data cannot be cyclic — strict evaluation, immutable values, no
+  mutable references, recursive types built bottom-up — so a reference count
+  would be *complete* here with no cycle collector behind it. With one
+  exception, found by looking: `w_closure_env` exists to put a closure into its
+  own environment, because a local function that calls itself has to appear
+  there, and the generated C is `Value c6[] = {l2}; w_closure_env(l2, c6, 1);`.
+
+  That is one shape, at one site, emitted by the compiler where it knows exactly
+  what it is doing — so it can be broken by construction (the self slot simply
+  not counted) rather than by a collector. Worth recording now because it is the
+  fact that decides whether counting is enough, and it is not obvious from
+  either the source or the spec.
+
+- [x] **SPEC's memory row was wrong, and is now right.** §Overview said
+  "automatic reference counting + in-place reuse (FBIP)". There is no reference
+  counting: `WObj.rc` holds `W_SHARED`/`W_OWNED`, one bit for whether an object
+  is uniquely owned. The row now reads "an arena, three compile-time analyses
+  that free what they can prove dead, and one ownership bit for in-place reuse",
+  the opening paragraph no longer says "reference-counted memory" either, and
+  **SPEC §13.4** is new prose saying what stands in for a collector: the arena
+  and its size-class free lists, the three analyses (in-place update, escape
+  analysis, and turn regions for both fused and user-written loops), that
+  nothing runs at run time on its own account, and what bargain that makes.
+
+- [x] **Reclaim memory.** Both named sites are done — see the two sub-items
+  below, and the note after them for what is deliberately left. The runtime allocates from an arena and does not
   collect. The `weave repl` worry in the earlier version of this item was
   misplaced — the REPL runs each line as a fresh process, so the arena dies with
   it. The real case is one long program with a large working set, and the
@@ -239,40 +665,118 @@ One line each; the detail lives in the commits.
   Both of those are one buyer's working set, kept two thousand times over, and
   neither is `rev`:
 
-  - [ ] **The Web a fused `bend` produces per iteration is never freed.**
+  - [x] **The Web a fused `bend` produces per iteration is never freed.**
     `collections.c:694` is `flat_new`'s table. `buyers | bend offers | braid ...`
-    fuses, so only one `offers` Web is *reachable* at a time — and all 2000 are
-    live, because releasing a Web is not something the compiler knows how to do.
-    This is `escape.go` again with `Web` added to what `freshThread` covers,
-    except that a Web's storage is only dead once the entries drawn out of it
-    are, so it wants care rather than a new line in a table.
+    fuses, so only one `offers` Web is *reachable* at a time — and all 2000 were
+    live, because releasing a Web is not something the compiler knew how to do.
 
-  - [ ] **A fused stage feeding a verb loses its buffer.** `program.c:202` is the
-    `zipwith` buffer inside `weave k is zipwith (...) hi lo | rev`. The release
-    analysis frees `weave` bindings by name, and this array has no name: it is
+    It turned out not to want a table at all. The answer was already in the
+    building: a fused fold hands back what its turn allocated, and the only
+    reason this loop did not was that `turnReleasable` refused any chain with a
+    stage in it. Only one stage keeps anything across a turn — `scan`, whose
+    accumulator is a Value built one turn and read the next. The rest keep
+    nothing, or keep a count in a C variable no arena ever sees. So the
+    condition is now "no `scan`" rather than "no stages", and whatever a `bend`
+    builds per turn goes back at the end of that turn, Web or Thread or anything
+    else.
+
+    The part that needed care was the early exits. A `sift` that declines
+    `continue`s straight past the release at the bottom of the loop, and so
+    would have kept exactly the turns it skipped — the same for `cull`, `drop`
+    and `dropwhile`, and for the `break` in `take` and `takewhile`. All six hand
+    the turn's storage back on the way out now, which is one helper and six
+    call sites.
+
+    Measured on the shape the item describes, a two-hundred-entry Web built once
+    a turn for two thousand turns: **13.0 MB to 1.0 MB flat**, same answer. Every
+    early-exit stage measured the same way and separately: `sift` 10.0 to 1.0,
+    `dropwhile` 10.0 to 1.0, `takewhile` 2.0 to 1.0, all with unchanged
+    answers.
+
+  - [x] **A fused stage feeding a verb loses its buffer.** `program.c:202` is the
+    `zipwith` buffer inside `weave k is zipwith (...) hi lo | rev` — the release
+    analysis frees `weave` bindings *by name*, and this array has no name: it is
     the fused argument of `rev`, born and abandoned inside one expression. Any
     `producer | stage` handed straight to a verb that copies does this.
 
-    `fuse.go`'s `conCollect` case is where the buffer is sealed and `app` in
-    `codegen.go` is where the verb call is written, so the shape is: bind the
-    chain to a temporary, call, release the temporary.
+    Done. The buffer is bound to a temporary, the call is made, and the
+    temporary is handed straight back — right after the call rather than at the
+    return, because the point is a loop: a site inside one has to give this
+    turn's buffer back before the next turn asks for storage, and a release at
+    the return would free the last of them and leak the rest.
 
-    The trap is the predicate. `escape.go`'s `freshThread` is *not* it, and
-    reaching for it would compile a use-after-free. It answers "does this verb
-    allocate the array it returns", which is a different question from "can the
-    result reach the argument's array" — `wp_chunk` and `wp_windows` are both in
-    the table and both build their elements as `w_thread(t->items + i, len)`,
-    slices straight into the argument. (The existing analysis is unaffected: it
-    only releases bindings in a function whose result type cannot carry a
-    Thread, so nothing sliced can outlive the free.) What this needs is a
-    second, smaller table, each entry checked against prelude.c by hand.
+    What had to be true is that **the call's result cannot reach the argument's
+    array**, and there are two ways to know it, which is what kept the table
+    small. Either the result cannot hold a Thread at all — which the type says,
+    and needs no list, and covers `join`, `air` and every verb that answers a
+    number — or the verb is one of four read in prelude.c and confirmed to
+    allocate its answer outright: `unwind`, `sort`, `sortby`, `uniq`. A verb in
+    `sharesStorage` is refused before either question is asked.
 
-  Past those two it is a `Taveren` or a `Thread` threaded through a loop the
+    The trap the earlier note called out was real and is avoided: `freshThread`
+    is *not* the predicate. It answers "does this verb allocate the array it
+    returns", which is a different question from "can the result reach the
+    argument's array" — `chunk` and `windows` are both in it and both build
+    their *elements* as windows into the argument, so freeing what they were
+    given would leave every element of the answer pointing into storage the
+    allocator has taken back. Both are pinned by a test that requires no release.
+
+    Measured on the shape the item describes, a two-thousand element chain
+    unwound once a turn for two thousand turns: **62.0 MB to 1.0 MB flat**, same
+    answer. Eight codegen tests and a ceiling test.
+
+  **Past those two**, and this is what is left rather than what was skipped —
+  the measurement above now says it is the *only* shape of loop that still
+  grows, and gives its rate: it is a `Taveren` or a `Thread` threaded through a loop the
   *user* wrote, which is the ownership bit rather than escape: `push` would need
-  the per-node flag the trie has, driven by the same analysis. Past *that* it is
+  the per-node flag the trie has, driven by the same analysis. (A user-written
+  loop whose parameters are all *immediate* is done, and is the region item
+  above; this is the case where one of them is a collection.) Past *that* it is
   a real collector. The standing guess that the bulk was `Held` boxes from
   `get w k | otherwise 0` is now disproved: they do not appear in the report at
   all, because an Earth in a `Hold` rides in the `Value` and never boxes.
+
+- [x] **A ward lines up its arms.** The patterns in a run of arms are padded to the widest, so the `gives` sit in one column and the bodies start where the eye already is — a ward is read as a table and a ragged separator makes you find the separator first. Two rules keep it from backfiring: a comment between two arms ends the run, because it is a divider the author wrote; and a run splits where the widths stop being comparable, at a spread of 8 columns, because one long pattern would otherwise push every short arm's body out to meet it. The one-line bracketed form is left alone — there is nothing above or below it to line up with. Seven files in the corpus reformatted, none by more than the padding.
+
+- [x] **`where` is a clause guard, and `sift` gave up its particle.** `f n where gt 0 n is …` beside `f n is …`, and the same on a ward arm, bracketed or in a block: a pattern says what shape the argument has, a guard says what has to be *true* of it, and a clause whose guard declines falls through to the next exactly as a pattern that did not match. The concern I raised — that `where` would then mean two things — turned out not to apply: `where Ord a` is how the *reference* renders a Talent constraint and is not in the grammar at all, so `where` had exactly one meaning to give up. Three things fell out of it. The guard is one application rather than a pipeline, so that the `is` after it is still findable, and the formatter puts back the brackets that buy the rest. A guarded clause **covers nothing** — the checker cannot evaluate a condition, so counting it would mean trusting the author that a set of guards is total, and a program whose guards all decline has nowhere to go; that is a runtime failure smuggled back in right after dividing by zero stopped being one. And a ward with a guard in it compiles flat with a jump out of the arm that wins, rather than as an if/else chain whose `else` is out of reach once a pattern has matched — kept to the wards that need it, so not one line of what any existing program compiles to moves. 20 files in the corpus rewrote `where p` to `| sift p`.
+
+- [x] **A third `mark` that counts the overlaps.** `allmarks "aa" "aaaa"` is `[0 1 2]` where `marks` is `[0 2]`: it steps one character on rather than past the match, so every window that could start one is reported. Counting how many times something appears in a line wants `marks`; a repeated run inside a longer one, or a palindrome scan, wants `allmarks` and would silently miss half of them with the other.
+
+- [x] **A regex, with the capture groups as a Twine.** `snare "mul\((\d+),(\d+)\)" line` answers `Hold (Air, Air)`, `snares` the same for every match, `like` for whether it matches at all. Groups decide the shape: none or one gives the text, two or more a Twine that wide, so `(a, b) gives …` takes one apart. **The pattern is parsed by the compiler, not the runtime** — it has to be, since the width of a Twine is part of its type — so it must be written out as a literal, a mistake in one is an error at the character it is on, and the machine in the runtime has no parser at all. The compiled program travels as a static packed Thread of instructions, which is what lets a partly applied `snare "…"` close over one like any other value. Dialect: no flags, no backreferences, no lookaround — literals, `.`, `[a-z]`, `[^a-z]`, `\d \w \s` and their capitals, `*` `+` `?` `{n,m}` with a trailing `?` for the lazy form, `|`, `(…)`, `(?:…)`, `^` and `$`. Backtracking, with a fuel ceiling so `(a+)+b` answers rather than hangs. Measured against Python's `re` on 3.5 MB with 200,000 matches: **72.7 ms against 111.2 ms**, same answer.
+
+- [x] **Division rounds down, and the remainder takes the sign of the divisor** — Python's rule rather than C's, so `div (neg 7) 3` is -3 and `mod (neg 7) 3` is 2. C gives the remainder the sign of the *dividend*, which means `mod` there answers a negative about a third of the time, and almost nothing anyone writes `mod` for wants that: wrapping an index round a grid, walking a cycle, hashing into a table all want a residue in `0 .. b-1`, and all are written `mod (add i step) n` without a thought for whether `i` went below zero. What it gives up is agreement with C and Go on negative operands; what it keeps is `a = add (mul (div a b) b) (mod a b)` for every b but zero. `w_floordiv` and `w_floormod` are the whole of it and both the inline form and the general verb call them, so they cannot drift. `INT64_MIN / -1` traps on the hardware and is answered rather than trapped now. `gcd`, `lcm`, `even`, `odd` and `divBy` read a remainder against zero and are unchanged.
+
+- [x] **A violated Talent said the wrong thing, and now names itself.** `high [f, g]` reported "`high` is not a function" — `high` is a function, and the reader was sent to the wrong end of the line. The cause: "a function has no X Talent" comes out of the Talent check for two different mistakes and the diagnostic reported both as the first. One is applying something that is not a function — `add 1 2 3` binds the callee's own type variable to a function on the way to failing, and that variable carries `Reckon` from `add`'s signature, which is why an arity mistake arrives as a Talent error at all. The other is handing a function to a verb that has to compare, order, print or hash what it is given. What separates them is the *argument*: in the second the function is in what was passed. So `sort [f]` now says "`sort`: a function has no Eq or Ord Talent" with a hint saying nothing can look inside a function, and `add 1 2 3` still says it is not a function. `TalentSet.String` joins with "or" rather than a comma while it was open — these are read inside a sentence, and a bare comma there says "and" when it means "or".
+
+- [x] **Every verb is one lowercase word, and six new ones.** `isUniq`, `divBy`, `isDigit`, `isAlpha` and `isSpace` were the only five of 263 carrying a capital in the middle, which meant remembering which — and `isprime` sat beside `isDigit` saying the same thing two ways. All five are in the ledger, so the old spellings can never come back. There is no hyphen or underscore anywhere and now no capital either: a lowercase word is a verb and a capital is a constructor, which is what tells them apart on sight.
+
+  New: `nan` beside `inf`, and `isnan`/`isinf` to ask. `isnan` has to exist
+  rather than being `eq nan` — NaN is the one value not equal to itself, so a
+  comparison cannot ask the question, and it is the single place in the language
+  where `eq` is not the way to test for a value. And `log`, `log2`, `log10`
+  beside `sqrt` and `cbrt`, taking a `Reckon` so an Earth is fine; zero answers
+  -`inf` and a negative answers `nan`, which is IEEE and is why `isnan` is next
+  door. Three values print as words with no literal to read them back —
+  `Infinity`, `-Infinity`, `NaN` — which SPEC §4 now says outright.
+
+- [x] **A green fast suite is not a green suite.** The floored-division change was reported as green on the strength of the fast packages, the corpus and its own new tests; `internal/build` held two older cases in `zero_test.go` asserting C's answers, and the Advent of Code corpus never takes a remainder of a negative, so nothing else looked. Two things came out of it. The claim: "green" names which suites ran. And the gap it exposed — the differential suite had no fast half, so adding a program there bought no signal for the better part of an hour, and two entries sat in it failing to *parse* from the commit that added them until the next full run. `make quick` is that fast half now: `TestEveryCorpusProgramChecks` parses and type-checks all 476 corpus programs in half a second, and the whole target runs in one. Reintroducing the exact bug fails it in 0.47 s. It found something on its first run, too — two corpus entries with the same name, byte-identical, so the shape that section is about had never been compiled.
+
+- [x] **A ward on the definition line ate the program's output.** Found while checking that the diagnostics work had not broken multi-line literals, and it is the worst kind of bug this language can have: `pick2 n is ward n` with its arms indented below, then a blank line, then the program's output — the output was read as an *argument to the ward*, so the program had no output expression left, and it compiled, ran, exited 0 and printed nothing. Not a regression; it predates the whole session. Nothing caught it because `weave fmt` puts `ward` on a line of its own, so no program in the corpus is written this way — the shape is only reachable by hand. A ward's arms are an indented block and a block ends whatever it was part of, so the juxtaposition around it now stops at the dedent, and the dedent ends the line.
+
+- [x] **Eight diagnostics, found by making the mistakes.** Forty-odd wrong programs written the way anyone writes them — typos, wrong arity, wrong variable, bad structure — and read for what came back. What was lacking: a transposed verb name suggested the wrong verb (`sfit` answered `shift`, one insertion away, while `sift` sat two substitutions off — Damerau weights fix it, a swap costing less than an edit); a suggestion preferred a built-in to a name one line away (`m` answered `e`, the base of natural logarithms, over the parameter `n` — scope order fixes it); a misspelt `is` or `gives` arrived as an unknown *name*, saying nothing about the binder; a call left short of its arguments was reported as "a function has no Show Talent", which names the symptom; the `_`-in-the-inner-brackets diagnosis existed but was unreachable, because what turns up is a function and the Talent check answered first; a lambda with one parameter too many was reported at the `sum` far below it, with nothing about partial application; an unclosed bracket put the caret on the blank line where the file ran out rather than on the bracket; and a chain in a `where` reported the `is` that went missing three tokens later rather than the rule.
+
+  Two things worth keeping from doing it this way. The `_` case had a good
+  message written for it that no program could ever reach — an ordering bug in
+  a diagnostic, which nothing but reading the output finds. And a first attempt
+  at the under-applied-call message was wrong for a Web key, where the function
+  is not under-applied at all; writing a sentence true in both places was
+  better than adding a second branch.
+
+  Left as it is: a Web literal left unclosed still reports the bracket and then
+  two follow-on complaints, because layout is suspended inside brackets and the
+  parser cannot see that the line ended. The bracket is first, which is what
+  matters, and suppressing the rest would cost a genuinely missing `:` its own
+  message.
 
 ## Asked for, not built yet
 
@@ -280,556 +784,703 @@ These came out of using the language. They are in the order they were raised.
 
 ### The build
 
-- [x] **`make test` cannot finish on slow hardware, and now does.** It ran
-  `go test ./...` with no `-timeout`, so every package got Go's default ten
-  minutes — and `internal/build` takes about twenty-four here, dying with a
-  panic that reads exactly like a real failure and is not one. Both halves of
-  the question are answered: the differential suite skips under `-short`, which
-  is what `make test` passes, and it runs on every push instead. `make
-  test-full` is the whole thing with a timeout that fits it.
-
-### Editing and tooling
-
-Nothing owed. The grammar and the language server are level with the
-language again.
-
-### The language
-
-Three questions were raised here and all three are answered: keep things as
-they are. The reasoning is kept because it is the reasoning against changing
-them, and the next person to want the change should read it first.
-
-- [x] **SETTLED, as it stands: `high`/`low` are what you asked for as `max`/`min`.** The
-  names were already taken: `max a b` and `min a b` are the binary verbs, and
-  a name cannot mean two things. So the Thread versions are `high` and `low`,
-  and the positions are `highidx`, `lowidx` and `seekidx`, following the `-idx`
-  convention you suggested. `dupe` answers `Hold (Earth, a)`.
-
-  Asked and answered: `high`/`low` stay, and `max`/`min` stay binary. Should
-  that ever be reversed, the *binary* pair is what gets renamed —
-  `larger`/`smaller` — and the ledger keeps the old names from coming back. It
-  is a five-minute change either way; it just cannot be both.
-
-- [x] **SETTLED, as it stands: a replace verb for a Thread, and finding in text.** The
-  find-all half is built — `siftidx` is every position passing a test and
-  `idxs` is every position a value occurs at, so `seek`/`sift` is no longer
-  the only pair with both halves. What is left is two things I did not build
-  because I am not convinced either earns a name:
-
-  - **Replacing a value in a Thread.** `bend (pick (eq old this) new this) xs`
-    already says it, in one pass, and reads as what it does. A verb would save
-    four words and add one more thing to remember.
-  - **Positions of a *substring* in text.** `fires text | idxs 'X'` covers a
-    character, which is most of it. A run of more than one — finding every
-    `XMAS` — has no short spelling, and the honest answer is that it wants a
-    rune index rather than a byte one, which is a wart to design around rather
-    than a line to write.
-
-  Replacing in text needs nothing: `replace` already swaps *every* occurrence.
-
-  Asked and answered: neither is built. `bend (pick ...)` and `fires | idxs`
-  cover them, and a substring search wants the rune-index question settled
-  first.
-
-- [x] **SETTLED, as it stands: thread verbs on Twines, and `fore`/`aft` on Threads.**
-  Two asks pointing the same way: that a two-part Twine and a two-element
-  Thread be interchangeable where it does not matter.
-
-  Both need the same thing and it is not small. `fore`/`aft` desugar in
-  the *parser*, to a `(fore, aft)` pattern, before any type is known — a
-  Thread would need `[fore aft ..]` instead, and nothing at that stage
-  can tell which. Likewise `sum (a, b)` would need `sum` to accept two
-  unrelated types.
-
-  The honest routes are: (a) a `Pair` Talent that both satisfy, with every
-  verb that wants one written against it — real work, and it changes the
-  signatures people read; (b) a type-directed elaboration after checking, so
-  the hole words resolve from `info.Types` — smaller, but it means holes stop
-  being a purely syntactic thing, which is what makes them easy to explain
-  today; (c) leave it, and lean on `thread (a, b)`, which already casts a
-  Twine of two of the same type to a Thread.
-
-  Which of those is worth it depends on how often it actually bites.
-
-  Asked and answered: (c) — leave it, and lean on `thread (a, b)`. Worth
-  logging the cases as they come up rather than guessing.
-
-### Verbs the vocabulary is missing
-
-Everything this section asked for is built — the six from reading the four
-longest Advent of Code 2025 programs, `Link` for the running question they did
-not cover, and `carve`, `tallies`, `tallied`, `sited`, `sites`, `base` and
-`unbase` from the vocabulary audit. What is left is two shapes the *Talent
-machinery* cannot say, both recorded under **Sharp edges** below rather than
-here, since neither is a missing verb.
-
-### What else the language needs
-
-Nothing outstanding. Structured input parsing was the last item here, and it
-is `delve`, above. What is left in this file is all compiler work under code
-that already reads the way it should.
-
-## From Advent of Code 2025
-
-All twelve days, both parts, are in `aoc/2025/`, verified against the examples
-in the puzzle text. These are what writing them turned up, worst first. Nothing
-here is a verb for one puzzle: each is something that came up more than once,
-or that would have come up in any year.
-
-### Bugs
-
-- [x] **`spans` reads a range, and `earths` keeps reading a sign.** Both
-  readings of a dash are needed in the same year — `x=-5` is one number and
-  `11-22` is two — so rather than guess from context they get a verb each.
-  `earths`' doc line now points at `spans`. Days 2 and 5 lost their parsing
-  entirely: `bounds is Source through spans`.
-
-### Missing, and general
-
-- [x] **A substring is one verb.** `take`, `drop`, `sever` and `rev` carry the
-  new `Ply` Talent and work on Air as readily as on a Thread, by rune and not by
-  byte, sharing storage the way the Thread versions do. Not `Bulk`: a Web has a
-  length and no order, and `take 3 someWeb` should not type-check. Not `nth`,
-  `first` or `takewhile` either — those answer with an *element*, and a Talent
-  cannot say that a Thread's element is `a` while Air's is `Fire` without
-  associated types.
-
-- [x] **`nth`, `first` and `last` read text.** What `Ply` could not carry, and
-  it did not need associated types after all: a `Strand c e` constraint beside
-  the Talents, settled when the call is typed and defaulting to the Thread
-  reading anywhere the container is not known.
-
-- [x] **`priors`**, `scan` with the value it started from kept, so it is one
-  longer than the Thread. That is the shape a prefix sum wants: a range's total
-  is one subtraction and the empty range needs no special case. Day 9's table
-  went from five lines to `barred through bend (priors add 0) through priors
-  (zipwith add) zeroRow`.
-
-- [x] **SETTLED, as it stands: `fore`/`aft` stop at two.** A three-part
-  Twine has no hole words, so `sortby (fore)` on `(distance, i, j)` is written
-  `sortby ((d, _, _) : d)`. Asked and answered: leave it. A pair has a first and
-  a second; a triple has no names anyone would agree on, and inventing two more
-  words for one shape is worse than the pattern that already says it.
-
-- [x] **Merging a Thread of ranges is `mesh`**, and this entry had been left
-  open long after it was built. The "build a Thread from the front" complaint it
-  started as was withdrawn — both ends are already one call, `weld [x] xs` and
-  `weld xs [x]`, so a `cons` would be a third way to say the second — and what
-  was underneath it was interval merging, the most repeated subroutine in the
-  event: 2021 day 5, 2022 day 4, 2023 day 5, 2025 day 5. Day 5 part two is
-  `ranges | mesh | bend width | sum` and has been since.
-
-### Sharp edges that cost real time
-
-- [x] **SETTLED, as it stands: a ring is read round and written straight.**
-  `wrap i xs` indexes with wrapping and `mend i x xs` does not, so a swap on a
-  ring says the wrapping twice in two spellings. Asked and answered: leave it.
-  Making `mend` wrap would change what an out-of-range index means for every
-  caller, and a wrapping twin is a fifth verb in that family for one shape.
-
-- [x] **SETTLED, as it stands: the comparison verbs read backwards.** `gt 0 x`
-  is `x > 0`, which is right for pipelines and unarguable, but both arguments
-  are Earth so a swap type-checks and runs. The checker cannot help: the rule
-  proposed here was "warn when the first argument is the more complex
-  expression", and every case actually reported was two plain names, so it would
-  catch a shape nobody writes and miss every shape that was written. The runtime
-  half — `weave trace` reporting sub-expressions — is a new record shape for the
-  trace format and for the editor plugin that reads it. Asked and answered:
-  leave it.
-- [ ] **Backtracking search keeps every branch it abandons — for the shapes
-  regions do not reach.** Largely answered: a fused fold whose turn is
-  self-contained now hands its storage back, which took day 10 from 893 ms and
-  297 MB to 98 ms and 7 MB. What is left is every search that does not sit in
-  one: a recursion that is not a fused fold at all, a fold over a Thread rather
-  than a span, one with a stage in the chain, one whose accumulator is a
-  collection. Each is a separate widening of the same four conditions in
-  regions.go, and each wants its own measurement first.
-
-  On the real input day 12's packing held 2.5 GB at exit and freed none of it.
-
-  The closure half of that is fixed, and not by the escape analysis this item
-  first proposed: a lambda passed to `any` or `all` is now *inlined into a fused
-  loop*, so it is never allocated at all. Nine million closures became none and
-  the peak fell to 1.6 GB. That is the better answer — freeing a thing is worse
-  than not building it — and it says the same trick is worth reaching for
-  wherever an escape question looks hard.
-
-  Day 12 itself no longer shows it: with the disown fixed the search allocated a
-  board per node and needed more memory than the machine had, so it was
-  rewritten to carry the board as three row bitmasks and the counts as one
-  packed number, and it now allocates nothing inside the search at all. That is
-  the honest answer for a *hot* search and it is not an answer for the language:
-  it took hand-packing state into integers, which is exactly what nobody should
-  have to do.
-
-  In-place updating cannot help here and it is worth saying why. A backtrack
-  uses the board it was handed once *per option*, not once — the old reference
-  has to survive for the next branch — so it is genuinely not single-threaded
-  and no analysis will ever say otherwise. What a search wants is the branch's
-  allocations going away when the branch does, which is the **reclaim memory**
-  item above, not this one. Of everything in this file, that is still what most
-  decides whether a search-shaped puzzle can be written naturally.
-
-### Found again on a real input
-
-The twelve days were written against the worked examples. Running them on a real
-one, and checking every answer against an independent reference, turned up two
-more things — and made the case for one already listed.
-
-- [x] **`uniq` was quadratic.** It compared each element against everything it
-  had already kept. Nobody notices that on a hand-written Thread; it was forty
-  of the forty-four seconds day 2 took, over eighty thousand candidates. It
-  keeps a Circle of what it has seen now — `Eq` is all the type asked for and
-  all a Circle key asks for — and day 2 went from 44 s to 219 ms. Order is
-  unchanged: the first of each value, where it first appeared.
-
-- [x] **Text is quoted inside a collection now, and the Done list is true
-  again.** `["a b", "c"]` and `["a", "b", "c"]` both printed `[a b c]`. Quoting
-  is a different question from the bracketing that was already there, so they
-  are two functions: a comma or a ` : ` keeps neighbours apart on its own, which
-  is why a Twine and a Web quote without also bracketing. At the top level text
-  stays bare — a program that prints a line wants the line, not the line in
-  quotes.
-
-- [x] **A ward's two shapes are told apart by the line, not by the brackets.**
-  `ward seekidx (r : test r) rows` read the lambda as an inline arm and the rest
-  as nothing at all, because the old rule — the subject stops at the first
-  bracketed group holding a `:` — cannot tell an arm from a lambda. The rule now
-  is: an indented block after the ward's line means the arms are down there and
-  *all* of the line is the subject; otherwise the arms are the run of bracketed
-  `pattern : body` groups the line **ends** with. A lambda in the middle of a
-  subject has something after it, so it is never mistaken for an arm.
-
-  This is also the rule the tree-sitter grammar already used, so the compiler
-  and the editor agree where before they quietly did not.
-
-- [ ] **Three of twelve days needed a different algorithm at full size**, and
-  each was a case the example could not have shown: day 9's plane is 10¹⁰ tiles
-  rather than 126, day 10 has a machine with more counter states than there are
-  atoms in a person, day 8's constant is given per input. None of that is the
-  language's fault. It does say what a `weave test` fixture is worth: the
-  examples all passed while three programs were wrong.
-
-### What the four biggest programs suggest for the vocabulary
-
-Lines are `weave fmt -terse`, comments and blanks dropped; times are the real
-input. This is the reading that produced the six verbs — the numbers are as
-they stood *before* them and before the fusion work; the current ones are in
-**Measured again**, below.
-
-| day | lines | time | | day | lines | time |
-|---|---|---|---|---|---|---|
-| 10 | 78 | 1.0 s | | 6 | 18 | 9 ms |
-| 12 | 60 | 9.0 s | | 1 | 16 | 7 ms |
-| 9 | 51 | 213 ms | | 11 | 15 | 6 ms |
-| 8 | 31 | 513 ms | | 4 | 15 | **4.4 s** |
-| 7 | 21 | 10 ms | | 3 | 13 | 6 ms |
-| 2 | 19 | 94 ms | | 5 | 10 | 5 ms |
-
-Days 10, 12, 9 and 8 are both the longest and the slowest. Day 4 is the odd one
-out — fifteen lines and four seconds, because the loop *is* the program.
-
-Reading those five for what a verb could have carried:
-
-- [x] **`combos 2` was already there and I wrote it out twice.** Days 8 and 9
-  both open with `span 0 (sub n 2) through mapcat (i gives span (add i 1) ...)`,
-  which is `combos 2` exactly. Two lines each, in the two longest programs, for
-  a verb that exists. Worth knowing *why* it was not reached for: `combos`
-  answers `Thread (Thread a)`, so a pair comes apart as `[a b]` and not
-  `(a, b)`, and every other pairing verb in the language — `pairs`, `cross`,
-  `zip` — answers Twines. That is the whole reason it did not look like the
-  right tool.
-
-The six verbs this argued for are built and listed under **Done**; what is left
-below is what reading them *ruled out*.
-
-Two that reading these did *not* support, worth writing down so they are not
-proposed again: day 10's integer elimination and day 12's polyomino packing are
-each one puzzle's algorithm. Day 12's eight orientations look general, but
-`spin` and `flip` already cover a Pattern, and what day 12 needs is a *set of
-cells* — the gap is a conversion, not a verb.
-
-### The formatter
-
-- [x] **Every code line in the repository is inside the margin now.** The three
-  that were not turned out to be two missing cases, and neither was the one this
-  item guessed — a destructuring lambda head already broke fine.
-
-  The first was a **chain ending in a hole word**. `xs | aft` desugars in the
-  *parser* to a match on the pair it opens, so by the time the formatter sees
-  it the chain is a Ward with a chain inside it and stops looking like a
-  pipeline at all — one `| aft` at the end of a line kept the whole thing on
-  one line however long it got. Reading those back as stages fixed both of day
-  1's lines.
-
-  The second was a **bracketed literal argument**. A Thread literal broke one
-  element to a line at the top level and nowhere else, and a Twine literal never
-  did. Both break now, with the comma leading so that every line after the first
-  opens no block and continues the one above — the form a Thread already used.
-  That also has to see through the hole words: `as (a, b)` is a lambda whose
-  printed text *is* its body, so the seam to break at is the body's.
-
-- [x] **A long call breaks at its arguments**, the same seam a pipeline stage
-  already broke at. It only broke pipelines before, so a nested `pick` — which
-  is how a Weave program says "otherwise" — ran to whatever length it liked:
-  270 characters in day 12, 217 in day 9, and every one of the twelve solutions
-  failed `weave fmt -check` on a form nobody would have chosen. A canonical form
-  worse than what people write by hand is one they stop running, and then it
-  stops being canonical.
-
-  Three things can now be broken into, each inside the brackets it already sat
-  in: a call, a pipeline, and a lambda whose body is either. The closing bracket
-  is carried down and lands on the last line written, however deep the breaking
-  went. What did not fit goes one argument to a line at a further indent, which
-  reparses because a deeper line that opens no block continues the one above it.
-
-  `make fmtcheck` covers `aoc/` as well as `examples/` — the only programs here
-  written to be read rather than to show a feature off, and so the ones worth
-  holding the canonical form to. Three code lines are still over the margin; see
-  the open item above. The rest of what runs long is comments, which the
-  formatter does not reflow and probably should not.
-
-### Measured again, after the boxing round
-
-All twelve of 2025 on the real inputs, terse and comment-free, best of three on
-a container whose timings swing by a factor of five — so the line counts are
-exact and the milliseconds are the floor, not the average. Peak heap is what
-`weave build -tally` reports; the "was" column is the same programs before this
-round of work on what a value costs to hold.
-
-| day |  loc | ms | was | peak | was | what dominates |
-|-----|-----:|---:|----:|-----:|----:|----------------|
-| 1   |  20  |   5 |   5 |   2.2 MB |   2.2 MB | — |
-| 2   |  19  |  49 |  48 |  31.8 MB |  31.8 MB | generating the repeated-block candidates |
-| 3   |  14  |   5 |   4 | 832.0 KB | 863.2 KB | — |
-| 4   |  12  |  61 |  97 |  17.7 MB | 104.9 MB | a partial application per cell, now free |
-| 5   |   7  |   4 |   4 | 134.9 KB | 134.9 KB | — |
-| 6   |  18  |   6 |   7 |   2.8 MB |   4.4 MB | — |
-| 7   |  23  |   5 |   9 |   1.2 MB |   1.2 MB | — |
-| 8   |  27  | 190 | 433 |  76.6 MB | 435.2 MB | building 500k edges; the sort is a quarter of what it was |
-| 9   |  42  | 182 | 196 |  47.7 MB |  78.0 MB | the flood fill and the running-sum table |
-| 10  |  78  | 223 | 314 | 296.7 MB | 509.6 MB | the null-space sweep, one board copy a try |
-| 11  |  18  |   4 |   5 | 795.5 KB | 913.1 KB | — |
-| 12  |  93  |  75 |1141 |   1.4 MB |   1.6 GB | the backtrack, rewritten to carry numbers — and it was wrong |
-
-Total **0.81 s** for the year from 371 lines, against 2.26 s and 2.7 GB of peak
-heap when the round started. The milliseconds are the floor across three sweeps
-rather than one, because the container drifted by half again between them; the
-peaks are exact.
-
-Against Go, on this machine, best of five (`python3 bench/run.py -n 5`):
-
-| benchmark | weave | rss | go | rss | ratio |
-|---|---|---|---|---|---|
-| `fib 32` | 13.9 ms | 9 M | 16.3 ms | 9 M | **0.85×** |
-| `chain` | 35.1 ms | 9 M | 55.3 ms | 9 M | **0.64×** |
-| `chainalloc` | 34.7 ms | 9 M | 875.3 ms | 683 M | **0.04×** |
-| `loop` | 117.7 ms | 9 M | 111.2 ms | 9 M | 1.06× |
-| `collatz` | 41.3 ms | 9 M | 81.3 ms | 9 M | **0.51×** |
-| `mapbuild` | 280.5 ms | 50 M | 547.6 ms | 45 M | **0.51×** |
-| `text` | 255.1 ms | 241 M | 338.2 ms | 95 M | **0.75×** |
-| 2024 day 1 | 3.6 ms | 9 M | 3.9 ms | 9 M | **0.92×** |
-| 2024 day 2 | 5.7 ms | 9 M | 4.7 ms | 9 M | 1.22× |
-| 2024 day 10 | 4.6 ms | 9 M | 4.5 ms | 9 M | 1.00× |
-| 2024 day 11 | 61.1 ms | 20 M | 54.9 ms | 11 M | 1.11× |
-| 2024 day 22 | 921.2 ms | 567 M | 368.5 ms | 9 M | 2.50× |
-
-`mapbuild` moved most: 0.92× and 98 M before, 0.51× and 50 M now. Day 22 is
-still the one that loses, and still for the reason performance.md gives. Nothing
-in this suite sorts, so none of it shows the sort work.
-
-What that leaves:
-
-- [x] **Day 12 allocated 1.6 GB and freed none of it**, 1.18 GB of it nineteen
-  million Twines — `o as (add (div pos w) fore, add (mod pos w) aft)`, one
-  per cell of every orientation tried. It was also *wrong*: the whole search
-  depended on an owned Thread escaping `fill` still writable, and once that was
-  fixed it needed more than eight gigabytes on the worked example. Rewritten to
-  carry three row bitmasks and a packed count instead of a board and a Thread of
-  counts, it allocates nothing inside the search: 1.1 s for 15 million
-  placements on the worked example, 90 ms on the real input. Checked against the
-  old algorithm — which is correct, only slow, now that the disown is right — on
-  720 random small inputs.
-
-  The shape it was written in is still the one anybody would write, and it is
-  still 64 bytes per pair where 16 would do. That part is the **monomorphised
-  container storage** item above arriving from the other direction, and it is
-  what would let the natural spelling stand.
-
-- [ ] **Day 8 is entirely `couples` + `sortby` on half a million triples.** The
-  union-find walk over them is free by comparison; cutting the program to just
-  the edge list and its sort reproduces the whole runtime. `Link` duly bought
-  clarity and no time at all — as predicted.
-
-  Two thirds of what it was holding turned out to be boxing rather than sorting,
-  and both are gone: a `Held` of a heap value no longer allocates, and the empty
-  Thread `else []` hands back is one object. 435 MB became 69 MB without
-  touching the program.
-
-  The sort itself was then measured rather than assumed, and the claim recorded
-  here was wrong: `sortby` already worked the key out once per *element*, and
-  `Keyed` was an array slot, not a box. The cost was libc's `qsort` — an
-  indirect call per comparison, generic byte-wise moves, and no guarantee of
-  stability. A stable merge sort with a radix path for Earth keys took it from
-  171 ms to 58 ms, and day 8 to 190 ms.
-
-  What is left is the other half of the day: 125 ms building half a million
-  `(distance, i, j)` triples, which is a boxed 3-Twine each. That is the
-  **monomorphised container storage** item and nothing else.
-
-- [ ] **Integer linear systems.** Day 10 part two is 40 of its 87 lines: Gauss
-  elimination over the integers with gcd row reduction, a null-space sweep and
-  back-substitution. It is genuinely common — 2023 day 24, 2024 day 13 — but it
-  is also genuinely large, and a verb that solved it would have to decide what
-  to do about the null space, which is the part each puzzle uses differently.
-  Recorded as observed, not proposed.
-
-  Asked: does this mean a shelf of linear-algebra verbs on Threads or Patterns?
-  Answered no, and the reason is worth keeping. Nothing in the 40 lines is a
-  matrix operation. There is no `matmul`, no determinant, no inverse; a
-  determinant over the rationals would not even answer the question, because
-  the puzzles want the *integer* solutions and that is a different problem. The
-  40 lines are one algorithm — integer Gauss with gcd reduction — and the verbs
-  it is written out of already exist. Adding `matmul`, `transpose`, `identity`
-  and friends would leave those 40 lines exactly as they are.
-
-  So if anything is added here it is the one thing that is actually wanted:
-  a verb that takes a Pattern of Earth as an augmented matrix and hands back
-  the integer solutions, and whose whole difficulty is what it says about the
-  null space. That is a design question, not a shelf of functions. Two shapes
-  worth weighing when it comes up: hand back the particular solution plus a
-  basis for the null space and let the puzzle pick, or hand back `Stilled` for
-  anything not uniquely determined and make the under-determined case somebody
-  else's problem. The first is honest and the second is what four puzzles out
-  of five actually need. Not started; recorded so the next look starts here.
-
-- [ ] **`weave trace` gives up the fusion `weave run` gets.** Asked why the
-  trampoline walk shows no ghost text at all when `weave run` answers it in
-  10 s: because trace mode compiles a pipeline stage by stage so that every
-  source line has a value to report, and a chain compiled that way is not a
-  chain any more. Measured on that program: 26.5 s under `weave trace` against
-  10.1 s under `weave run`, so 2.6× — and `-O0`, which trace also uses, is part
-  of the rest. The time limit below means this no longer costs the file its
-  ghost text, but the gap itself is real and unaddressed.
-
-  There is a cheap half of it available. Staging is only needed for a chain
-  that spans more than one line; a definition written on one line has exactly
-  one place to report and could be compiled whole, fused, exactly as `weave
-  run` compiles it. Nothing has been measured to say what share of a real file
-  that is.
-
-- [ ] **Thread destructing** in a lambda works fine, but list destructing into 
-  multiple top level variables from a Thread gives a warning
-
-- [ ] **Formatter** does the formatter even allow the 1 line local variable 
-  (weave ... into) syntax?
-
-### Thematic Vocabulary Suggestions (Collision-Free)
-| Current Verb | Proposed WoT Verb | Lore Reason / Context |
+- [x] **`make test` cannot finish on slow hardware, and now does** — `-timeout 40m`, because `internal/build` runs past Go's default ten minutes.
+
+- [x] **SETTLED: `high`/`low` are the Thread versions of `max`/`min`**, because a name cannot mean two things.
+
+- [x] **SETTLED: the find-all half is `siftidx` and `idxs`**; a Thread replace verb and a text find were left unbuilt, neither earning a name over `bend (pick (eq old this) new this)`.
+
+- [x] **SETTLED: thread verbs do not take Twines, and `fore`/`aft` do not take Threads** — `thread (a, b)` is the crossing, and it is one call.
+
+- [x] **A body's `channel` bindings see each other.** One could always call
+  itself and the ones above it; now it may call the ones below, so a set of
+  local functions that call each other can be local, and closes over the body
+  around it instead of threading its shared constants through four signatures.
+
+  The open question was whether the group is the whole body or a run of adjacent
+  bindings, and the answer is **neither**: it is the set tied together by a call
+  that reads *downwards*, taken as one binding written where its first member
+  is. Adjacency is not the relation anyone means — two functions that call each
+  other are a set whether or not something is written between them — and the
+  whole body is more than is needed and costs more than it should: it would put
+  every `channel` in one monomorphic group, so a local helper used at two types
+  by another local would stop compiling, and it would move every channel's
+  scope to the top of the body.
+
+  What the relation buys instead is that **nothing that compiled before compiles
+  differently now**. A `channel` that calls only itself and the ones above it is
+  in no set at all: it keeps its own position, its own generalisation, and every
+  `weave` above it — including one written after another channel. The only
+  programs the new rule touches are the ones that did not compile at all.
+
+  The cost, and it is the honest one: a set is one binding, so a `weave` written
+  *between* two of its members is not in scope for it. That is reported as the
+  forward reference it is, and the report is better than it was — a name bound
+  further down the same body now says so and says which line, where it used to
+  offer the nearest short name in scope, which for a local is nearly always the
+  wrong guess and was nearly always what came out.
+
+  Neither half needed a new idea. The checker infers the set together and
+  generalises it as a unit, which is `inferGroup` for the top level moved
+  inwards; the generator makes every closure in the set empty, binds the names,
+  and fills the environments afterwards, which is what `recursiveBind` already
+  did for one binding. Finding the sets is a union-find over the downward calls,
+  in `ast/channels.go`, so both phases meet the same set at the same member.
+
+  Not applied to day 12 — that is AOC work and waits to be asked for — but that
+  is what it was for, and the four functions its search is made of are now
+  writable as one local set over one `w` and `h`.
+
+- [x] **`rask`, `crust` and `domain`** — `Air -> Air -> Weaving Air Air`, the
+  source and the input in, what it printed out. The input goes last so a chain
+  reads `Source through rask src`.
+
+  All three tools read a *file* and dispatch on its extension, none takes source
+  on stdin, so each call writes the program and the input into a temporary
+  directory of its own and takes it away afterwards, whether the tool succeeded
+  or not. `crust run <f>`, `domain run <f>` and bare `rask <f>` are the three
+  invocations, read off each project rather than guessed. Verified end to end
+  against a real `rask` built from source: `rask "ints(input) | sum" Source` on
+  `1 2 3 4` answers `10`.
+
+  Nothing is shipped and nothing is looked for at build time. A missing binary
+  is `Gentled "`rask` is not installed, or is not on PATH"` — exit 127 from the
+  shell, which is worth telling apart from the program being wrong — and a tool
+  that ran and failed carries its own stderr back in the Gentled. That is the
+  whole of "only works if that binary is already present".
+
+  Two things worth knowing, both measured rather than assumed. This is the first
+  thing in the runtime that leaves the process, so two calls may answer
+  differently — the only place in the language where that is true. And what
+  follows from it is not a special case: two separate calls run the tool twice,
+  a top-level value holding one runs it *once* however often it is read (a
+  top-level value is a memoised accessor), and `remember` over a function that
+  calls one caches it. None of that is forbidden, because running an expensive
+  solver once and keeping the answer is the reason to reach for either. There
+  are tests pinning all three counts.
+
+  It also costs the runtime its first POSIX dependency — `popen`, `mkdtemp`,
+  `rmdir` — asked for with a `_POSIX_C_SOURCE` in prelude.c alone rather than by
+  loosening `-std=c11` for everything, since the rest of the runtime is ISO C
+  and every platform the flake builds for is POSIX anyway.
+
+- [x] **`glimpse`: `ward` that answers a Hold.** The boilerplate this asked to
+  remove is real — a `Held` on every arm and a `_ gives Stilled` at the end —
+  and it is gone:
+
+  ```
+  f n is glimpse n (0 gives "zero") (1 gives "one")   # Earth -> Hold Air
+  ```
+
+  It is a second word rather than an implicit rule about a ward that misses
+  cases, and the reason is worth keeping. Implicit would make a ward's *type*
+  depend on whether it happened to be exhaustive, and two things follow, both
+  bad. Completing a ward — the ordinary last step of writing one — would change
+  the type of the function holding it and break every caller. Worse, adding a
+  constructor to a declared type would stop reporting the wards that do not
+  handle it, which is the most valuable thing exhaustiveness does: instead of
+  "add an arm for `Blue`" pointing at the four places to fix, each would
+  silently start answering a Hold and the errors would surface as type
+  mismatches at call sites, or nowhere at all where a ward was already partial.
+
+  So `ward` still means "I have covered everything, hold me to it" and
+  `glimpse` means "I have covered what I care about", and neither word's
+  meaning depends on its contents. The cost is one word instead of none; the
+  saving over writing it out is the same either way.
+
+  It is one rewrite in `ast/glimpse.go`, between parsing and checking, exactly
+  where `ExpandPatterns` sits and for the same reason — the formatter reads the
+  parse tree and has to print back what was written. Nothing below that pass
+  knows the word exists, so the checker, the exhaustiveness algorithm and the
+  code generator all see an ordinary total ward and needed no special case. Two
+  things did have to know: the *lexer*, whose layout rule opens a block after
+  `ward` and had to learn the second word or the indented form would not parse,
+  and the *formatter*, since printing a glimpse as a ward would change what the
+  program means and there is no style that flips it.
+
+  A glimpse that happens to cover every case is fine — the `_ gives Stilled` it
+  gains is then unreachable, and reporting that would blame a line nobody wrote
+  for being what the word exists to supply.
+
+- [x] **The same for a set of clauses, and it is the same word.** A definition
+  that matches in its parameters has no keyword to hang the meaning on, so the
+  marker goes where `remember`'s goes — before the name, marking the definition
+  rather than one equation:
+
+  ```
+  glimpse sides Round is 0
+  sides Square is 4
+  ```
+
+  which means `sides Round is Held 0`, `sides Square is Held 4`, `sides _ is
+  Stilled`. Writing it on any clause marks all of them, exactly as `remember`
+  does, and the formatter puts it back on the first. Both markers may be written
+  and in either order — they answer different questions and neither implies the
+  other — and the formatter prints `remember glimpse`.
+
+  The decision the entry asked for was between a marker and nothing at all, and
+  the answer is a marker with the word already spent rather than a second one.
+  It is the same idea in both places — "I have covered what I care about" — and
+  the rewrite is the same rewrite one step out: a `Held` round every body and a
+  catch-all on the end, done in ExpandGlimpses between parsing and checking, so
+  nothing below that pass knows either form exists. `remember` proved the shape
+  of the marker; this only had to follow it.
+
+  Three things had to be decided rather than copied. **Telling the two apart**:
+  `glimpse` before a name is a definition and before a subject is a ward, and
+  the parser separates them the way it already separates `f x is …` from an
+  output line beginning with `f` — by whether the line has an `is` outside
+  brackets. A glimpse ward never has one, since its arms are bracketed or
+  indented and the lookahead stops at the newline either way. **Nothing to match
+  on**: a definition taking no arguments has nothing that can fail to match, so
+  its Hold would always be Held and the word would be a longer way of writing
+  it; that is an error, not a no-op. **The added clause is not the reader's**, so
+  it is marked and skipped by the can-never-match report, or a glimpse whose
+  clauses happen to cover everything would be blamed for the line it was given.
+
+  One thing falls out that is worth having on purpose. A guarded clause covers
+  nothing — the checker cannot know a `where` is ever true — so a set of guarded
+  clauses has always needed an unguarded one at the end, written by hand and
+  usually giving up. `glimpse` supplies exactly that clause, and gives the
+  giving-up a type that says so.
+
+  The tree-sitter grammar needed the marker too, spelled out as the two orders
+  rather than a repeat so that a leading `glimpse` is still told from a ward by
+  the lookahead a definition already buys — no new conflict.
+
+- [x] **A crash is marked now, the same as a timeout or a memory ceiling.** The
+  literal "never ending" case already worked: a self-tail-recursive function
+  loops for ever and the timeout catches it exactly as it catches anything
+  slow, and `-watch`'s live-flushed head shows the first calls regardless. What
+  did not work was a recursion that is *not* tail-recursive and has no base
+  case — SPEC's promise that a tail call costs what a loop costs never applied
+  to it, so it runs the C stack out, and the operating system ends the process
+  with a signal rather than the program stopping on its own. `runFor` folded
+  that into the same case as a deliberate `w_fail`: "stopped for a reason of
+  its own, said why on stderr" — except a crash says nothing on stderr, so the
+  line that needed it reported nothing at all, with nothing anywhere to say a
+  crash was why. That was true with `-watch` too: the calls before the crash
+  showed, and then the file just went quiet where the answer was most wanted.
+
+  Fixed by telling the two apart. Go reports a signal-killed process with exit
+  code -1, which a deliberate `exit(1)` from `w_fail` never produces, so the
+  distinction was already sitting in `err` unused. A crash now marks its line
+  `⊠`, goes through the same blame-and-blank turn a timeout or a memory ceiling
+  already does — so the rest of the file keeps reporting — and prints the
+  signal on stderr, which used to be silent. Climbing the optimisation ladder
+  does not apply to it: raising `-O0` to `-O3` changes speed, not whether a
+  non-tail recursion overflows the stack, and treating a crash as a reason to
+  retry at a different optimisation level would make an already-rare outcome
+  harder to reason about for no real chance of a different answer.
+
+## Text is a Thread of Fire, or it is not
+
+One group, because all of it is the same machinery — the `Strand` and `Ply`
+Talents, and the pattern checker that has to agree with them. Doing any one of
+these alone means touching that machinery twice.
+
+- [x] **Thread patterns destructure text.** `[first ..rest]` reads an Air the same way it reads a Thread, `..rest` binding the container so text stays text; the walk is linear because the length test stops as soon as it knows.
+
+- [x] **`spell` is the other half of `fires`**, replacing `xs as air through join ""`.
+
+## Patterns that fail late, and the errors nobody can catch
+
+- [x] **A lambda is held to the same coverage rule as a binding.**
+
+- [x] **A Thread pattern that cannot cover everything is a filter, not a mistake** — your idea: such a lambda answers `Hold b`, so the value that missed leaves by the front door and the type will not let the caller ignore it.
+
+- [x] **Pattern traps carry a position.**
+
+- [x] **Dividing by zero answers zero**, and `divBy 0` answers divisibility instead; the identity `a = mul (div a b) b | add (mod a b)` is given up at zero.
+
+- [x] **What is left that can stop a program, audited**: an opt-in overflow check, `solve` on numbers too large, and out of memory. Nothing a checked program can reach.
+
+## The formatter's remaining opinions
+
+One group: all three are `internal/format`, and two of them are the same
+question — does the formatter *preserve* what was written or *impose* a form.
+
+- [x] **The one-line `weave … into …` survives `weave fmt`**, until it outgrows the margin.
+
+- [x] **Digit grouping**, an underscore every three digits above three — and `formatFloat` stopped using `'g'`, which was writing floats the language could not read back.
+
+- [x] **A bracketed ward that outgrows the margin breaks one arm to a line.** I had recorded this as "appears already fixed" having only tried statement position; inside a lambda it ran to 139 characters against a margin of 80. A block ward really cannot go in expression position, but the bracketed form breaks, which the code had not considered.
+
+- [x] **A pipeline stage with no named verb ran past the margin unbroken.** `xs through (n : ward n …)` — the lambda standing in the verb's own place, rather than as an argument to one like `bend` — had no argument for the stage-breaking code to find a seam at, so it gave up and printed the whole stage on one line however long the ward inside got. `through bend (n : …)` already broke correctly; the bare form fell through the gap between that case and the ordinary-call one. Found from a real 108-column line.
+
+## Verbs the vocabulary is still missing
+
+One group: every one of these is the same four-file change — an entry in
+`internal/prelude/prelude.go`, a `wp_*` in the runtime, a line in the codegen
+table, a word in both highlight queries — so they cost far less together than
+apart. Split into the ones that came from writing programs and the ones that
+came from reading about the puzzles.
+
+### From programs actually written
+
+- [x] **`isUniq`** — spelled to match `isDigit` and its neighbours, and to pair
+  with `uniq`, which drops the repeats this only asks about.
+- [x] **`tuck` and `pluck`** — a strand put in at a place and one pulled out, following `mend`'s rule for an index nothing is at.
+
+- [x] **`astar`**, answering the cost as well as the path. Measured honestly: 2.09 s against `route`'s 4.35 s on an open grid, and slower than `dijkstra` on a walled one, which is A*'s worst case.
+
+- [x] **Shoelace and Pick's theorem** — `area` is the ground a closed loop of Knots covers, `enclose` the whole cells strictly inside it. Two verbs rather than one with a flag, because a program usually wants both and adding them is the third question.
+- [x] **`primes` and `isprime`**, and they are not the same problem done differently. `primes` is the third endless producer beside `flow` and `cycle` — a segmented sieve holding one block and the base primes that reach it, keeping nothing it has already yielded: the millionth prime in 48 ms, the sum of every prime below ten million in 30 ms. `isprime` is trial division by sixteen small primes and then Miller-Rabin in Montgomery form over a base set chosen by size, three bases below 4,759,123,141 and seven above — both proved, so nothing is probabilistic: about 100 ns a test near 10^12.
+- [x] **Binary search: `bidx` and `bisect`** over a sorted Thread — where a value is, and where it would go. `bisect` is an Earth because there is always an answer.
+- [x] **Modular arithmetic: `crt`, `minv` and `modpow`.** `crt` does not require coprime moduli, because the puzzles that need it do not supply them; `minv` answers a `Hold` because an inverse genuinely may not exist; `modpow` multiplies through `__int128` because squaring a near-full Earth is the ordinary case here rather than the extreme one.
+- [x] **`extent`** — the bounding box of a sparse set of Knots, which is the bridge back from a `Circle Knot` to a `Pattern`.
+- [x] **Knot vector maths: `shift` and `kscale`.**
+- [x] **`cast`** — the knots along a ray, not counting where you stand. A direction of (0, 0) answers nothing rather than looping.
+- [x] **`patches`** — `windows` in two dimensions, answering a Pattern of Patterns.
+
+- [x] **`turns`** — `Thread Knot -> Thread (Thread Knot)`, the four rotations and their mirrors, each slid so its first cell in reading order sits on the origin, deduped. The sparse case of `spin` and `mirror`. Day 12 lost 17 lines to it.
+- [x] **`cleave`** — `(a -> Spirit) -> Thread a -> Thread (Thread a)`, runs headed by what the test accepts. `blocks` for a Thread. Anything before the first head is a run of its own rather than dropped.
+
+## Games
+
+- [x] **`daes daemar` — a terminal game module.** Not a module system, and
+  deliberately not: there is no file to find, no path to resolve and no order to
+  work out. `daes NAME` on a line of its own names a vocabulary the compiler
+  already holds and does not put in scope unless asked. What the word buys is
+  not namespacing — Weave has one flat vocabulary and this does not change that
+  — but *consent*: `daemar`'s verbs take the terminal apart and put it back, and
+  a program that has not said it wants that cannot reach them by spelling one
+  right.
+
+  **The one decision, from which everything else follows: the module owns the
+  loop.** A program writes a `step` and a `draw` that are ordinary pure
+  functions and hands both to one verb:
+
+  ```
+  play 12 step draw (Run 6 0)      # ticks, twelve frames a second
+  parley step draw start           # waits for a key
+  ```
+
+  Nothing the program writes is impure, so every guarantee the language makes
+  about its code still holds — and the ordering problem that sinks a naive set
+  of loose impure verbs (does `draw` happen before `key` or after?) never
+  arises, because only one verb does impure things and it knows the order. The
+  alternative, handing out `key`/`paint`/`sleep` and letting the program write
+  the loop, would have needed an ordering mechanism designed first; this needed
+  none.
+
+  `step` answers a `Weaving`: `Woven world` to carry on, `Gentled reason` to
+  stop, which is the shape `gentle` already has — a game ends the way a fold
+  ends, and the reason is what the program prints. A ticking step is handed a
+  `Hold Key`, because a frame may pass with nothing pressed; a waiting one is
+  handed a Key it can rely on. That is the only difference between the two
+  loops, so a turn-based game that grows a clock changes one line.
+
+  Three types: `Hue` (the eight, plus `Bright h` and `Plain` for the terminal's
+  own, which keeps the set small enough to `ward` over), `Glyph` (a Fire and two
+  Hues), and `Key`. They are compiled *exactly as if the program had declared
+  them* — registered as user constructors — so building one, matching one and
+  checking a ward over one are the paths a declared type already takes, and none
+  of the machinery below the checker knows a module exists. They derive Eq, Ord
+  and Show like any declared type, because a `Key` that could not be compared to
+  `Up` would be useless.
+
+  Testable without a terminal, which was a design constraint rather than an
+  afterthought: raw mode is entered only when standard input *is* a terminal and
+  the alternate screen only when standard output is, so the same program reads
+  its keystrokes from a pipe and writes its frames as plain text. A game that
+  could only be run by hand is a game nobody can put in a suite. Ten end-to-end
+  tests, including every arrow key told apart from a lone escape, and
+  `examples/snake.weave` — a side-scroller, with a fixture.
+
+  Verified at a real terminal through a pty: alternate screen in, cursor hidden,
+  `\033[96;49m` for `Bright Cyan` on the terminal's own background, home-cursor
+  per frame rather than a clear (no flicker), and all of it put back on the way
+  out.
+
+- [x] **A game frame's drawing is handed back; its step's is not.** The report
+  before this said a game frame's storage was never freed, at ~3.4 KB a frame.
+  Half of it is now freed, and the half that is not is a different and narrower
+  thing than the item claimed.
+
+  **What was fixed.** A turn draws, renders what it drew, and throws it away —
+  so the loop marks the arena before calling `draw` and releases after
+  rendering, and everything the drawing built goes back. This needs no analysis
+  of the program: a `draw` that answers part of the world rather than a fresh
+  screen is safe for exactly the reason a fused fold over a Thread is safe — the
+  world was built before the mark, and a release does not reach storage older
+  than the mark it is given. The one thing that would break it is a global that
+  outlives the region, so a `draw` that can reach a `remember` table is refused
+  and the top-level values it reaches are forced before the loop starts. The
+  compiler works that out and passes it in; `-no-regions` turns it off.
+
+  Measured with a ceiling rather than a tally, because `-tally`'s own tables
+  dominate a loop that allocates ten million times: **a 20,000-frame game of a
+  12×44 screen runs under a 16 MB ceiling, and goes past 64 MB without the
+  release**. `examples/rain.weave` and `examples/snake.weave` are both this
+  shape and both flat.
+
+  **What was not.** Whatever the step allocates — including the world it
+  answers, which has to survive the turn by definition. A game that threads a
+  `Pattern` through the world and updates it therefore still copies the board
+  every turn: measured at 20,000 frames of a 10×20 board, over a 16 MB ceiling
+  and under 256 MB. That is the same shape as the one loop the language still
+  leaks — a collection carried across a turn and rebuilt rather than updated —
+  and the same fix would cover both: teaching the ownership proof to look inside
+  a declared type at a collection field, which it has never done.
+
+  The guidance that falls out, and the reason both example games are written the
+  way they are: **keep the world small and build the screen in `draw`.** A world
+  of numbers with a screen worked out per frame is flat; a board threaded
+  through the world and mutated is not, yet.
+
+- [x] **Two of the three ward shapes the grammar could not parse.** Both fixed
+  by making `_ward_block` reachable where a block ward can actually appear: as
+  the body of an `is` written on the same line, and as the program's own answer.
+  The earlier attempt failed because it added only the second — the external
+  scanner is asked for an `_indent` only where the block reading is live at all,
+  so adding one alternative was not enough and adding both was.
+
+- [x] **The third ward shape parses, and the diagnosis was wrong.** A
+  block-form ward whose subject takes a bracketed argument —
+  `ward eq (len taken) (len gems)` with its arms indented below, which is what
+  `weave fmt` writes — was an ERROR. The shape is not "ends in a group": `f (a) b`
+  was fine and `f a (g b) c` was not. It is **a `(` that is not the subject's
+  first argument**, and the difference is whether the parser has to reduce an
+  `application` before it can start an arm.
+
+  So there was no six-version GLR fork to break; there was no fork at all.
+  `application` carries `prec.left`, which resolves the shift/reduce at that `(`
+  in favour of the reduce without a word of complaint — `tree-sitter generate`
+  called the declared conflicts there *unnecessary*, which is the tell. The
+  block reading was not losing a race, it was never entered.
+
+  Three fixes were measured before one held:
+
+  - **Declaring `[$.application]` and dropping its associativity.** Parses every
+    shape, and breaks two working examples: `machine.weave` reads a whole
+    definition as one application, and `gems.weave` reads a Thread of texts as a
+    call. Throughput halves, because every run of atoms in the file now splits.
+  - **A ward-only copy of the rule** (`_ward_application`, plus a ward-flavoured
+    pipeline so the subject's own first stage does not put the ordinary rule
+    back). Keeps `gems.weave` and full speed, still breaks `machine.weave`.
+  - **An external-scanner marker**, the one the old note called for: an empty
+    token before a `(` whose group holds a `:` or `gives` at its own level. It
+    cannot work, and the reason is worth keeping — a marker can only rule an arm
+    *out*. Where a separator is present both readings are live, and emitting the
+    token takes the `(` away from the argument reading, so `sift (l gives gt 0
+    (len l))` turned a pipeline into a ward's arm.
+
+  What was missing from all three is that the two readings can both run to the
+  end of the file, and then **dynamic precedence picks the winner by a sum over
+  the whole parse**. The inline reading of a block ward swallows the arms into
+  one long application — *fewer* `application` nodes at -1 each than the block
+  reading's properly nested ones — so it wins on points. `prec.dynamic(2)` on
+  `_ward_block` says which is meant, and with the ward-only copy that is the
+  whole fix: every shape parses, all eleven examples parse to trees identical to
+  before, and the 31-case corpus is green.
+
+  It costs about 30% of tree-sitter's throughput on a 1.8 MB corpus (≈6,500 →
+  ≈4,700 bytes/ms on a quiet machine), all of it in ward subjects. On the file
+  sizes an editor re-parses that is well under a millisecond.
+
+- [x] **A lower-case constructor with no runtime function is now caught.**
+  `glyph` was declared in the module's constructor table and had no C behind it,
+  and nothing noticed until a program tried to build one — the coverage test
+  walks the *values*, and a constructor is not one. `knot` had always had both.
+  There is a test for it now.
+
+- [x] **A game runs its parts at different speeds, and the loop is not one of
+  them.** Asked for while playing `snake.weave`, where the walls came one column
+  a tick and the player moved one row a tick, so a gap that moved from the
+  bottom of the screen to the top was a death nothing could avoid.
+
+  The answer is not a rate per thing. It is **one clock and a way to count it**:
+  `play` hands the step a `Sense`, and `beat n s` is Light once every n frames.
+  The loop ticks as fast as the fastest part of the game needs, and everything
+  slower gates on a beat — `creep is 3` in snake, and the walls come a third as
+  often as the player moves. What makes it playable is then arithmetic anyone
+  can check: `spacing` times `creep` ticks between walls against `rows` rows to
+  cross.
+
+  Drawing needed no knob at all. A frame identical to the one before it is
+  already on the screen, so `render` compares and skips the write — a ten-second
+  game at 20 ticks a second wrote 62 frames rather than 204. Only at a terminal:
+  under a pipe every frame is the record of a turn, and a test that ran twenty
+  turns wants twenty of them.
+
+  `Sense` is a constructor rather than a pair on purpose. It can learn what the
+  keyboard is doing without every game's `step` changing shape, which is where
+  the item below lands.
+
+- [x] **`noise`, because Weave has nowhere to keep a generator's state.** And it
+  is the better tool for a game anyway: `noise seed n` is a hash, so it needs
+  nothing threaded through the world, and asking twice about the same place
+  answers the same thing — the wall a program drew is the wall it checks you
+  against. splitmix64's finaliser, with the top bit dropped so `mod` on the
+  answer behaves. A seed that differs per run is still open — see below.
+
+- [x] **A game is the size of the terminal.** `wide` and `tall` are values
+  rather than verbs, so a file says `rows is tall` at the top and everything
+  below it is the right size. Read once, 80 by 24 under a pipe, and
+  `WEAVE_COLS`/`WEAVE_ROWS` override both — which is how a game is run at a size
+  nobody's window happens to be, and how a recorded transcript stays the same on
+  every machine.
+
+- [ ] **A `play` game under a pipe never stops when its input runs out.** EOF
+  gives `Stilled`, the step sees a quiet frame and carries on, and there is
+  nothing left to end it. Every game in the suite ends either by dying or on an
+  `Escape` that is the last byte of the fixture, so nothing has caught this —
+  but a game that cannot lose is a test that hangs, and "write a game you cannot
+  lose" is a reasonable first thing to try. Options: end a ticking game at EOF
+  the way a waiting one does (simple, and costs a game nothing at a terminal,
+  where stdin never ends); or a frame budget on `play` for tests only. The first
+  looks right and wants a test that a real terminal is unaffected.
+
+- [ ] **A `Sense` is built every frame and nothing frees it.** About forty bytes
+  a frame — 8 MB an hour at 60 frames a second, which is not urgent and is not
+  nothing. It cannot go in the draw region (the step is handed it, and the world
+  could keep it), so it wants the same fix as the step half of the loop: the
+  ownership proof looking inside a declared type. Recorded next to that.
+
+- [ ] **A seed that differs from run to run.** `noise` takes the seed the
+  program picks, which is what determinism needs and what a fixture relies on.
+  What is missing is the other half the request named: a way to get a *different*
+  course each time without editing the file. Two shapes, and it wants a decision
+  rather than a guess:
+
+  - a value like `wide` and `tall` — `spark`, read once from the clock, with an
+    environment variable to pin it. Reads best (`seed is spark`), and is one
+    more zero-argument builtin, which the machinery already supports.
+  - a field on the `Sense`, which keeps it inside the loop where the impurity
+    already is, but is then unavailable to a top-level `gapat` — and working out
+    a course from the column is exactly where a game wants it.
+
+  The first, unless there is a reason to keep every impure thing inside the
+  loop. Note it would be the first Weave value that is not the same on two runs
+  of the same program, which is a real thing to give up and the reason it is a
+  question rather than a commit.
+
+- [ ] **A game should not be at the mercy of the player's key repeat rate.**
+  Asked for directly. Today a ticking game is handed a `Hold Key` — *one*
+  keypress, the next one waiting in the buffer — and that is the whole of what
+  it knows about the keyboard. Everything a game actually wants to ask is
+  missing: is this key down *now*, did it just go down, did it just come up,
+  how long has it been held.
+
+  **What a terminal can and cannot tell you.** A TTY delivers bytes, not key
+  events. There is no key-up at all, and a held key produces the operating
+  system's auto-repeat: one press, then a delay of 250–600 ms, then a stream at
+  20–40 a second. Both numbers are the player's settings. So "held" is not
+  something the terminal reports; it is something the loop has to infer.
+
+  **One thing that was simply a bug, and came first — done.** `read_key` took
+  exactly one keypress a frame, so at `play 20` against a 30-a-second repeat,
+  ten keypresses a second piled up and the game went on reading them long after
+  the player let go. Measured: sixty keypresses waiting, forty frames run,
+  forty consumed. A frame now takes everything waiting and keeps the most
+  recent, and polls first so a quiet frame is a frame rather than a block.
+  Sixty keypresses are one move on one frame. Two tests hold it.
+
+  **The real fix, where it is available.** The Kitty keyboard protocol
+  (`CSI > 1 u`, with the event-types flag) reports press, repeat and release as
+  distinct events. kitty, ghostty, foot, WezTerm and recent Alacritty, iTerm2
+  and Konsole speak it; support is asked for with `CSI ? u` and a reply that
+  comes back or does not. Where it answers, `down`, `loosed` and `since` are
+  exact and none of the paragraph above applies.
+
+  **The fallback everywhere else: a latch.** Per key, remember when a byte for
+  it last arrived, and call it down until nothing has arrived for a window —
+  ~150 ms covers a 30-a-second repeat with margin. The honest limitation is the
+  *initial* delay: for the first half-second of a hold there is one event and
+  then silence, so either the latch drops the key in the gap or it is widened
+  to ~600 ms and every release lags by that much. Recommendation: widen it, and
+  say so — for movement, "the ship keeps going until you let go" is what a
+  player means by holding a key, and a sixth of a second of overshoot is what
+  that costs on a terminal that cannot say otherwise.
+
+  **The shape it takes in the language, and half of it now exists.** `play`
+  hands the step a `Sense` — what was pressed and which frame it is, read with
+  `key`, `tick` and `beat`. That is the snapshot this item asked for, built for
+  the clock rather than the keyboard, and the keyboard half goes in the same
+  value without any game's `step` changing shape again.
+
+  ```
+  step w keys is ward down Right keys
+    Light gives Woven (right w)
+    Shadow gives Woven w
+  ```
+
+  - `down k keys` — held right now
+  - `struck k keys` — went down this frame
+  - `loosed k keys` — came up this frame
+  - `since k keys` — how long it has been down, and 0 when it is not
+  - `last keys` — a `Hold Key`, the most recent press, for menus and for typing
+
+  `parley` needs none of it: a turn-based game gets one key a turn and that is
+  already exact. This is `play`'s problem alone, which also means the change
+  need not touch the waiting loop.
+
+  Three things to settle:
+
+  - **The type's name.** `Sense` reads best of the ones tried — `ward down Up
+    (sense w)` — but the step is handed it, so it is a parameter and not a
+    verb. Others: `Touch`, `Feel`, `Press`. The verbs `down`/`struck`/`loosed`
+    are placeholders too; `held` is the obvious one and is taken by the `Hold`
+    constructor.
+  - **What `since` counts.** Frames are exact and are what a fixed-`fps` game
+    means; milliseconds survive `play 0`, which paces nothing. Frames, with the
+    frame rate available, is the likelier answer.
+  - **Whether the old shape stays.** Handing `step` a `Hold Key` is right for a
+    game that only wants the last keystroke, and it is what all three example
+    games are written against. Adding a second `play` that hands a snapshot
+    instead is cheap; making the snapshot the only shape is a breaking change
+    to a two-day-old module, which is the moment to make it if it is going to
+    be made.
+
+  Beyond keys, the same snapshot is where the rest of the terminal's state
+  belongs once it is wanted: the screen size (SIGWINCH, so a game can redraw on
+  a resize instead of tearing), focus in and out (`CSI ?1004h`, to pause when
+  the player looks away), and the mouse (`CSI ?1000;1006h`).
+
+  **The first and third are done — `down k s` and `loosed k s`.** One verb,
+  two implementations, and the terminal decides which.
+
+  Where it speaks the Kitty keyboard protocol — kitty, ghostty, foot, WezTerm
+  and recent Alacritty, iTerm2 and Konsole — `CSI ? u` asks and `CSI > 3 u`
+  turns on disambiguated codes and event types, so press, repeat and release
+  arrive as separate events and "is this key down" is a fact. `CSI < u` puts
+  the terminal back on the way out. Where it does not, a key is held until its
+  repeats stop, and how long that is is *measured*: the first gap a held key
+  produces is the initial delay rather than the repeat rate, so it takes three
+  sightings before the rate means anything, and three of the measured gaps is
+  the window. Counted in frames, which is the clock the loop already has —
+  which makes it adapt by construction and keeps the whole of it deterministic.
+
+  What it was worth, measured through a pty at 20 frames a second, holding a
+  key for the same length of time with two different repeat rates:
+
+  | repeat rate | frames moved by `down` | by `key` |
+  | :--- | ---: | ---: |
+  | 30 a second | 17 | 14 |
+  | 10 a second | 17 | 8 |
+
+  The right-hand column is the complaint: the same hold, and a faster keyboard
+  carries you three quarters further. The left-hand one is it gone. Under the
+  protocol it is better still — a single press with no repeats at all held for
+  a second moved 20 frames of 20 — and `examples/snake.weave` now plays on four
+  key events, two presses and two releases.
+
+  Both paths are testable under a pipe, which is the module's whole design
+  principle: an event type is the protocol's own syntax, so a key that arrives
+  carrying one is a terminal saying it will report releases, however the
+  negotiation went. A test feeds `CSI 1;1:1 A` and gets the exact path.
+
+  **What is left.** `since k s` — how long a key has been held — which wants
+  the frames-or-milliseconds decision first. And the second idea below, which
+  is the only one that removes the dependence rather than narrowing it.
+
+  Draining fixed the lag but
+  not the dependence: a game that moves the player on every frame a key arrived
+  still moves twice as often for a player whose repeat rate is twice as fast.
+  Three tiers answer that, and they are not alternatives — the first two share
+  one verb and the third makes it exact.
+
+  - **A sticky `heading s`, for games that would rather not have a stutter at
+    all.** The last direction key pressed, which persists until another one
+    arrives. The repeat rate stops mattering *entirely*, because one press is
+    all it ever takes. It is a different game — classic snake rather than
+    hold-to-climb — and for something like `snake.weave`, where the complaint
+    started, it may be the better one.
+  The stutter the latch cannot remove — move, pause, then smooth, because the
+  operating system is silent through its own initial delay — is the reason
+  `heading` is still worth having on a terminal that will not report releases.
+  On one that will there is no stutter to remove.
+
+## The thematic rename — done
+
+Signed off and applied as one change, which is the only way it could be
+applied: a vocabulary half-renamed is worse than either end of it, and the
+ledger in `internal/prelude/renamed_test.go` makes every name a one-way door.
+Fifteen verbs.
+
+| was | is | why it earned it |
 | :--- | :--- | :--- |
-| **Pattern** | | |
-| `flip` | **`mirror`** | Flipping a grid left-to-right behaves like a look into the Portal Stone Mirror Worlds (*Portal Stones* / *Tel'aran'rhiod*). |
-| **Graph Traversals (The Ways & Skimming)** | | |
-| `dijkstra` | **`skimming`** | Skimming requires navigating the dark space to calculate the distance/cost to everywhere else. |
-| `route` | **`waygate`** | Yields the explicit, node-by-node path to safely reach a destination. |
-| `clumps` | **`enclaves`** | Groups of nodes (like Ogier *Stedding* enclaves) that are internally connected but cut off from the rest of the graph. |
-| `toposort` | **`chronicle`** | Ordering a directed acyclic graph so every edge points forward—mapping the linear history of an Age. |
-| **Sequences & Threads (Textiles & Healing)** | | |
-| `flat` | **`unfurl`** | Taking a bundled Thread of Threads and unfurling it into one continuous line. |
-| `uniq` | **`distil`** | Filtering out all repeated impurities until only the pure, distinct essence remains. |
-| `compact` | **`heal`** | Dropping the `Stilled` entries and unwrapping the living values that are left. |
-| `take` | **`shear`** | Cutting a thread cleanly to keep only the front elements. |
-| `drop` | **`shed`** | Letting the beginning of a thread fall away. |
-| `strands` | **`skeins`** | Breaking a Thread into adjacent runs of matching elements (a skein of yarn). |
-| `rev` | **`unwind`** | Turning a thread back-to-front or rolling a spindle backward. |
-| **Maps & Webs (Channeling & Ties)** | | |
-| `get` | **`draw`** | Reaching into a Web (or an *angreal*) to fetch a value out. |
-| `put` | **`anchor`** | Fixing a specific key and value together permanently (Tying off a weave). |
-| `forget` | **`banish`** | Completely severing a tie out of the Web. |
-| **Grouping & Pairing (The Tower & The Bond)** | | |
-| `group` | **`ajah`** | Gathering elements by a derived characteristic or "color", exactly how the Tower divides its initiates. |
-| `zip` | **`bond`** | Pairs two threads together perfectly element-by-element, like an Aes Sedai and her Warder. |
-| `zipwith` | **`meld`** | Combining two threads using a specific function (like linking *saidin* and *saidar* to create a new weave). |
-| **The Wheel, Time & Fate** | | |
-| `cycle` | **`wheel`** | Endless repetition of the same Thread. *The Wheel of Time turns...* |
-| `settle` | **`age`** | Applying a function over and over until nothing changes anymore—waiting for an Age to fully pass and stabilize. |
-| `sort` | **`compel`** | Forcing threads into a rigid, exact, predetermined order (Compulsion). |
-| `squeeze` | **`fold`** | Turning a sparse, massive axis into a dense one, skipping the empty space—exactly how Traveling *folds* the Pattern. |
-| **Text & Air (Weather & Illusions)** | | |
-| `strip` | **`scour`** | Scouring away the surrounding impurities or whitespace using Air. |
-| `replace` | **`mask`** | Swapping one pattern for another everywhere it appears (like the *Mirror of Mists* illusion). |
-| **Handling Weavings (Success & Failure)** | | |
-| `rescue` | **`embrace`** | Unwrapping a successful `Woven` result (Embracing the Source). |
-| `snag` | **`shield`** | Extracting the failure reason when a weave is `Gentled` (catching the shield). |
-| **Logic & Choice** | | |
-| `all` | **`aligned`** | Does every single thread in the sequence satisfy the condition uniformly? |
-| `any` | **`glimpse`** | Does even a single element match the test? A brief flicker of vision. |
+| `compact` | **`heal`** | `Stilled` is already the word for a channeler cut off; Healing a Stilling is what the lore is about. |
+| `flip` | **`mirror`** | A verb, plain to a reader who has never opened the books. |
+| `rev` | **`unwind`** | A spindle rolled backwards, and it reads correctly on text too. |
+| `flat` | **`unravel`** | A Thread of Threads pulled back into one line. |
+| `mapcat` | **`spill`** | Was the only verb whose name was two abbreviations welded together. |
+| `cycle` | **`wheel`** | The one place the title of the series *is* the semantics. |
+| `zip` | **`bond`** | Warder and Aes Sedai, paired one to one. |
+| `zipwith` | **`meld`** | Two threads combined through a function, the way linking combines two channelers. |
+| `zipr` | **`bondr`** | Follows `bond`, as `bendr` follows `bend`. |
+| `strip` | **`scour`** | No worse than `strip` at any call site and thematic enough. |
+| `toposort` | **`unsnarl`** | Untangling threads until they lie in order, which is what it does; and a verb, unlike the `chronicle` that was proposed. |
+| `dijkstra` | **`skim`** | Skimming is how the dark is crossed to reach everywhere. |
+| `astar` | **`foretell`** | A\* is Dijkstra plus foresight, and the guess "must never overestimate" is a Foretelling's own constraint. |
+| `route` | **`waygate`** | A noun, which breaks the imperative rule — but it is *the* word for the way from here to there, and it pairs with `skim`. |
+| `set` | **`place`** | Not thematic: a fix. It was the one verb named after a data structure the language has, so `set grid k v` read as though it made a Circle. |
 
-| Current Verb | Proposed WoT Verb | Lore Reason / Context |
-| :--- | :--- | :--- |
-| **Sequences & Threads** | | |
-| `copies` | **`reflections`** | Creating identical copies of a thread, like shifting into a mirror world or looking through a Portal Stone. |
-| `count` | **`score`** | Tallying up how many elements align with a specific condition. |
-| `sum` | **`total`** | Accumulating all values of a thread together into one final result. |
-| `prod` | **`yield`** | Combining all numbers by multiplication to find the compound output. |
-| `span` | **`stride`** | An inclusive stride of whole numbers traversing from one point to another. |
-| `cross` | **`interlace`** | Generating every possible combination between two threads, interlacing them completely. |
-| `combos` | **`alliances`** | Finding all unique sub-groupings or subsets of a specific size. |
-| `perms` | **`turnings`** | Producing every possible ordering of a thread, representing all the ways the Wheel could arrange those elements. |
-| `chunk` | **`batches`** | Sectioning a long thread into clean, uniformly sized batches. |
-| `windows` | **`panes`** | Sliding overlapping views across a thread, like checking consecutive panes of a window. |
-| `pivot` | **`skew`** | Swapping rows and columns across nested threads to shift the orientation. |
-| **Text & Air** | | |
-| `split` | **`slice`** | Splitting a block of Air or text into separate fragments along a clean line. |
-| `join` | **`knit`** | Knitting separate fragments of text back together into a single cohesive weave. |
+What was refused, and why, since the reasons are the useful part:
 
-## Additional todo ideas
+- **`drop` → `shed` was blocked by the ledger.** `shed` was the old name for
+  `remove`, and a retired name may never come back — not even for a different
+  verb, because every document written before the retirement would quietly
+  become wrong.
+- **Words that name a different operation.** `fold` for `squeeze` (fold is
+  reduce, including in `braid`'s own doc line), `slice` for `split` (slice is a
+  subrange, which is `sever`), `mask` for `replace` (masking hides), `skew` for
+  `pivot` (a skew is a shear). A word that lies is worse than a plain one,
+  because the reader does not know to look it up.
+- **Renames that would leave a family half-moved.** `get`/`put`/`forget` would
+  strand `known`, `keys`, `vals`, `items`, `merge` and `mapvals`;
+  `all`/`any`/`none` is a triple and only two were proposed; `uniq` strands
+  `isUniq`; `clumps` strands `clumped`; `sort` would drag `sortby` to
+  `compelby`; `take` strands `takewhile`; `span` strands `spans` and `spanning`.
+- **Synonyms rather than themes.** `score`, `total`, `yield`, `stride`,
+  `batches`, `panes`, `alliances`, `turnings`, `reflections`, `interlace`. None
+  buys anything over the plain name, several are plural nouns in a language of
+  imperatives, and `yield` means the opposite of a fold in five languages.
 
-+ Heuristic Pathfinding (A*)
-Weave provides dijkstra and route out of the box, which is incredible for standard shortest-path problems. However, Dijkstra scales poorly on massively open grid searches. AoC frequently designs pathfinding puzzles (like 2021 Day 15 or 2022 Day 12) where Dijkstra will time out or eat up memory, requiring A* search with a Manhattan distance heuristic. Weave leaves A* implementation entirely to the user.
+One cost accepted and worth writing down: `bond` and `bind` now differ by a
+letter. Their types are nothing alike, so the checker catches a slip
+immediately, and both are WoT-correct — the Warder bond, and binding two
+circles in a `Link`. It is the one row of the fifteen where the new name is
+harder to tell from an existing one than the old name was.
 
-+ Shoelace Formula & Pick's Theorem
-AoC has a recurring geometry pattern where you trace a massive boundary on a grid and are asked for the total enclosed area (e.g., 2023 Day 18). This requires the Shoelace formula paired with Pick's Theorem. While the math isn't difficult to write using Earth verbs, a native area or enclose verb for a Thread Knot would optimize for a major, recurring trope.
+- [ ] **Nothing checks the names in a `weave-part` block.** A fragment is parsed and not compiled — that is the point of it, since it is an illustration written with names it never defines — so SPEC showed `bend fst` for years and `fst` has never been a verb. A check was written and taken back out: flagging a free *callee* would not have caught it, because `fst` sat in argument position, and flagging every free name reports `walk` and `flip` in the fragments that show one function's body, which are exactly the placeholders a fragment is for. Telling a placeholder from a missing verb needs something in the block to say which, and inventing that notation for one class of bug is not obviously worth it. Recorded rather than solved.
 
-+ Prime
-`primes` infinite generator via sieve, and `isprime` via algo
+- [ ] **The grammar does not parse a block-form `ward` as the program's output
+  expression, and the compiler does.** Found while adding corpus cases for the
+  clause-set `glimpse`. This compiles and runs:
 
-+ Binary search
-`bidx` and `bisect`
+  ```
+  glimpse n
+    0 : "zero"
+    1 : "one"
+  ```
 
-+ Chinese remainder theorem?
+  as the last thing in a file, and tree-sitter reports an `ERROR` node over the
+  whole of it. `ward` at top level is the same, so it is not about `glimpse` and
+  it predates it — the grammar's `output` rule is `expression newline`, with no
+  room for the indented block a ward opens, while `_body` (the right-hand side
+  of an `is`, and of an arm) has both forms. The two agree everywhere a ward is
+  the body of something, which is every ward in `aoc/` and `examples/`, which is
+  why the grammar test never caught it: it parses the examples, and the examples
+  never write one.
 
-+ Advanced Modular Arithmetic?
-AoC loves scheduling puzzles that boil down to solving systems of modular congruences (e.g., 2020 Day 13). While Weave has mod, lcm, and gcd, it lacks a native Chinese Remainder Theorem (crt) solver or a modular inverse function. Without these, you have to write a sieve or the extended Euclidean algorithm from scratch using Weave's recursive style, which is highly error-prone under time pressure.
+  Worth fixing at the grammar end rather than the compiler end — the compiler is
+  right and an editor showing an error over a working program is the visible
+  cost.
 
-+ Infinite Cellular Automata ?
-Pattern is bounded and dense, making it perfect for fixed worksheets. But for Conway's Game of Life puzzles that expand infinitely in all directions (e.g., 2020 Day 17), you have to abandon Pattern and fall back to using a Circle Knot (a set of active coordinates). While doable, you lose access to Pattern's slick nb8 and around8 verbs, forcing you to manually map neighbor offsets over your sets.
-
-Here is a brief markdown bullet point list of the 5 primitives optimized for the geometric and vector-heavy puzzles seen in 2024 and 2025:
-
-* **Grid Raycasting (`cast`)**
-* **Signature:** `cast :: Pattern a -> Knot -> Knot -> Thread Knot`
-* **Purpose:** Generates a line-of-sight path of `Knot`s outward from a starting coordinate along a directional delta until it hits the grid edge. Perfect for guard patrols and antinodes.
-
-
-* **Knot Vector Math (`shift` / `kscale`)**
-* **Signatures:** `shift :: Knot -> Knot -> Knot` and `kscale :: Earth -> Knot -> Knot`
-* **Purpose:** Eliminates the verbose manual unpacking and rebuilding of coordinates by allowing direct vector addition and scalar multiplication on `Knot` structures.
-
-
-* **Sparse Grid Bounding Box (`extent`)**
-* **Signature:** `extent :: Thread Knot -> Hold (Knot, Knot)`
-* **Purpose:** Finds the top-left and bottom-right corners of a sparse set of active coordinates (`Circle Knot`), acting as a clean bridge to convert infinite cellular automata back into dense `Pattern` boundaries.
-
-
-* **2D sliding windows (`patches`)**
-* **Signature:** `patches :: Earth -> Pattern a -> Pattern (Pattern a)`
-* **Purpose:** Elegant 2D extension of the 1D `windows` verb, extracting overlapping sub-grid blocks to make 3x3 convolutions and local neighborhood checks trivial.
-
-
-* **Modular Exponentiation (`modpow`)**
-* **Signature:** `modpow :: Earth -> Earth -> Earth -> Earth`
-* **Purpose:** Executes $O(\log N)$ fast modular exponentiation for massive scale cycles, serving as a core mathematical building block for encryption/scheduling loops without requiring rigid CRT data structures.
+  The obvious fix does not work, and knowing why saves the next attempt an hour.
+  Giving `output` the block alternative — `choice(seq(_expression, _newline),
+  alias(_ward_block, ward))` — generates without a conflict and changes nothing:
+  the same ERROR, in the same place. So does making it a top-level rule of its
+  own beside `output`. `tree-sitter parse --debug normal` says why: after `ward`
+  and its subject at top level the trace shows `lex_internal` and never
+  `lex_external`, so the scanner is not asked for an `_indent` at all, and the
+  newline is skipped as an extra and the arms are read as more arguments. The
+  state has no external lex state, while the state for the identical shape
+  *inside* a body does. So the question is what makes the two states differ —
+  something else live at top level keeps the block reading out of the state's
+  external set — and not whether the alternative is written down.
 
 ## Documentation owed
 
@@ -837,23 +1488,79 @@ A feature lands in the compiler and in this file; the prose waits until the
 feature has been used enough to be worth writing about. These are the prose
 changes owed, to be done in batches.
 
-- [ ] `solve`, once it has been used on a day or two: what the Weaving's two
-  sides mean, what an empty point says, and the worked cycle-skipping shape.
-- [ ] The bracket rule as it now bites at three: `add fore (mul mid aft)`
-  claims the inner words for the inner brackets, so the outer group asks for a
-  width of three with one word and the inner one asks again. SPEC states the
-  rule but does not show it going wrong at this width.
-- [ ] The verbs that can stop an endless producer, wherever SPEC.md and the
-  tutorial list them — SPEC.md:170 and :257 name six, and there are thirteen.
-  The diagnostic's own hint is already right.
-- [ ] `dupe`'s middle field, wherever the tutorial and SPEC describe it: what
-  the second position means, and the cycle-length idiom it is there for. The
-  generated verb table and the two printed example outputs are already correct;
-  it is the prose around them that is not.
-- [ ] The packed Thread layout, in whatever part of SPEC.md or docs/performance.md
-  describes how a Thread is stored: that a `Thread Earth` costs eight bytes to
-  the element and not sixteen, which verbs keep it packed and which quietly
-  widen it, and that none of this is visible to a program.
+*The batch of 2026-08-31 cleared everything below and is signed off:*
+
+- [x] `turns` and `cleave`. `turns` is in SPEC §5.2 beside `spin` and `mirror`
+  and in the tutorial's grid chapter, with the anchoring rule stated outright —
+  first cell in reading order, not the bounding box — and why that is what makes
+  a placement a single offset. `cleave` is in SPEC §5.1.0 and the tutorial's
+  sequence chapter, with the rule that anything before the first head is a run
+  of its own and the property that the runs laid end to end give back what went
+  in.
+
+- [x] `glimpse` in both of its positions, as SPEC **§9.2** and a section of the
+  tutorial's pattern-matching chapter: the ward form, the reason it is a second
+  word rather than a rule about a ward that misses cases, the clause-set form
+  before a name, the three rules that had to be decided, and the way it supplies
+  the unguarded clause a set of guards has always needed. The keyword reference
+  in `internal/docs/words.go` now covers the second position too.
+
+- [x] `rask`, `crust` and `domain` as SPEC **§12.2**, a section of their own,
+  because they are the one impure thing in the language: the tool is somebody
+  else's program, two calls may differ, a missing binary is a `Gentled` rather
+  than a compile error, and a top-level value or a `remember` runs it once where
+  two plain calls run it twice.
+
+- [x] **Local functions that call each other**, in SPEC §6.3 and the tutorial's
+  chapter on local names. The rule stated exactly — a set tied together by a
+  downward call is one binding, written where its first member is — with the
+  cost beside it, and the note that a channel in no such set is unaffected. The
+  keyword reference's line for `channel` said "It may call itself", which was
+  less than the truth.
+
+- [x] **`weave build -why`** in the README beside `-tally`, and as a paragraph
+  in SPEC §13 where the four rules it reports against are stated. What it
+  reports, that it is a report and not a diagnostic, and that it changes nothing
+  about the program.
+
+- [x] `⊠`, the third `weave trace` marker, in the README beside `⧖` and `⊘` and
+  in the plugin's README. What it marks — a crash, nearly always a non-tail
+  recursion with no base case running the C stack out — and that it does not
+  climb the optimisation ladder, since raising `-O0` to `-O3` changes speed and
+  not whether a stack overflows.
+
+- [x] The **fused-fold region condition** in SPEC §5.1, which said the elements
+  had to be immediate. They do not, and the sentence was the one the widening
+  above disproved. It now says what the rule actually is, and the user-written
+  loop's version of it is stated beside it, which was missing entirely.
+
+**Otherwise nothing is owed.** The batch of 2026-08-31 cleared the seven items
+above and, while it was in there, corrected two things the code had outgrown:
+the memory row and the fused-fold region condition. The sweep of 2026-08-17 went through every `.md` file and
+the verb notes against what the compiler actually does, closed the six items
+that were open, and turned up four things nobody had flagged: SPEC and the
+tutorial both promised there would never be a regular expression engine; the
+`weave` command list in README had lost `docs`; the status table still called
+monomorphised container storage "next"; and SPEC's endless-Thread example
+called a verb, `fst`, that has never existed.
+
+- [x] `solve` — SPEC §10.1.1: what each side of the Weaving means, that `Gentled` carries a point *and* the directions because the answer is point + span(basis), and that an empty point covers three cases a puzzle rarely tells apart.
+- [x] The bracket rule as it bites at three — SPEC §10.1, with `add fore (mul mid aft)` shown being refused and the pattern that replaces it. The pairs case never shows this, which is why the rule reads as harmless until a three-part Twine wants arithmetic on two of its parts.
+- [x] The verbs that can stop an endless producer: SPEC §5.1 and §5.1.1 and the tutorial named six or eight of thirteen. All three now list all thirteen and say it is the same list the diagnostic prints.
+- [x] `dupe`'s middle field, in the tutorial: what the second position means, and the cycle-length idiom — the distance between the two is the cycle's length and the earlier one is where it begins, which is what answers "where is it after a billion steps".
+- [x] The retired name that looks like `tallies`, in SPEC and the tutorial. Written as English rather than in backticks, because the ledger test refuses the retired spelling as code — which is the ledger working.
+- [x] `[first ..rest]` over text, in SPEC §5.8.1 and the tutorial: elements are Fires, `..rest` is text because the rest pattern binds the container, runes not bytes, the walk is linear, and why the example carries a signature.
+- [x] Dividing by zero, in the tutorial's arithmetic section and SPEC §12.1, with the identity it gives up named outright — plus the note that a checked program now has almost nothing left that can stop it part-way.
+- [x] Guards on a clause and on a ward arm — SPEC §9.1 and the tutorial's §7, both leading with the rule that a guarded clause covers nothing and why.
+- [x] `allmarks` beside `marks`, in SPEC §11.4 and the tutorial.
+- [x] Division rounds down — SPEC §12.1 with the sign table, and the tutorial's arithmetic section with the wrapping-round-a-cycle example.
+- [x] The regex verbs — SPEC §11.5 with the dialect as a table, and the tutorial. §11.4's "there is no regular expression engine, and there is not going to be one" was the largest stale claim in the documentation.
+- [x] `mark` and `marks`, in SPEC §11.4 and the tutorial: characters not bytes, and why an empty run marks nothing.
+- [x] A ward lines up its arms, in README's formatter section with the before and after.
+- [x] `rescue` is the door a `gentle` fold owns its accumulator through — SPEC §13 gained the rule and the one spelling it refuses, and docs/performance.md gained the third row, the worked shape and the note that the refusal is a `w_disown` rather than a missing `wp_put_owned`. The same pass found SPEC still listing all three ownership gaps as open, two of which had been closed a commit earlier: that paragraph is now the rules that replaced them.
+- [x] The packed Thread layout, in docs/performance.md: eight bytes an element, `elems == NULL` as the discriminator, day 22's 636→532 ms and 567→351 MB, which verbs keep it packed and which widen it, and the two costs it carries.
+
+Earlier batches, one line each:
 
 - [x] What the formatter breaks into, and that every line is inside the margin.
 - [x] `turn`, `wrap`, `wind` and `repeat`; `weld` and `repeat` under `Ply`; the
@@ -873,30 +1580,4 @@ changes owed, to be done in batches.
 - [x] What a fused `gentle` costs, and what a fused fold hands back.
 - [x] That `weave build -tally` does not hear about a release.
 - [x] `WEAVE_LSP_LOG`, and `WEAVE_MEM_CAP` beside `WEAVE_CACHE`.
-- [x] First values inside a function body, and `weave trace -watch` with
-  `:WeaveCalls`.
-
-One question is still open, recorded here because the prose had to pick an
-answer and did: a function's **parameters** do not report as ghost text, because
-they are bound on the definition's own line and that line already carries the
-inferred type. Three ways out — leave it (the call window has them), let a line
-carry several records and have the plugin join them, or drop the type from a
-function's line in favour of its first arguments. The documents describe the
-first, which is what is built.
-
-What follows is the standing note about what the build already keeps in step,
-so that the next batch knows what it does not have to do.
-
-What is *not* on this list, because the build already holds it: `docs/verbs.md`
-is generated by `make docs`, the verb count in README/SPEC/tutorial is checked
-by a test, the highlighter's built-in list has to equal the prelude's, the
-rename ledger keeps a retired name out of every document and every program, and
-every ` ```weave ` block in every document — now including SPEC.md — is compiled
-and its output checked. Those are kept in step as each change lands.
-
-The batch before last caught up: the hole words, `as`,
-`else`, `failing`, `scan`, `dupe`, `gentle`, `snag`, `waters`, the where-verbs,
-ranges, `twist`, the fusible-stage list, Thread in-place updating, the one-line
-`ward`, `weave run` printing every bare expression, `weave trace` per line and
-surviving an error, the formatter's rewrites, `weave docs`, and the Advent of
-Code commands.
+- [x] First values inside a function body, and `weave trace -watch` with `:WeaveCalls`.

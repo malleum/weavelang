@@ -38,6 +38,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/malleum/weave/internal/ast"
 	"github.com/malleum/weave/internal/diag"
@@ -121,6 +122,41 @@ func (p *printer) gives() string {
 	return "gives"
 }
 
+// guard prints the ` where cond` a clause or an arm may carry, and nothing at
+// all when it carries none. `where` has no symbol, so it is the same word in
+// both styles.
+func (p *printer) guard(g ast.Expr) string {
+	if g == nil {
+		return ""
+	}
+	// The guard is *one application*, so that the `is` or the `gives` after it
+	// is still findable — a pipeline there would go looking for another stage
+	// and swallow it. Brackets are what buy the rest, and since they are what
+	// the reader wrote they have to come back: printing at pipe level alone
+	// would drop them and the line would not read back.
+	if isPipeline(g) {
+		return " where (" + p.expr(g, precPipe) + ")"
+	}
+	return " where " + p.expr(g, precPipe)
+}
+
+// isPipeline reports whether an expression was written as a chain rather than
+// as a call. The parser records it, which is the same thing the printer reads
+// to put a chain back the way it was.
+func isPipeline(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.App:
+		return e.Via != "" && len(e.Args) > 0
+	case *ast.Ward:
+		_, _, ok := openedPipe(e)
+		return ok
+	case *ast.Let:
+		_, _, ok := holePipe(e)
+		return ok
+	}
+	return false
+}
+
 // hole is `this` or `_`. Its partner `that` has no symbol, so it prints as
 // itself in both styles.
 func (p *printer) hole() string {
@@ -128,6 +164,17 @@ func (p *printer) hole() string {
 		return "_"
 	}
 	return "this"
+}
+
+// wardWord is the keyword a ward prints with: `glimpse` for one written that
+// way, `ward` for the rest. Printing the wrong one would change what the
+// program means — a glimpse answers a Hold and a ward does not — so this is
+// not a spelling choice like `is`/`=`, and there is no style that flips it.
+func wardWord(e *ast.Ward) string {
+	if e.Glimpse {
+		return "glimpse"
+	}
+	return "ward"
 }
 
 // via prints a pipeline particle. Only `|` and `through` are the same thing
@@ -186,6 +233,28 @@ func (p *printer) flushBefore(line int) {
 	}
 }
 
+// flushTop is flushBefore for a comment between top-level items, and keeps one
+// blank line wherever the source had any: after a comment that is not about
+// what follows it, and between two paragraphs of comment. A comment right above
+// a definition is that definition's, which the language server shows as its
+// documentation — so a file's header comment, written above the first
+// definition with a blank line between, used to lose the blank line and
+// become the first definition's documentation.
+func (p *printer) flushTop(line int) {
+	last := -1
+	for p.used < len(p.comments) && p.comments[p.used].Pos.Line < line {
+		c := p.comments[p.used]
+		if last >= 0 && c.Pos.Line > last+1 {
+			p.blank()
+		}
+		p.flushBefore(c.Pos.Line + 1)
+		last = c.Pos.Line
+	}
+	if last >= 0 && line > last+1 {
+		p.blank()
+	}
+}
+
 // trailingOn returns the comment written at the end of a given line, if any.
 func (p *printer) trailingOn(line int) string {
 	for i := p.used; i < len(p.comments); i++ {
@@ -211,7 +280,14 @@ func (p *printer) file(f *ast.File) {
 
 	// Type declarations and definitions keep the order they were written in,
 	// so the formatter never rearranges a file's narrative.
-	tops := make([]ast.Node, 0, len(f.Types)+len(f.Decls))
+	tops := make([]ast.Node, 0, len(f.Uses)+len(f.Types)+len(f.Decls))
+	// A `daes` line is a top-level item like any other and keeps the place it
+	// was written in, which is nearly always the first line — but the formatter
+	// does not move it there, for the same reason it does not rearrange
+	// anything else.
+	for _, u := range f.Uses {
+		tops = append(tops, u)
+	}
 	for _, t := range f.Types {
 		tops = append(tops, t)
 	}
@@ -229,8 +305,10 @@ func (p *printer) file(f *ast.File) {
 		if i > 0 {
 			p.blank()
 		}
-		p.flushBefore(n.Pos().Line)
+		p.flushTop(n.Pos().Line)
 		switch n := n.(type) {
+		case *ast.Use:
+			p.line("daes " + n.Name)
 		case *ast.TypeDecl:
 			p.typeDecl(n)
 		case *ast.Decl:
@@ -257,9 +335,11 @@ func (p *printer) typeDecl(d *ast.TypeDecl) {
 	alts := make([]string, len(d.Ctors))
 	for i, ct := range d.Ctors {
 		alt := ct.Name
-		for _, f := range ct.Fields {
+		for i, f := range ct.Fields {
 			s := typeString(f)
-			if len(f.Args) > 0 || f.Name == ast.FuncTypeName {
+			if name := ct.FieldName(i); name != "" {
+				s = "(" + name + " " + s + ")"
+			} else if len(f.Args) > 0 || f.Name == ast.FuncTypeName {
 				s = "(" + s + ")"
 			}
 			alt += " " + s
@@ -295,14 +375,20 @@ func (p *printer) decl(d *ast.Decl) {
 	}
 	for i, cl := range d.Clauses {
 		head := d.Name
-		// `remember` marks the definition, not one equation, so it goes once on
-		// the first clause however many clauses said it.
-		if d.Memo && i == 0 {
-			head = "remember " + head
+		// `remember` and `glimpse` mark the definition, not one equation, so
+		// each goes once on the first clause however many clauses said it.
+		if i == 0 {
+			if d.Glimpse {
+				head = "glimpse " + head
+			}
+			if d.Memo {
+				head = "remember " + head
+			}
 		}
 		for _, param := range cl.Params {
 			head += " " + patternString(param, true)
 		}
+		head += p.guard(cl.Guard)
 		p.body(cl.Body, head+" "+p.binder())
 	}
 }
@@ -332,6 +418,9 @@ func (p *printer) body(e ast.Expr, head string) {
 	case *ast.Let:
 		if _, _, hole := holePipe(e); hole {
 			break // it prints as the pipeline it was written as
+		}
+		if _, fits := p.inlineLet(e); fits && head != "" {
+			break // it prints on the one line it was written on
 		}
 		if head != "" {
 			p.line(head)
@@ -364,8 +453,12 @@ func (p *printer) emitWrapped(one string, e ast.Expr) {
 		p.line(one + p.trailingOn(e.Pos().Line))
 		return
 	}
-	if lit, ok := e.(*ast.ThreadLit); ok && len(lit.Elems) > 1 && !allAtoms(lit.Elems) {
-		p.thread(lit)
+	if lit, ok := e.(*ast.ThreadLit); ok && len(lit.Elems) > 1 {
+		if allAtoms(lit.Elems) {
+			p.fill(lit.Elems, "[", "]")
+		} else {
+			p.thread(lit)
+		}
 		return
 	}
 	stages := p.pipeline(e)
@@ -393,6 +486,18 @@ func (p *printer) emitStage(s stageLine, close string) {
 	}
 	verb, args := p.stageParts(s.app)
 	if len(args) == 0 {
+		// No named verb — `through (f : ...)` — so the whole stage is its
+		// callee, and there is no argument list for the loop below to break
+		// at. The seam is inside the lambda itself, the one a lone lambda
+		// argument to an ordinary call already breaks at, so this hands off to
+		// the same code rather than giving up and running past the margin.
+		if _, isLambda := s.app.Fn.(*ast.Lambda); isLambda {
+			p.line(p.via(s.app.Via))
+			p.depth++
+			p.emitArg(s.app.Fn, p.expr(s.app.Fn, precArg), close)
+			p.depth--
+			return
+		}
 		p.line(s.text + close)
 		return
 	}
@@ -494,10 +599,12 @@ func (p *printer) emitArg(e ast.Expr, text, close string) {
 		}
 
 	case *ast.ThreadLit:
-		// A Thread of atoms is written space-separated and has no comma to
-		// lead with, so there is nothing to break at.
 		if len(e.Elems) > 1 && !allAtoms(e.Elems) {
 			p.elems(e.Elems, "[", "]"+close)
+			return
+		}
+		if len(e.Elems) > 1 {
+			p.fill(e.Elems, "[", "]"+close)
 			return
 		}
 
@@ -526,8 +633,48 @@ func (p *printer) emitBracketed(e ast.Expr, open, close string) bool {
 	case *ast.TwineLit:
 		p.elems(e.Elems, open, close)
 		return true
+	case *ast.Ward:
+		if e.Inline {
+			p.wardBroken(e, open, close)
+			return true
+		}
 	}
 	return false
+}
+
+// wardBroken writes a bracketed ward one arm to a line.
+//
+// A ward in expression position was written with bracketed arms, since the
+// block form cannot go there — an arm on an indented following line closes the
+// brackets around it. The choice looked like dropping arms or running past the
+// margin, and it is neither: the bracketed form breaks. Every arm is kept, the
+// brackets are kept, and `(ward this` on one line with its arms indented under
+// it reads back as the ward it was.
+//
+// An arm too long even on a line of its own opens under its own `gives`, which
+// is what the block form already does with one.
+func (p *printer) wardBroken(e *ast.Ward, open, close string) {
+	p.line(open + wardWord(e) + " " + p.expr(e.Subject, precArg))
+	p.depth++
+	pats := p.armPatterns(e.Arms)
+	pads := p.alignPads(pats, p.armBreaks(e.Arms))
+	for i, arm := range e.Arms {
+		tail := ""
+		if i == len(e.Arms)-1 {
+			tail = close
+		}
+		head := "(" + pats[i] + pads[i] + " " + p.gives()
+		body := p.expr(arm.Body, precTop)
+		if p.fits(head + " " + body + ")" + tail) {
+			p.line(head + " " + body + ")" + tail)
+			continue
+		}
+		p.line(head)
+		p.depth++
+		p.emitArg(arm.Body, body, ")"+tail)
+		p.depth--
+	}
+	p.depth--
 }
 
 // lambdaHead is the `(a b gives` a lambda opens with when its body has to go
@@ -577,6 +724,48 @@ func (p *printer) stageParts(app *ast.App) (string, []string) {
 		args = append(args, p.expr(a, precArg))
 	}
 	return p.via(app.Via) + " " + p.expr(app.Fn, precArg), args
+}
+
+// fill writes a Thread of atoms that will not fit on one line as a paragraph:
+// as many to a line as fit, and the rest lined up under the first element. A
+// Thread of atoms has no comma to break at, so it used to run on however long
+// it was — a literal of ten pairs came out at 150 columns, and one wrapped by
+// hand was put back on a single line. Inside brackets a line break means
+// nothing, so this reads back as exactly the literal it came from.
+//
+// A picture — rows of text all the same width, which is how a grid is written
+// out — goes one row to a line instead, so that it still looks like the grid.
+func (p *printer) fill(es []ast.Expr, open, close string) {
+	margin := Width - len(strings.Repeat(Indent, p.depth))
+	under := strings.Repeat(" ", len(open))
+	picture := isPicture(es)
+	cur := open + p.expr(es[0], precTop)
+	for _, el := range es[1:] {
+		text := p.expr(el, precTop)
+		if !picture && len(cur)+1+len(text) <= margin {
+			cur += " " + text
+			continue
+		}
+		p.line(cur)
+		cur = under + text
+	}
+	p.line(cur + close)
+}
+
+// isPicture reports whether a literal is rows of text of one width.
+func isPicture(es []ast.Expr) bool {
+	width := -1
+	for _, el := range es {
+		t, ok := el.(*ast.TextLit)
+		if !ok {
+			return false
+		}
+		if width >= 0 && len(t.Value) != width {
+			return false
+		}
+		width = len(t.Value)
+	}
+	return len(es) > 1
 }
 
 // thread writes a Thread literal that will not fit on one line. It is `elems`
@@ -669,8 +858,9 @@ func (p *printer) chain(value ast.Expr, stage stageLine) []stageLine {
 
 // particles are the verbs that have a D-particle spelling. The first two feed
 // a function, the last two a value.
+// `sift` had one and lost it: `where` is a clause guard now, and a name cannot
+// mean two things. `sift p` prints as the verb it is.
 var particles = map[string]string{
-	"sift":      "where",
 	"bend":      "as",
 	"otherwise": "else",
 	"snag":      "failing",
@@ -725,6 +915,10 @@ func bindHead(b *ast.Bind) string {
 }
 
 func (p *printer) let(e *ast.Let) {
+	if text, ok := p.inlineLet(e); ok {
+		p.line(text + p.trailingOn(e.P.Line))
+		return
+	}
 	for _, b := range e.Binds {
 		p.flushBefore(b.NamePos.Line)
 		head := "weave " + bindHead(b)
@@ -740,6 +934,40 @@ func (p *printer) let(e *ast.Let) {
 	p.body(e.Body, "")
 }
 
+// inlineLet renders `weave a is 1, b is 2 into body` and reports whether it is
+// worth using — the same rule a one-line ward gets, and for the same reason.
+// The block form is not more canonical than this one; they are the same Let,
+// and which reads better is a question of length.
+func (p *printer) inlineLet(e *ast.Let) (string, bool) {
+	if !e.Inline || !oneLineBody(e.Body) {
+		return "", false
+	}
+	for _, b := range e.Binds {
+		if !oneLineBody(b.Value) {
+			return "", false
+		}
+	}
+	text := ""
+	for i, b := range e.Binds {
+		if i > 0 {
+			text += ", "
+		}
+		head := "weave " + bindHead(b)
+		if len(b.Params) > 0 {
+			head = "channel " + b.Name
+			for _, param := range b.Params {
+				head += " " + patternString(param, true)
+			}
+		}
+		text += head + " " + p.binder() + " " + p.expr(b.Value, precTop)
+	}
+	text += " into " + p.expr(e.Body, precTop)
+	if p.depth*len(Indent)+len(text) > Width {
+		return "", false
+	}
+	return text, true
+}
+
 func (p *printer) ward(e *ast.Ward) {
 	// A ward written on one line stays on one line for as long as it fits.
 	// The block form is not more canonical than the bracketed one; they are
@@ -748,13 +976,93 @@ func (p *printer) ward(e *ast.Ward) {
 		p.line(text + p.trailingOn(e.P.Line))
 		return
 	}
-	p.line("ward " + p.expr(e.Subject, precPipe) + p.trailingOn(e.P.Line))
+	p.line(wardWord(e) + " " + p.expr(e.Subject, precPipe) + p.trailingOn(e.P.Line))
 	p.depth++
-	for _, arm := range e.Arms {
+	pats := p.armPatterns(e.Arms)
+	pads := p.alignPads(pats, p.armBreaks(e.Arms))
+	for i, arm := range e.Arms {
 		p.flushBefore(arm.P.Line)
-		p.body(arm.Body, patternString(arm.Pat, false)+" "+p.gives())
+		p.body(arm.Body, pats[i]+pads[i]+" "+p.gives())
 	}
 	p.depth--
+}
+
+// alignSpread is how far apart the narrowest and widest pattern of a run of
+// ward arms may sit and still be lined up.
+//
+// A ward is read as a table: the patterns are the column you scan and the
+// bodies are what you find there, and a ragged separator makes you find the
+// separator before you can find either. So the patterns in a run of arms are
+// padded to the widest and the `gives` line up.
+//
+// The limit is what keeps that from backfiring. One long pattern among short
+// ones would push every short arm's body out to meet it, and a column of
+// bodies eight columns further right than they need to be costs more than the
+// ragged separator did. Past the limit the run splits and each part lines up
+// among its own.
+const alignSpread = 8
+
+// alignPads returns the padding to put after each of pats, lining up whatever
+// follows. breaks[i] forces a new run at i.
+func (p *printer) alignPads(pats []string, breaks []bool) []string {
+	pads := make([]string, len(pats))
+	start := 0
+	flush := func(end int) {
+		w := 0
+		for _, s := range pats[start:end] {
+			if n := utf8.RuneCountInString(s); n > w {
+				w = n
+			}
+		}
+		for i := start; i < end; i++ {
+			pads[i] = strings.Repeat(" ", w-utf8.RuneCountInString(pats[i]))
+		}
+		start = end
+	}
+	lo, hi := 0, 0
+	for i, s := range pats {
+		n := utf8.RuneCountInString(s)
+		if i == start {
+			lo, hi = n, n
+			continue
+		}
+		nlo, nhi := min(lo, n), max(hi, n)
+		if breaks[i] || nhi-nlo > alignSpread {
+			flush(i)
+			lo, hi = n, n
+			continue
+		}
+		lo, hi = nlo, nhi
+	}
+	flush(len(pats))
+	return pads
+}
+
+// armPatterns is what stands before each arm's `gives` — the pattern, and the
+// guard when there is one, since that is the whole of what has to line up.
+func (p *printer) armPatterns(arms []*ast.Arm) []string {
+	pats := make([]string, len(arms))
+	for i, arm := range arms {
+		pats[i] = patternString(arm.Pat, false) + p.guard(arm.Guard)
+	}
+	return pats
+}
+
+// armBreaks marks each arm that a comment sits above, which ends the run of
+// arms before it: a comment between two arms is a divider the author wrote,
+// and lining up across it would join what they separated.
+func (p *printer) armBreaks(arms []*ast.Arm) []bool {
+	breaks := make([]bool, len(arms))
+	for i := 1; i < len(arms); i++ {
+		prev, cur := arms[i-1].P.Line, arms[i].P.Line
+		for _, c := range p.comments {
+			if c.Pos.Line > prev && c.Pos.Line < cur {
+				breaks[i] = true
+				break
+			}
+		}
+	}
+	return breaks
 }
 
 // inlineWard renders the bracketed one-line form, and reports whether it is
@@ -781,10 +1089,10 @@ func (p *printer) inlineWard(e *ast.Ward) (string, bool) {
 
 // wardArms renders the bracketed form whether or not it fits.
 func (p *printer) wardArms(e *ast.Ward) string {
-	text := "ward " + p.expr(e.Subject, precArg)
+	text := wardWord(e) + " " + p.expr(e.Subject, precArg)
 	for _, arm := range e.Arms {
-		text += " (" + patternString(arm.Pat, false) + " " + p.gives() + " " +
-			p.expr(arm.Body, precTop) + ")"
+		text += " (" + patternString(arm.Pat, false) + p.guard(arm.Guard) + " " +
+			p.gives() + " " + p.expr(arm.Body, precTop) + ")"
 	}
 	return text
 }
@@ -819,7 +1127,7 @@ const (
 func (p *printer) expr(e ast.Expr, prec int) string {
 	switch e := e.(type) {
 	case *ast.IntLit:
-		return strconv.FormatInt(e.Value, 10)
+		return groupDigits(strconv.FormatInt(e.Value, 10))
 	case *ast.FloatLit:
 		return formatFloat(e.Value)
 	case *ast.CharLit:
@@ -923,9 +1231,15 @@ func (p *printer) expr(e ast.Expr, prec int) string {
 			return wrap(out, prec > precPipe)
 		}
 		// Every other ward in expression position got there by being written
-		// with bracketed arms, since the block form cannot be. So it prints
-		// that way whether or not it fits: a formatter that shortened one by
-		// dropping arms would be worse than one that ran past the margin.
+		// with bracketed arms, since the block form cannot be: an arm on an
+		// indented following line would close the brackets around it, and the
+		// parser refuses that.
+		//
+		// So the one-line form is what an expression renders to. When it does
+		// not fit, the caller breaks it at its arms rather than printing this
+		// — see wardBroken, reached through emitBracketed. What must never
+		// happen is a ward shortened by dropping arms, and neither of those
+		// does it.
 		return wrap(p.wardArms(e), prec >= precArg)
 	}
 	return "?"
@@ -1042,7 +1356,7 @@ func patternString(pat ast.Pattern, atom bool) string {
 	case *ast.PVar:
 		return pat.Name
 	case *ast.PInt:
-		return strconv.FormatInt(pat.Value, 10)
+		return groupDigits(strconv.FormatInt(pat.Value, 10))
 	case *ast.PFloat:
 		return formatFloat(pat.Value)
 	case *ast.PChar:
@@ -1109,12 +1423,52 @@ func typeString(t *ast.TypeExpr) string {
 	return out
 }
 
+// formatFloat prints a Water the way the lexer reads one.
+//
+// `'f'` and not `'g'`: there is no exponent in Weave's number syntax, so a `'g'`
+// that decided on one wrote a literal the language cannot read back —
+// `1000000000.0` formatted to `1e+09`, and `weave fmt` broke the file it was
+// asked to tidy. `'f'` with -1 digits is still the shortest form that round
+// trips, only never in exponent notation.
 func formatFloat(f float64) string {
-	s := strconv.FormatFloat(f, 'g', -1, 64)
-	if !strings.ContainsAny(s, ".eE") {
+	s := strconv.FormatFloat(f, 'f', -1, 64)
+	if !strings.Contains(s, ".") {
 		s += ".0"
 	}
-	return s
+	whole, frac, split := strings.Cut(s, ".")
+	whole = groupDigits(whole)
+	if !split {
+		return whole
+	}
+	return whole + "." + frac
+}
+
+// groupDigits puts an underscore every three digits from the right, once there
+// are more than three of them.
+//
+// The lexer accepts `1_000_000` and throws the underscores away, so a number's
+// spelling was the one thing about a file the formatter could not put back.
+// Printing them rather than remembering them is what makes every file agree:
+// two people who write the same number get the same line, which is the whole
+// job. Four digits is where it starts because `1_000` is the number people
+// write the underscore in.
+func groupDigits(digits string) string {
+	if len(digits) <= 4 {
+		if len(digits) <= 3 {
+			return digits
+		}
+	}
+	var b strings.Builder
+	head := len(digits) % 3
+	if head == 0 {
+		head = 3
+	}
+	b.WriteString(digits[:head])
+	for i := head; i < len(digits); i += 3 {
+		b.WriteByte('_')
+		b.WriteString(digits[i : i+3])
+	}
+	return b.String()
 }
 
 func escapeRune(r rune) string {

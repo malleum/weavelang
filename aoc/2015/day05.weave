@@ -1,0 +1,29 @@
+# Advent of Code 2015, day 5: Doesn't He Have Intern-Elves For This?
+#
+# A string is nice when it passes three tests, and each test is one line.
+
+vowels s is fires s through count (has this (fires "aeiou"))
+
+doubled s is fires s through pairs through any (eq former latter)
+
+banned s is ["ab" "cd" "pq" "xy"] through any (contains this s)
+
+nice s is and (gte 3 (vowels s)) (and (doubled s) (not (banned s)))
+
+# The new rules. A pair appears twice without overlapping when it turns up
+# again somewhere past its own second letter.
+twice s is
+  under (dec (len s))
+    through any
+      (i gives contains (s through drop i through take 2) (drop (add i 2) s))
+
+sandwich [a _ c] is eq a c
+sandwich _ is Shadow
+
+nicer s is and (twice s) (fires s through windows 3 through any sandwich)
+
+part1 is Source through lines through count nice
+
+part2 is Source through lines through count nicer
+
+[part1 part2] as air through join "\n"

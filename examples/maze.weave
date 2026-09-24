@@ -14,8 +14,8 @@ isOpen k is neq '#' (cellAt k)
 findMark m is sited sheet m else knot 0 0
 
 # Every open neighbour is one step away.
-steps k is around4 sheet k where isOpen as (1, this)
+steps k is around4 sheet k through sift isOpen as (1, this)
 
-reachable is dijkstra steps (findMark 'S')
+reachable is skim steps (findMark 'S')
 
 get reachable (findMark 'E') else neg 1

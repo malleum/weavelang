@@ -14,6 +14,8 @@
 Minimal syntax · One-Power vocabulary · compiled through C by `clang -O3`
 
 [Tutorial](docs/tutorial.md) ·
+[Plain reference](docs/plain.md) ·
+[Games](docs/games.md) ·
 [Vocabulary](docs/verbs.md) ·
 [Specification](SPEC.md) ·
 [Performance](docs/performance.md) ·
@@ -44,25 +46,47 @@ and works up to two solved Advent of Code puzzles. The full design lives in
 - **Your own sum types.** `Move is Step Direction Earth | Rest` declares a
   type that sorts, prints and hashes without a line of boilerplate, and that
   the exhaustiveness checker holds you to.
-- **Immutable to you, mutable underneath.** `set pattern k v` mutates in place
+- **Patterns, and conditions on them.** A pattern says what shape a value has
+  and a `where` guard says what has to be true of it —
+  `sign n where gt 0 n is "up"` beside `sign _ is "level"`, on a clause or on a
+  ward arm. A guarded clause covers nothing, so a set of them still needs an
+  arm the compiler can see is total: it does not run your conditions, and a
+  value every guard turned down would have nowhere to go.
+- **Regular expressions the compiler reads.** `snare "(\d+)-(\d+)" line`
+  answers `Hold (Air, Air)` — the capture groups decide the shape, which is why
+  the pattern is written out where it is used. Having read it, the compiler
+  says what is wrong with it, so a bad pattern is an error at the character it
+  is on and the runtime has no parser at all. `delve "Game {}: {}"` is still
+  the first thing to reach for when the shape of a line is the point.
+- **Every verb is one lowercase word.** No hyphen, no underscore, no capital in
+  the middle: `isdigit` and `isprime` are spelled the same way. A capital means
+  a constructor — `Held`, `Woven`, `Light` — which is what tells the two apart
+  on sight.
+- **Arithmetic that stays in range.** Division rounds down and the remainder
+  takes the sign of the divisor, so `mod (neg 7) 3` is 2 and an index wrapped
+  backwards round a grid lands inside it. Dividing an Earth by zero answers
+  zero; a Water follows IEEE, and `inf`, `nan`, `isinf` and `isnan` are how you
+  write and ask about what that hands back — `nan` being the one value not equal
+  to itself, so `eq` cannot ask. `log`, `log2` and `log10` alongside `sqrt`.
+- **Immutable to you, mutable underneath.** `place pattern k v` mutates in place
   when the old value is dead, so updates cost what they cost in Go.
 - **Lazy where it matters.** `bend | sift | seek` fuses into a single pass
   with no intermediate collections, and `flow` gives you an endless sequence
   the compiler makes you bound.
 - **Words for the arguments you did not name.** `this` is the first, `that` the
   second, `fore`, `mid` and `aft` the components of a Twine:
-  `xs where (mod this 2 | eq 0)`, `braid (add this that) 0`,
+  `xs | sift (mod this 2 | eq 0)`, `braid (add this that) 0`,
   `pairs as add fore aft`. `web | get _ "a"` puts the piped value where
   the hole is, for the verbs that want the collection first.
 - **Real data structures.** `Web` and `Circle` are hash array mapped tries,
   `Taveren` is a leftist heap, `Pattern` is a grid you can lay out from its
   knots or ask a summed-area question of, and `Link` is disjoint sets. A shortest path is
-  one verb: give `dijkstra` the steps out of a place and it answers with the
+  one verb: give `skim` the steps out of a place and it answers with the
   cost of reaching everywhere — see `examples/maze.weave`. `clumps` gives the
   groups of a graph that can reach one another, and a `Link` answers the same
   question while the joining is still going on, which is what Kruskal's
   algorithm needs.
-- **233 verbs**, named after [rask](https://github.com/malleum/rask) wherever
+- **279 verbs**, named after [rask](https://github.com/malleum/rask) wherever
   there is no One-Power word for the job, so the two read alike. `weave verbs`
   prints them all, and [docs/verbs.md](docs/verbs.md) is the same list with
   types, generated from the compiler's own prelude.
@@ -75,7 +99,7 @@ and works up to two solved Advent of Code puzzles. The full design lives in
   have been wanted for, without a second sequence type whose every verb needs
   its own ruling — and without pretending an array with modulo indexing is the
   O(1) splice a marble ring actually needs. `repeat n xs` lays a sequence end to
-  end, which saves building the outer Thread that `copies n xs | flat` throws
+  end, which saves building the outer Thread that `copies n xs | unravel` throws
   away. All four are `Ply`, so text turns, wraps and repeats by rune too.
 
 ## Status
@@ -101,7 +125,7 @@ $ printf '1721\n979\n366\n299\n675\n1456\n' | weave run examples/aoc2020-day01.w
 | User-declared sum types | working |
 | Endless `flow` sequences | working |
 | `remember` memoisation | working |
-| `Weaving`, `rescue`, `dijkstra` | working |
+| `Weaving`, `rescue`, `skim` | working |
 | Tree-sitter grammar, LSP, formatter, REPL | working |
 | Tutorial, generated vocabulary reference, `weave docs` | working |
 | Several bare expressions per file | working |
@@ -109,15 +133,18 @@ $ printf '1721\n979\n366\n299\n675\n1456\n' | weave run examples/aoc2020-day01.w
 | A flat hash table for immediate keys | working |
 | A memo table of `remember`'s own | working |
 | Reusing dead arena memory | working |
-| Fusing `zip`, `items`, `enum` and `couples` into the loop that unpacks them | working |
+| Fusing `bond`, `items`, `enum` and `couples` into the loop that unpacks them | working |
 | Releasing the Threads a call leaves behind | working |
 | Reading a map back without a comparison sort | working |
-| Fusing `zipwith` into the loop that consumes it | working |
+| Fusing `meld` into the loop that consumes it | working |
 | A `Held` of a Power is not a box | working |
 | Fusing the grid walks, and a lambda written on the spot | working |
 | Summed-area tables over a grid (`tallies`) | working |
-| Monomorphised container storage | next |
+| Monomorphised container storage | working |
 | Structured input parsing (`delve`) | working |
+| Regular expressions, typed by their capture groups | working |
+| `where` guards on a clause and on a ward arm | working |
+| Floored division, and a remainder that stays in range | working |
 
 `weave` on its own prints the command list:
 
@@ -142,6 +169,7 @@ commands
   trace    file.weave     print every definition's value, one record per line
 
   verbs    [search]       the built-in vocabulary, with types
+  docs                    serve the reference as a page, with search (-o writes it out)
   lsp                     run the language server on stdin and stdout
   version                 print the compiler version
 
@@ -162,6 +190,24 @@ whichever call happened to exhaust the last chunk and nothing at all about what
 went in it. It is a debugging build — the bookkeeping costs more than the
 allocation does — so never time one.
 
+`weave build -why` answers the question a tally can only raise. A collection
+threaded through a loop is written through in place when nothing else can reach
+it, and copied whole every turn when something can — and there is nothing in the
+source to say which you got. So the compiler will say, naming the collection,
+the definition, and the mention that lost it:
+
+```text
+board.weave:3:18: `step` copies `rows` on every turn instead of writing through it
+ 3 |   weave alias is rows
+   |                  ^
+ hint: `rows` is named here, where a second reference to it could outlive the call
+```
+
+It is a report and not a diagnostic. It changes nothing about the program, a
+loop with nothing to explain says nothing, and `weave run -why` says the same
+thing. Where `weave build -tally` says *where* the memory went, this says
+*why*.
+
 `weave build -overflow` compiles Earth arithmetic with an overflow check, so a
 number too large for an `int64` stops the program and names the verb instead of
 wrapping round to a wrong answer. It costs a third to three quarters on a loop
@@ -171,12 +217,12 @@ touches memory — [docs/performance.md](docs/performance.md) has the table.
 `weave verbs` searches the vocabulary by name, type or description:
 
 ```
-$ weave verbs dijkstra
+$ weave verbs skim
 Priority queues and graphs
-  dijkstra :: (a -> Thread (Earth, a)) -> a -> Web a Earth  where Ord a
+  skim :: (a -> Thread (Earth, a)) -> a -> Web a Earth  where Ord a
     cheapest cost to every node reachable from here, given a step function
 
-1 of 233 built-ins
+1 of 292 built-ins
 ```
 
 `weave docs` serves the same vocabulary as a page, with search over every name,
@@ -209,7 +255,7 @@ disagree — a full parse and type-check takes about 4 ms, so it re-checks on
 every keystroke rather than debouncing.
 
 It provides diagnostics (with the compiler's hints), hover showing inferred
-types and built-in documentation, completion over the 233 built-ins and your
+types and built-in documentation, completion over the 279 built-ins and your
 own definitions with their signatures, signature help while applying a verb,
 and formatting.
 
@@ -248,6 +294,17 @@ reports **`⧖`** for the clock or **`⊘`** for the ceiling instead of a value,
 the rest of the file is traced without it. Neither mark is a value, and a
 half-written definition is as likely to ask for every byte in the machine as it
 is to loop for ever — which matters when this runs on every save.
+
+There is a third mark, **`⊠`**, for a definition that *crashed*. Nearly always
+that is a recursion with no base case which is not tail-recursive: a tail call
+costs what a loop costs, so the one that loops for ever is caught by the clock,
+and the one that is not tail-recursive runs the C stack out instead and the
+operating system ends the process with a signal. That used to report nothing at
+all — no value, no mark, and nothing on stderr to say a crash was why — which
+was worst exactly where it mattered, since `-watch` would show the calls before
+the crash and then go quiet where the answer was wanted. Unlike the other two it
+does not climb the optimisation ladder: raising `-O0` to `-O3` changes speed,
+not whether a stack overflows.
 
 Ghost text reaches inside a function body too, for the **first** value each
 binding there ever holds. A line inside a function has no single value, so it
@@ -297,10 +354,10 @@ nums = Source|lines|bend(earth)   ->   nums is Source through lines as earth
 That is a stronger claim than it looks, because the formatter *chooses* the
 spelling rather than keeping the one you typed:
 
-- **`sift` becomes `where` and `bend` becomes `as`** in the wordy style, and
-  back into verbs in the terse one. Which you wrote is not a matter of meaning
-  — a particle desugars to its verb by name, so both resolve to the same thing
-  even where the name has been shadowed.
+- **`bend` becomes `as`** in the wordy style, and back into the verb in the
+  terse one. Which you wrote is not a matter of meaning — a particle desugars
+  to its verb by name, so both resolve to the same thing even where the name
+  has been shadowed.
 - **A lambda becomes a hole group** wherever that reads back as the same
   function: `(x : add x 1)` comes back as `(add this 1)` and
   `((a, b) : add a b)` as `(add fore aft)`. Whether it can is not a
@@ -313,6 +370,23 @@ spelling rather than keeping the one you typed:
 `weave fmt -terse` prints the symbols and the verbs instead. They are the same
 tokens, so either spelling reads back as the other and neither is more correct
 — it is a question of whether you would rather read or squint.
+
+- **A ward's arms line up.** The patterns in a run of arms are padded to the
+  widest, so the `gives` sit in one column and the bodies start where the eye
+  already is — a ward is read as a table, and a ragged separator makes you find
+  the separator before you can find either half. A comment between two arms ends
+  the run, because it is a divider somebody wrote; and a run splits where the
+  widths stop being comparable, at eight columns of spread, so that one long
+  pattern cannot drag every short arm's body out to meet it. A one-line
+  bracketed ward is left alone: there is nothing above or below it to line up
+  with.
+
+  ```
+  ward at pc                        ward at pc
+    Stilled gives acc         ->      Stilled      gives acc
+    Held (Nop _) gives …              Held (Nop _) gives …
+    Held (Acc n) gives …              Held (Acc n) gives …
+  ```
 
 A pipeline past 80 columns is broken one stage per line, and a stage that is
 still too long is broken again at its arguments, one to a line at a further
@@ -446,7 +520,7 @@ Weave now wins every one of these. Seven optimisations got it there, each
 described below: chains fuse into a single loop, primitive operations are
 specialised to their inferred types, self and mutual tail calls become jumps, a
 collection threaded through a loop is updated in place, a pair that is taken
-apart on the spot is never built, `zipwith` combines two Threads without a
+apart on the spot is never built, `meld` combines two Threads without a
 closure or a call, a `Held` of one of the Powers is not a box, and a function
 hands back the Threads it built that nothing else can reach.
 
@@ -470,13 +544,13 @@ has replaced — hand it back for the next allocation of that size.
 
 One benchmark is still behind, Advent of Code 2024 day 22, now at 2.7× — down
 from 12.6× when the work started. Five measurements took it there. It was
-allocating 19.6 million 32-byte pairs that `zip` and `items` built only to be
+allocating 19.6 million 32-byte pairs that `bond` and `items` built only to be
 unpacked on the next line, so both became producers the fused loop generates and
 the pair stopped existing. It was keeping 694 MB of intermediate Threads that
 die with the call that built them, which the compiler now proves from the
 result's type and hands back at the return. And a quarter of it was sorting
 map entries on the way out of `items`, which is now a radix sort over ranks
-rather than a comparison sort over whole entries. And `zipwith` was reaching its
+rather than a comparison sort over whole entries. And `meld` was reaching its
 function through a closure once per element, which fusing it removed.
 
 A `Held` of one of the Powers stopped being a box, which gave it back 117 MB.
@@ -513,7 +587,7 @@ between them; a producer the loop *generates* — a `span`, or one of the grid
 walks `knots`, `nb4`, `nb8`, `around4`, `around8` — saves the array it would
 have built, so one stage is enough and a bare consumer is enough too; and a
 lambda written on the spot saves the closure, which is what a backtracking
-search spends its memory on. `enum` and `couples` join `zip` and `items` as
+search spends its memory on. `enum` and `couples` join `bond` and `items` as
 producers that yield *pairs*, so a Twine the next stage takes straight apart is
 never built at all.
 
@@ -546,7 +620,7 @@ the type checker has not already proved.
 
 ### In-place updates
 
-`set g k v` returns a new grid, so the runtime copies the cell array; `put w k v`
+`place g k v` returns a new grid, so the runtime copies the cell array; `put w k v`
 and `insert c x` path-copy a trie. In a loop both are ruinous, and since the
 runtime never frees, the copies stay. When the compiler can prove a loop threads
 a collection without ever duplicating it, and the runtime confirms it did not
@@ -571,7 +645,7 @@ It is now stated the other way round. A verb may read the collection unless it
 can *keep* it, and only two things disqualify one — nine hand back a window on
 the argument's own array (`take`, `drop`, `sever`, `strands`, `takewhile`,
 `dropwhile`, `chunk`, `windows`, `cells`) and three hand the argument itself
-back when the update had nowhere to go (`mend`, `twist`, `set`). Beyond that the
+back when the update had nowhere to go (`mend`, `twist`, `place`). Beyond that the
 *type* decides: the collection's own type constructor must not occur in the
 call's result. That rule needs no list to maintain, covers the program's own
 helper functions, and cannot be quietly narrowed by adding a verb.
@@ -600,7 +674,7 @@ or read it in a sibling argument of the update, and it copies. `weave build
 -no-in-place` turns it off, and the differential suite runs every aliasing
 hazard both ways.
 
-`dijkstra` skips the analysis entirely: its frontier never leaves the function
+`skim` skips the analysis entirely: its frontier never leaves the function
 and its distance map does not escape until it is returned, so both are owned by
 construction.
 
@@ -610,10 +684,10 @@ A definition that calls itself in tail position becomes a jump, so recursion
 costs what a loop costs:
 
 ```weave
-count 0 acc is acc
-count n acc is count (sub n 1) (add acc n)
+total 0 acc is acc
+total n acc is total (sub n 1) (add acc n)
 
-count 100000000 0
+total 100000000 0
 ```
 
 runs in 0.34 s in one stack frame. Before this, a five-million-step count
@@ -622,7 +696,7 @@ segfaulted at every optimisation level — clang does not reliably do it for us.
 
 Definitions that tail-call *each other* get the same treatment. They form a
 cycle in the tail-call graph, and each cycle is compiled into one C function
-whose loop switches on which member is running, so `even`/`odd` handing control
+whose loop switches on which member is running, so `iseven`/`isodd` handing control
 back and forth fifty million times runs in one frame. Each member keeps its own
 entry point, so an ordinary call is unchanged — the alternative, a trampoline,
 would have cost every call an allocation whether it needed one or not.
@@ -632,7 +706,9 @@ would have cost every call an allocation whether it needed one or not.
 | | |
 |---|---|
 | [docs/tutorial.md](docs/tutorial.md) | learn the language, from `Source` to two solved puzzles |
-| [docs/verbs.md](docs/verbs.md) | all 233 verbs with types, generated from the prelude |
+| [docs/plain.md](docs/plain.md) | what every verb does in plain words, each with an example and what it prints |
+| [docs/games.md](docs/games.md) | build a terminal game with `daes daemar`, a piece at a time |
+| [docs/verbs.md](docs/verbs.md) | all 279 verbs with types, generated from the prelude |
 | `weave docs` | the same vocabulary as a page on localhost, with search |
 | [docs/performance.md](docs/performance.md) | Weave against Go, raw and on Advent of Code 2024 |
 | [docs/nixvim.md](docs/nixvim.md) | grammar, LSP, formatter and plugin in one nixvim block |
@@ -654,8 +730,18 @@ With Go 1.24+:
 
 ```sh
 make build     # -> bin/weave
+make quick     # the seconds-long checks, for between two edits
 make check     # fmt, vet, tests, and every example
 ```
+
+`make check` is thorough and slow: `internal/build` compiles and runs a program
+per case, and the differential suite compiles the whole corpus six ways, which
+together are the better part of an hour. `make quick` is the half that answers
+in one second — the fast packages, plus a pass that parses and type-checks every
+program in the differential corpus without compiling one. That last is there
+because the slow suite is the wrong place to discover that a test does not
+*parse*, and it once was: two corpus entries sat failing to compile from the
+commit that added them until the next full run.
 
 With Nix:
 

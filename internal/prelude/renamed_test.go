@@ -46,6 +46,47 @@ var renamed = map[string]string{
 	"bin": "base 2",
 	// `it` was a third spelling of `_` and no program ever used it.
 	"it": "this",
+
+	// The thematic rename, taken as one decision rather than fifty. The
+	// vocabulary was already about three quarters named out of the One Power;
+	// these are the places where a plain name was carrying no weight and a
+	// thematic one says something the plain one did not.
+	//
+	// A rename was refused wherever the new word would *lie* — `fold` for
+	// `squeeze` and `slice` for `split` both name a different operation — and
+	// wherever it would leave a family half-moved, which is why `get`/`put`,
+	// `all`/`any`/`none`, `sort`/`sortby` and `take`/`drop` are all untouched.
+	// `drop` had a proposed name of its own and it was `shed`, which is above
+	// this line: a retired name may never come back, not even for a different
+	// verb.
+	"compact":  "heal",
+	"flip":     "mirror",
+	"rev":      "unwind",
+	"flat":     "unravel",
+	"mapcat":   "spill",
+	"cycle":    "wheel",
+	"zip":      "bond",
+	"zipwith":  "meld",
+	"zipr":     "bondr",
+	"strip":    "scour",
+	"toposort": "unsnarl",
+	"dijkstra": "skim",
+	"astar":    "foretell",
+	"route":    "waygate",
+	// Not thematic — a correctness fix taken while the door was open. The old
+	// name was the one verb named after a data structure the language has, so
+	// it read as though it made a Circle.
+	"set": "place",
+
+	// The whole vocabulary is lowercase. Five verbs were camelCase and the
+	// other 263 were not, which meant remembering which — and `isprime` sat
+	// beside `isDigit` saying the same thing two ways. There is no hyphen or
+	// underscore anywhere and now no capital either, so a verb is a word.
+	"isUniq":  "isuniq",
+	"divBy":   "divby",
+	"isDigit": "isdigit",
+	"isAlpha": "isalpha",
+	"isSpace": "isspace",
 }
 
 // A retired name only counts when it is written as code — inside backticks in
@@ -146,7 +187,7 @@ func uncomment(line string) string {
 
 // cli matches an invocation of the compiler. `weave parse file.weave` is a
 // subcommand, not the retired verb, so those lines are not searched.
-var cli = regexp.MustCompile(`(\bweave\s+|^\s\s)(run|build|check|fmt|repl|trace|verbs|lsp|version|parse|lex)\b`)
+var cli = regexp.MustCompile(`(\bweave\s+|^\s\s)(run|build|check|fmt|repl|test|trace|verbs|docs|lsp|version|parse|lex)\b`)
 
 // inlineCode returns the contents of every backticked span and every fenced
 // block of Weave, which together are the parts of a document that claim to be
@@ -190,15 +231,31 @@ func inlineCode(doc string) []string {
 // The documentation quotes how many verbs there are, in four places, and the
 // number went stale the first time one was added. This is the cheapest way to
 // keep a count honest: fail when the prose disagrees with the table.
+//
+// One phrase is held to a different number, and it is not prose: `weave
+// verbs` ends with "N of M built-ins", where M is everything it searched —
+// the game module's verbs as well as the always-on ones. A sample of that
+// output in the README went stale the other way once, still saying the prose
+// count after the footer had learned to count modules, and this test passed
+// throughout because it held the sample to the wrong number.
 func TestTheDocumentedVerbCountIsRight(t *testing.T) {
 	want := regexp.MustCompile(`\b(\d{2,4}) (?:verbs|built-ins|of them)\b`)
+	footer := regexp.MustCompile(`\b\d+ of (\d{2,4}) built-ins\b`)
 	count := len(prelude.Values)
+	searched := len(prelude.AllValues())
 	for _, path := range docFiles(t) {
 		src, err := os.ReadFile(path)
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, m := range want.FindAllStringSubmatch(string(src), -1) {
+		for _, m := range footer.FindAllStringSubmatch(string(src), -1) {
+			if m[1] != strconv.Itoa(searched) {
+				t.Errorf("%s quotes `weave verbs` as ending %q, but its footer counts %d built-ins",
+					filepath.Base(path), m[0], searched)
+			}
+		}
+		prose := footer.ReplaceAllString(string(src), "")
+		for _, m := range want.FindAllStringSubmatch(prose, -1) {
 			if m[1] != strconv.Itoa(count) {
 				t.Errorf("%s says %s, but the prelude declares %d",
 					filepath.Base(path), m[0], count)

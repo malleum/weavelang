@@ -3,19 +3,18 @@
 # a rating counts the distinct routes to them.
 sheet is Source through pattern
 
-height k is cell sheet k | otherwise '.' | ord | sub _ 48
+height k is cell sheet k else '.' through ord through sub this 48
 
-up k is around4 sheet k | sift (n : eq (add (height k) 1) (height n))
+up k is around4 sheet k through sift (n gives eq (add (height k) 1) (height n))
 
-reach k is
-  pick (eq 9 (height k))
-    (circle [k])
-    (up k | bend reach | braid union (circle []))
+spread k is
+  pick (eq 9 (height k)) (circle [k])
+    (up k as spread through braid union (circle []))
 
-rating k is pick (eq 9 (height k)) 1 (up k | bend rating | sum)
+rating k is pick (eq 9 (height k)) 1 (up k as rating through sum)
 
-heads is sheet | knots | sift (k : eq 0 (height k))
+heads is sheet through knots through sift (k gives eq 0 (height k))
 
-[heads | bend (k : len (reach k)) | sum, heads | bend rating | sum]
-  | bend air
-  | join "\n"
+[heads as (k gives len (spread k)) through sum, heads as rating through sum]
+  as air
+  through join "\n"

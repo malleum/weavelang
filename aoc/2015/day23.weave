@@ -1,0 +1,53 @@
+# Advent of Code 2015, day 23: Opening the Turing Lock.
+#
+# A two-register machine. The registers are a Web, the program a Thread of
+# instructions, and running it a loop that stops when the counter leaves the
+# program.
+
+Register is A | B
+
+Op is
+  Hlf Register
+  | Tpl Register
+  | Inc Register
+  | Jmp Earth
+  | Jie Register Earth
+  | Jio Register Earth
+
+register "a" is A
+register _ is B
+
+offset text is earth text else 0
+
+op line is
+  ward carve ", " line
+    ["hlf" r]   gives Hlf (register r)
+    ["tpl" r]   gives Tpl (register r)
+    ["inc" r]   gives Inc (register r)
+    ["jmp" n]   gives Jmp (offset n)
+    ["jie" r n] gives Jie (register r) (offset n)
+    ["jio" r n] gives Jio (register r) (offset n)
+    _ gives Jmp 1
+
+read r regs is get regs r else 0
+
+# One instruction: where to go next, and the registers after it.
+step (Hlf r) regs is (1, tend regs r 0 (div this 2))
+step (Tpl r) regs is (1, tend regs r 0 (mul 3))
+step (Inc r) regs is (1, tend regs r 0 inc)
+step (Jmp n) regs is (n, regs)
+step (Jie r n) regs is (pick (even (read r regs)) n 1, regs)
+step (Jio r n) regs is (pick (eq 1 (read r regs)) n 1, regs)
+
+run program at regs is
+  ward nth at program
+    Held o  gives
+      weave (jump, next) is step o regs
+      run program (add at jump) next
+    Stilled gives regs
+
+program is Source through lines as op
+
+finished a is run program 0 (web [(A, a)]) through read B
+
+[finished 0, finished 1] as air through join "\n"

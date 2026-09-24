@@ -10,11 +10,11 @@ arg line is line through earths through first else 0
 
 read line is
   ward line through words through first else ""
-    "acc" : Acc (arg line)
-    "jmp" : Jmp (arg line)
-    _ : Nop (arg line)
+    "acc" gives Acc (arg line)
+    "jmp" gives Jmp (arg line)
+    _     gives Nop (arg line)
 
-program is Source through lines where (l gives gt 0 (len l)) as read
+program is Source through lines through sift (l gives gt 0 (len l)) as read
 
 at n is program through drop n through first
 
@@ -22,9 +22,9 @@ step pc acc seen is pick (member seen pc) acc (advance pc acc (insert seen pc))
 
 advance pc acc seen is
   ward at pc
-    Stilled : acc
-    Held (Nop _) : step (add pc 1) acc seen
-    Held (Acc n) : step (add pc 1) (add acc n) seen
-    Held (Jmp n) : step (add pc n) acc seen
+    Stilled      gives acc
+    Held (Nop _) gives step (add pc 1) acc seen
+    Held (Acc n) gives step (add pc 1) (add acc n) seen
+    Held (Jmp n) gives step (add pc n) acc seen
 
 step 0 0 (circle [])

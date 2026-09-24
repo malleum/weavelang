@@ -2,6 +2,7 @@ package codegen
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/malleum/weave/internal/ast"
 )
@@ -58,6 +59,20 @@ type tailInfo struct {
 	// one can be recognised however the clause happens to name it.
 	ownedVars map[string]bool
 
+	// region names the WMark taken at the top of each turn, when every
+	// parameter is immediate and so nothing this turn builds can cross into the
+	// next one. Empty when the loop keeps its storage. See regions.go.
+	region string
+	// checked names the parameters whose type is a variable, so that only the
+	// value itself can say whether it is a Power carried in the Value. The
+	// release at a jump happens only when each of them, as passed, is one.
+	checked []string
+	// evac names the parameters that carry a collection across a turn, and
+	// evacState the C variable holding what copying them out needs. A jump
+	// copies them out of the region before releasing it. See regions.go.
+	evac      []string
+	evacState string
+
 	// The three fields below are set only for a merged group of mutually
 	// tail-recursive definitions. `which` names the C variable selecting the
 	// member, `member` maps a name to its index, and `slots` are the parameter
@@ -111,15 +126,7 @@ func (g *gen) exprTail(b *body, e ast.Expr, sc *scope, ti *tailInfo) (string, bo
 		// may keep what it gets. The analysis allows it on that understanding;
 		// this is the other half of the bargain.
 		if c, isCtor := e.Fn.(*ast.Ctor); isCtor && c.Name != "Source" {
-			args := g.args(b, e.Args, sc)
-			for i, a := range e.Args {
-				if x, isVar := a.(*ast.Var); isVar {
-					if cname, found := sc.lookup(x.Name); found && ti.ownedVars[cname] {
-						args[i] = fmt.Sprintf("w_disown(%s)", args[i])
-					}
-				}
-			}
-			return g.ctorValue(b, c.Name, args, c.P, sc), false
+			return g.ctorEscape(b, e, sc, ti), false
 		}
 		if v, ok := e.Fn.(*ast.Var); ok {
 			if _, shadowed := sc.lookup(v.Name); !shadowed {
@@ -127,16 +134,55 @@ func (g *gen) exprTail(b *body, e ast.Expr, sc *scope, ti *tailInfo) (string, bo
 					g.emitTailJump(b, e, sc, ti, idx)
 					return "", true
 				}
-				// `pick` is the one builtin whose arguments are themselves in
-				// tail position, since only the taken branch runs.
-				if v.Name == "pick" && len(e.Args) == 3 {
-					return g.pickTail(b, e, sc, ti)
+				// The verbs that evaluate an argument only when they need it
+				// leave that argument in tail position.
+				if _, tail, lazy := lazyArgs(v.Name, len(e.Args)); lazy && !g.defined(v.Name) {
+					if v.Name == "pick" {
+						return g.pickTail(b, e, sc, ti)
+					}
+					return g.lazyTail(b, e, v.Name, tail[0], sc, ti)
 				}
 			}
 		}
 	}
 
 	return g.expr(b, e, sc), false
+}
+
+// ctorEscape emits a constructor the loop is answering with, marking shared
+// every collection the loop owns that leaves inside it.
+//
+// The recursion is the point. `Held xs` used to be the only shape handled, by
+// looking for a bare name among the arguments — so `Held (Box xs)` built the
+// Box out of an argument list nobody had disowned, and a Thread left the loop
+// still writable. The caller then had a value the *next* loop over it wrote
+// through, which is a wrong answer rather than a slow one: the older Thread
+// changed underneath whoever was still holding it.
+//
+// Constructors are the only thing walked into, and that is exactly what the
+// analysis in inplace.go allows to name the collection here — see
+// walkEscaping. A `pick`, a `ward` or a call in this position is refused
+// there, because there is nothing to write here that would mark what leaves
+// through one.
+func (g *gen) ctorEscape(b *body, e ast.Expr, sc *scope, ti *tailInfo) string {
+	switch e := e.(type) {
+	case *ast.Var:
+		c := g.expr(b, e, sc)
+		if cname, found := sc.lookup(e.Name); found && ti.ownedVars[cname] {
+			return fmt.Sprintf("w_disown(%s)", c)
+		}
+		return c
+
+	case *ast.App:
+		if c, isCtor := e.Fn.(*ast.Ctor); isCtor && c.Name != "Source" {
+			args := make([]string, len(e.Args))
+			for i, a := range e.Args {
+				args[i] = g.ctorEscape(b, a, sc, ti)
+			}
+			return g.ctorValue(b, c.Name, args, c.P, sc)
+		}
+	}
+	return g.expr(b, e, sc)
 }
 
 // emitTailJump rebinds the parameters and loops, selecting the member being
@@ -146,7 +192,7 @@ func (g *gen) emitTailJump(b *body, e *ast.App, sc *scope, ti *tailInfo, member 
 	// arguments are where that is true of it: whatever they build from it goes
 	// into the slot it came from and nothing else can reach the old value. That
 	// makes a helper it is handed over to, or a chain of updates, as writable
-	// here as a bare `set` — see yieldsOwned.
+	// here as a bare `place` — see yieldsOwned.
 	for v := range ti.ownedVars {
 		if g.owned[v] {
 			continue
@@ -177,6 +223,34 @@ func (g *gen) emitTailJump(b *body, e *ast.App, sc *scope, ti *tailInfo, member 
 	if ti.which != "" {
 		b.line("%s = %d;", ti.which, member)
 	}
+	if ti.region != "" {
+		// Every parameter is an unboxed Power, or passed on unchanged from
+		// before the loop, so the lines above copied bits or an old pointer
+		// and nothing now points at what this turn built. See regions.go.
+		var tests []string
+		for _, p := range ti.checked {
+			tests = append(tests, fmt.Sprintf("w_is_immediate(%s)", p))
+		}
+		switch {
+		case len(ti.evac) > 0:
+			// A collection carried across the turn is copied out of the
+			// region before it goes, once the region is big enough to be
+			// worth the copy.
+			tests = append(tests, fmt.Sprintf("w_evac_due(&%s)", ti.evacState))
+			b.open("if (%s) {", strings.Join(tests, " && "))
+			b.line("w_evac_begin(&%s, %s);", ti.evacState, ti.region)
+			for _, p := range ti.evac {
+				b.line("%s = w_evac(&%s, %s);", p, ti.evacState, p)
+			}
+			b.line("w_release(%s);", ti.region)
+			b.line("w_evac_end(&%s);", ti.evacState)
+			b.close("}")
+		case len(tests) == 0:
+			b.line("w_release(%s);", ti.region)
+		default:
+			b.line("if (%s) w_release(%s);", strings.Join(tests, " && "), ti.region)
+		}
+	}
 	b.line("continue;")
 }
 
@@ -201,30 +275,77 @@ func (g *gen) pickTail(b *body, e *ast.App, sc *scope, ti *tailInfo) (string, bo
 	return res, lightJumped && shadowJumped
 }
 
+// lazyArgs describes the verbs that evaluate an argument only when they need
+// it: which arguments are always evaluated, first, and which are evaluated
+// only on one outcome of those and so sit in tail position.
+//
+//   - `pick c a b` runs one branch, so both are in tail position.
+//   - `and a b` looks at b only when a is Light, and `or a b` only when a is
+//     Shadow, so `or found (search rest)` is a loop rather than a recursion
+//     and never searches past the first find.
+//   - `otherwise d h` — `h else d` — works out the default only when h is
+//     Stilled, and `rescue` and `snag` likewise for a Weaving. A default is
+//     usually the expensive half: `get memo k else compute k` must not
+//     compute what the table already has.
+//
+// Every walker that follows tail positions asks this, so that they cannot
+// disagree about where a jump may be.
+func lazyArgs(name string, argc int) (first, tail []int, lazy bool) {
+	switch {
+	case name == "pick" && argc == 3:
+		return []int{0}, []int{1, 2}, true
+	case (name == "and" || name == "or") && argc == 2:
+		return []int{0}, []int{1}, true
+	case (name == "otherwise" || name == "rescue" || name == "snag") && argc == 2:
+		return []int{1}, []int{0}, true
+	}
+	return nil, nil, false
+}
+
+// lazyTail compiles `and`, `or`, `otherwise`, `rescue` or `snag` in tail
+// position: the argument that is always needed first, then a test, and the
+// lazy argument only on the side of the test that needs it — where it may be a
+// jump. See lazyArgs.
+func (g *gen) lazyTail(b *body, e *ast.App, name string, tail int, sc *scope, ti *tailInfo) (string, bool) {
+	cond, now, _ := g.lazyTest(b, e, name, sc)
+	res := b.tmp()
+	b.open("if (%s) {", cond)
+	b.line("%s = %s;", res, now)
+	b.close("} else {")
+	b.indent++
+	v, jumped := g.exprTail(b, e.Args[tail], sc, ti)
+	if !jumped {
+		b.line("%s = %s;", res, v)
+	}
+	b.close("}")
+	return res, false
+}
+
 // tailCallees collects, for one definition, every name it calls in tail
 // position along with how many arguments it passed. This is the edge set of
-// the tail-call graph.
-func tailCallees(d *ast.Decl) map[string]int {
+// the tail-call graph. own holds every name the program defines at the top
+// level, since one of those is not the verb it may share a name with.
+func tailCallees(d *ast.Decl, own map[string]bool) map[string]int {
 	out := map[string]int{}
 	for _, cl := range d.Clauses {
 		bound := map[string]bool{}
 		for _, p := range cl.Params {
 			ast.BindPatternVars(p, bound)
 		}
-		collectTailCalls(cl.Body, bound, out)
+		collectTailCalls(cl.Body, bound, own, out)
 	}
 	return out
 }
 
 // collectTailCalls walks the tail positions of e. It mirrors exprTail exactly:
 // anywhere that pass would jump, this one records the call.
-func collectTailCalls(e ast.Expr, shadowed map[string]bool, out map[string]int) {
+func collectTailCalls(e ast.Expr, shadowed, own map[string]bool, out map[string]int) {
 	switch e := e.(type) {
 	case *ast.Ward:
 		for _, arm := range e.Arms {
 			inner := copyNames(shadowed)
 			ast.BindPatternVars(arm.Pat, inner)
-			collectTailCalls(arm.Body, inner, out)
+			collectTailCalls(arm.Body, inner, own, out)
 		}
 
 	case *ast.Let:
@@ -232,18 +353,17 @@ func collectTailCalls(e ast.Expr, shadowed map[string]bool, out map[string]int) 
 		for _, b := range e.Binds {
 			inner[b.Name] = true
 		}
-		collectTailCalls(e.Body, inner, out)
+		collectTailCalls(e.Body, inner, own, out)
 
 	case *ast.App:
 		v, ok := e.Fn.(*ast.Var)
 		if !ok || shadowed[v.Name] {
 			return
 		}
-		if v.Name == "pick" && len(e.Args) == 3 {
-			// The one builtin whose arguments are themselves in tail position,
-			// since only the taken branch runs.
-			collectTailCalls(e.Args[1], shadowed, out)
-			collectTailCalls(e.Args[2], shadowed, out)
+		if _, tail, lazy := lazyArgs(v.Name, len(e.Args)); lazy && !own[v.Name] {
+			for _, i := range tail {
+				collectTailCalls(e.Args[i], shadowed, own, out)
+			}
 			return
 		}
 		out[v.Name] = len(e.Args)

@@ -1,0 +1,6 @@
+jio a, +3
+inc b
+inc b
+inc b
+jie a, +2
+hlf b

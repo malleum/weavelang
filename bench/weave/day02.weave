@@ -1,17 +1,19 @@
 # AoC 2024 day 2: how many reports are safe, and how many become safe when one
 # level is removed.
-reports is Source | lines | sift (l : gt 0 (len l)) | bend earths
+reports is Source through lines through sift (l gives gt 0 (len l)) as earths
 
-steps r is zipwith (a b : sub b a) r (r | drop 1)
+steps r is meld (sub that this) r (r through drop 1)
 
 safe r is
   weave d is steps r
-  or
-    (d | all (x : and (gte 1 x) (lte 3 x)))
-    (d | all (x : and (gte (neg 3) x) (lte (neg 1) x)))
+  or (d through all (x gives and (gte 1 x) (lte 3 x)))
+    (d through all (x gives and (gte (neg 3) x) (lte (neg 1) x)))
 
-without i r is flat [take i r, drop (add i 1) r]
+without i r is unravel [take i r, drop (add i 1) r]
 
-damped r is or (safe r) (span 0 (sub (len r) 1) | any (i : safe (without i r)))
+damped r is
+  or (safe r) (span 0 (sub (len r) 1) through any (i gives safe (without i r)))
 
-[reports | count safe, reports | count damped] | bend air | join "\n"
+[reports through count safe, reports through count damped]
+  as air
+  through join "\n"

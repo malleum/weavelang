@@ -1,0 +1,142 @@
+# Advent of Code 2025, day 10: machines with indicator lights, buttons, and
+# joltage counters.
+#
+# Part one is a system over GF(2): a button pressed twice is a button not
+# pressed, so the answer is the smallest set of buttons whose combined toggle is
+# the wanted pattern. Lights become the bits of an Earth and a press becomes
+# `bxor`, which makes the search a plain recursion over the buttons.
+#
+# Part two is the same wiring read as ordinary addition, and there a button
+# pressed twice counts twice: fewest presses with `A x = b`, every `x` a
+# non-negative whole number. Walking the counter states is hopeless — one
+# machine here has more of them than there are atoms in a person — but the
+# system is tiny, at most ten counters and thirteen buttons, so it is solved
+# instead. Elimination leaves at most three buttons free; those are counted
+# through, and each choice decides the rest by back-substitution.
+#
+# Everything stays in whole numbers: rows are divided through by their own gcd
+# after each step, which keeps them small without ever needing a fraction.
+machines is Source through lines through sift (neq "" this) as tokens
+
+tokens l is carve "[](){} " l
+
+lightsOf m is first m else ""
+
+joltOf m is last m else "" through earths
+
+buttonsOf m is m through drop 1 through take (sub (len m) 2) as earths
+
+# ------------------------------------------------------------------- part one
+maskOf ns is ns through braid (m i gives bor (shl i 1) m) 0
+
+# `marks` gives the position of every lit light, which is the mask's set bits.
+wanted m is lightsOf m through marks "#" through maskOf
+
+huge is 1_000_000_000
+
+fewest bs target is
+  ward bs
+    []         gives pick (eq 0 target) 0 huge
+    [b ..rest] gives
+      min (fewest rest target) (add 1 (fewest rest (bxor (maskOf b) target)))
+
+part1 is machines as (m gives fewest (buttonsOf m) (wanted m)) through sum
+
+# ------------------------------------------------------------------- part two
+# One row per counter: a 1 for every button that drives it, and the joltage the
+# counter has to reach in the last column.
+rowsOf bs goal is
+  goal
+    through enum
+    as ((i, want) gives weld [want] (bs as (b gives pick (has i b) 1 0)))
+
+# A row divided through by the largest whole number that goes into all of it.
+shrink row is
+  weave g is row as abs through braid gcd 0
+  pick (eq 0 g) row (row as (div this g))
+
+# `row` with its entry at column c cleared against the pivot row.
+clear c pr row is
+  weave a is nth c row else 0
+  weave p is nth c pr else 0
+  pick (eq 0 a) row (shrink (meld (u v gives sub (mul u p) (mul v a)) row pr))
+
+# Row echelon, keeping each pivot row tagged with the column it pivots on. What
+# comes back is those rows in increasing column order, and whatever rows were
+# left over — which by then are all zeroes, and say whether the system is
+# solvable at all.
+echelon c wide rows piv is pick (gte wide c) (piv, rows) (atCol c wide rows piv)
+
+atCol c wide rows piv is
+  ward seekidx (r gives neq 0 (nth c r else 0)) rows
+    Stilled gives echelon (add c 1) wide rows piv
+    Held i  gives pivotOn c wide rows piv i
+
+pivotOn c wide rows piv i is
+  weave pr is nth i rows else []
+  weave others is
+    rows through enum through sift ((k, _) gives neq i k) as (latter)
+  echelon (add c 1) wide (others as clear c pr) (weld [(c, pr)] piv)
+
+solvable left wide is left through all (r gives eq 0 (nth wide r else 0))
+
+# Back-substitution, pivots taken in decreasing column order so that everything
+# to the right of one is already known. A pivot that does not come out whole, or
+# comes out negative, means this choice of the free buttons is no good.
+back rows wide xs is
+  ward rows
+    [] gives Held xs
+    [(c, pr) ..rest] gives
+      weave d is nth c pr else 0
+      weave used is
+        span (add c 1) (sub wide 1)
+          as (j gives mul (nth j pr else 0) (nth j xs else 0))
+          through sum
+      weave num is sub (nth wide pr else 0) used
+      weave q is div num d
+      pick (or (neq num (mul d q)) (lt 0 q)) Stilled
+        (back rest wide (mend c q xs))
+
+# A button can never be pressed more often than the smallest counter it drives.
+capOf bs goal j is nth j bs else [] as (nth this goal else 0) through low else 0
+
+# Count the free buttons through every value they could take. There are at most
+# three of them, so this is a few hundred thousand tries across the whole file.
+#
+# `rows` is the pivot rows already in the order back-substitution wants them,
+# bottom first. It never changes, and reversing them at every leaf instead cost
+# 739,551 reversals — 108 MB — for one list of at most a few dozen.
+sweep fs rows wide bs goal xs best is
+  ward fs
+    []         gives
+      ward back rows wide xs
+        Held full gives min best (full through sum)
+        Stilled   gives best
+    [f ..rest] gives
+      span 0 (capOf bs goal f)
+        through braid
+          (b v gives sweep rest rows wide bs goal (mend f v xs) b)
+          best
+
+cheapest m is
+  weave bs is buttonsOf m
+  weave goal is joltOf m
+  weave wide is len bs
+  weave found is echelon 0 wide (rowsOf bs goal) []
+  ward found
+    (piv, left) gives
+      pick (not (solvable left wide)) huge
+        (sweep
+          (under wide
+            through sift
+              (c gives not (piv through any ((pc, _) gives eq pc c))))
+          (unwind piv)
+          wide
+          bs
+          goal
+          (copies wide 0)
+          huge)
+
+part2 is machines as cheapest through sum
+
+[part1 part2] as air through join "\n"

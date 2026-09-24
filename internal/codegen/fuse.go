@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/malleum/weave/internal/ast"
+	"github.com/malleum/weave/internal/token"
 	"github.com/malleum/weave/internal/types"
 )
 
@@ -72,6 +73,8 @@ const (
 	conIdx     // idx x: where a value first occurs
 	conHas     // has x: whether it occurs at all
 	conNth     // nth i, and `second`, which is nth 1
+	conHigh    // high: the largest element
+	conLow     // low: the smallest
 )
 
 // shortCircuits reports whether the consumer can stop before the end.
@@ -104,27 +107,32 @@ type source struct {
 	// seed, f seed, f (f seed), ... It is never built: the loop holds one
 	// element at a time and something downstream has to stop it.
 	flowFn, flowSeed ast.Expr
-	// cycle belongs to `cycle xs`, the same Thread over and over. Endless for
+	// wheel belongs to `wheel xs`, the same Thread over and over. Endless for
 	// the same reason a flow is, and bounded the same way.
-	cycle ast.Expr
-	// zipA/zipB belong to `zip a b` and items to `items w`. Both yield pairs,
+	wheel ast.Expr
+	// sieve is set for `primes`, the endless Thread 2, 3, 5, 7, ... It takes no
+	// arguments, so unlike every other producer here it is a bare name rather
+	// than a call — and it is endless, so it is bounded the way a flow is. The
+	// loop holds a block of the sieve and one prime at a time; see WPrimes.
+	sieve bool
+	// bondA/bondB belong to `bond a b` and items to `items w`. Both yield pairs,
 	// and a pair a fold immediately takes apart never has to be built: the loop
 	// keeps the two halves in separate C variables and binds the destructuring
 	// pattern straight from them. See pairKept below.
 	//
-	// zipFn belongs to `zipwith f a b`, which is the same two sources with the
+	// bondFn belongs to `meld f a b`, which is the same two sources with the
 	// combining done on the spot. Its function is planned like a stage's, so a
 	// lambda is inlined into the loop and the closure and the call per element
 	// both go away — which is the whole reason to fuse it, since the result
 	// array has to be written either way.
-	zipA, zipB, zipFn ast.Expr
-	items             ast.Expr
+	bondA, bondB, bondFn ast.Expr
+	items                ast.Expr
 	// enumed belongs to `enum xs`, each element with where it lies. It is the
 	// most-written pair producer of the three: the Twine exists only to be
 	// taken apart by the very next stage.
 	enumed ast.Expr
 	// couples belongs to `couples xs`, every element with every element after
-	// it. It yields pairs for the same reason `zip` does, and for a caller that
+	// it. It yields pairs for the same reason `bond` does, and for a caller that
 	// takes the pair apart — which is every caller there has ever been — the
 	// Twine is never built. There are n(n-1)/2 of them, so on the five hundred
 	// junction boxes of Advent of Code 2025 day 8 that is a quarter of a
@@ -185,12 +193,19 @@ func (k gridKind) yieldsKnot() bool {
 
 func (s source) isSpan() bool    { return s.lo != nil || s.under != nil }
 func (s source) isFlow() bool    { return s.flowFn != nil }
-func (s source) isCycle() bool   { return s.cycle != nil }
-func (s source) isZip() bool     { return s.zipA != nil }
+func (s source) isSieve() bool   { return s.sieve }
+func (s source) isWheel() bool   { return s.wheel != nil }
+func (s source) isBond() bool    { return s.bondA != nil }
 func (s source) isItems() bool   { return s.items != nil }
 func (s source) isCouples() bool { return s.couples != nil }
 func (s source) isEnum() bool    { return s.enumed != nil }
 func (s source) isGrid() bool    { return s.grid != gridNone }
+
+// walksThread reports a producer that walks a Thread somebody already built,
+// which is what `expr` alone means. Every other producer sets a field of its
+// own, so this is the one shape defined by what it is not. Named apart from
+// `gen.isThread`, which asks a different question of an expression.
+func (s source) walksThread() bool { return s.expr != nil }
 
 // generated reports whether the loop makes its elements rather than reading
 // them out of a Thread somebody had to build. When it does, fusing saves an
@@ -199,14 +214,14 @@ func (s source) isGrid() bool    { return s.grid != gridNone }
 func (s source) generated() bool { return s.isSpan() || s.isGrid() }
 
 // pairs reports whether the producer yields two halves rather than one value.
-// A `zipwith` reads two Threads but yields what its function made of them.
+// A `meld` reads two Threads but yields what its function made of them.
 func (s source) pairs() bool {
-	return (s.isZip() && s.zipFn == nil) || s.isItems() || s.isCouples() || s.isEnum()
+	return (s.isBond() && s.bondFn == nil) || s.isItems() || s.isCouples() || s.isEnum()
 }
 
 // endless reports whether the producer will keep yielding for ever, so that
 // something downstream has to stop the chain.
-func (s source) endless() bool { return s.isFlow() || s.isCycle() }
+func (s source) endless() bool { return s.isFlow() || s.isWheel() || s.isSieve() }
 
 // pipeline is a recognised chain, in execution order.
 type pipeline struct {
@@ -258,6 +273,11 @@ var consumers = map[string]struct {
 	"has":     {conHas, 2},
 	"nth":     {conNth, 2},
 	"second":  {conNth, 1},
+	// Folds with the step written in, like `sum`, and releasing their turns on
+	// the same terms: `perms people | bend joy | high` kept every seating's
+	// garbage when `high` could only be handed a finished Thread.
+	"high": {conHigh, 1},
+	"low":  {conLow, 1},
 }
 
 // tryFuse compiles e as a fused loop, reporting false when it is not a chain
@@ -308,8 +328,12 @@ func (g *gen) recognise(e *ast.App, sc *scope) (pipeline, bool) {
 				p.braidFn, p.braidSeed = e.Args[0], e.Args[1]
 			}
 			// For sum and product the call's own type is the element type,
-			// which is what the fold operates on.
+			// which is what the fold operates on. For high and low it is a
+			// Hold, so the element is read off the Thread instead.
 			p.elem = g.primitiveType(e)
+			if c.kind == conHigh || c.kind == conLow {
+				p.elem = g.primitiveElem(e.Args[0])
+			}
 			rest, stages := g.peelStages(e.Args[c.arity-1], sc)
 			p.stages = stages
 			p.producer = g.recogniseSource(rest, p.consumer, sc)
@@ -332,7 +356,7 @@ func (g *gen) recognise(e *ast.App, sc *scope) (pipeline, bool) {
 				(len(p.stages) >= 1 || p.producer.endless() ||
 					p.producer.generated() || isLambda(p.pred) ||
 					p.consumer == conBraid || p.consumer == conGentle ||
-					p.consumer == conDupe || p.producer.zipFn != nil)
+					p.consumer == conDupe || p.producer.bondFn != nil)
 		}
 	}
 
@@ -348,9 +372,9 @@ func (g *gen) recognise(e *ast.App, sc *scope) (pipeline, bool) {
 	// With a single stage this would just be the runtime verb rewritten, so
 	// only fuse once there is an intermediate to remove — unless the producer
 	// yields pairs, where one stage already removes a Twine per element, or is
-	// a `zipwith`, which is worth fusing on its own: the array gets written
+	// a `meld`, which is worth fusing on its own: the array gets written
 	// either way, but the closure and the call per element do not.
-	if p.producer.zipFn != nil {
+	if p.producer.bondFn != nil {
 		return p, true
 	}
 	if p.producer.pairs() || p.producer.generated() {
@@ -359,7 +383,7 @@ func (g *gen) recognise(e *ast.App, sc *scope) (pipeline, bool) {
 	// One stage would just be the runtime verb rewritten — unless its function
 	// is a lambda, which the loop inlines. The array is written either way, but
 	// the closure built once per call and the indirect call per element are
-	// not, and that is the same trade `zipwith` is fused for.
+	// not, and that is the same trade `meld` is fused for.
 	if len(p.stages) == 1 && isLambda(p.stages[0].fn) {
 		return p, true
 	}
@@ -381,8 +405,11 @@ func (g *gen) acceptEndless(e *ast.App, p pipeline) bool {
 		return true
 	}
 	verb := "flow"
-	if p.producer.isCycle() {
-		verb = "cycle"
+	if p.producer.isWheel() {
+		verb = "wheel"
+	}
+	if p.producer.isSieve() {
+		verb = "primes"
 	}
 	g.bag.AddHint(e.Pos(),
 		"end the chain with something that stops: `take n` or `takewhile p`, "+
@@ -394,6 +421,25 @@ func (g *gen) acceptEndless(e *ast.App, p pipeline) bool {
 
 // recogniseSource spots a producer that can be generated rather than built.
 func (g *gen) recogniseSource(e ast.Expr, con consumerKind, sc *scope) source {
+	// A name for an endless Thread is read through to what it names. What it
+	// names is compiled here, in this scope, so nothing it reads may be a
+	// local of the same name here.
+	if v, ok := e.(*ast.Var); ok {
+		if d := g.endless[v.Name]; d != nil {
+			if _, shadowed := sc.lookup(v.Name); !shadowed {
+				body := g.endlessBody(d)
+				free := map[string]bool{}
+				ast.FreeVars(body, map[string]bool{}, free)
+				for name := range free {
+					if _, local := sc.lookup(name); local {
+						g.bag.Add(v.P, "`%s` reads `%s`, and a local here has the same name", v.Name, name)
+						return source{expr: e}
+					}
+				}
+				return g.recogniseSource(body, con, sc)
+			}
+		}
+	}
 	if app, ok := e.(*ast.App); ok {
 		if name, isVerb := g.verbCallee(app, sc); isVerb {
 			switch {
@@ -403,18 +449,18 @@ func (g *gen) recogniseSource(e ast.Expr, con consumerKind, sc *scope) source {
 				return source{under: app.Args[0]}
 			case name == "flow" && len(app.Args) == 2:
 				return source{flowFn: app.Args[0], flowSeed: app.Args[1]}
-			case name == "cycle" && len(app.Args) == 1:
-				return source{cycle: app.Args[0]}
-			case name == "zip" && len(app.Args) == 2:
-				return source{zipA: app.Args[0], zipB: app.Args[1]}
-			case name == "zipwith" && len(app.Args) == 3:
-				return source{zipFn: app.Args[0], zipA: app.Args[1], zipB: app.Args[2]}
+			case name == "wheel" && len(app.Args) == 1:
+				return source{wheel: app.Args[0]}
+			case name == "bond" && len(app.Args) == 2:
+				return source{bondA: g.asElements(app.Args[0]), bondB: g.asElements(app.Args[1])}
+			case name == "meld" && len(app.Args) == 3:
+				return source{bondFn: app.Args[0], bondA: app.Args[1], bondB: app.Args[2]}
 			case name == "items" && len(app.Args) == 1:
 				return source{items: app.Args[0]}
 			case name == "couples" && len(app.Args) == 1:
 				return source{couples: app.Args[0]}
 			case name == "enum" && len(app.Args) == 1:
-				return source{enumed: app.Args[0]}
+				return source{enumed: g.asElements(app.Args[0])}
 			}
 			if gs, isGrid := gridSources[name]; isGrid && len(app.Args) == gs.arity &&
 				(gs.kind.yieldsKnot() || (con != conBraid && con != conGentle)) {
@@ -426,7 +472,28 @@ func (g *gen) recogniseSource(e ast.Expr, con consumerKind, sc *scope) source {
 			}
 		}
 	}
+	// `primes` is the one producer that is a bare name: it takes no arguments,
+	// so there is no call to look inside.
+	if v, ok := e.(*ast.Var); ok && v.Name == "primes" {
+		if _, shadowed := sc.lookup(v.Name); !shadowed && !g.defined(v.Name) {
+			return source{sieve: true}
+		}
+	}
 	return source{expr: e}
+}
+
+// asElements is what a fused loop walks for an argument `enum` or `bond` reads
+// element by element: the argument itself, or its Fires when it is text. The
+// loop reads a Thread's slots directly, and text has none.
+func (g *gen) asElements(e ast.Expr) ast.Expr {
+	t, known := g.info.Types[e]
+	if !known {
+		return e
+	}
+	if con, ok := types.Resolve(t).(*types.Con); ok && con.Name == types.Air {
+		return &ast.App{Fn: &ast.Var{Name: "fires", P: e.Pos()}, Args: []ast.Expr{e}, P: e.Pos()}
+	}
+	return e
 }
 
 // thins reports whether any stage can drop an element, so that the number the
@@ -523,7 +590,7 @@ func (g *gen) verbCallee(e *ast.App, sc *scope) (string, bool) {
 
 // builtinCallee is verbCallee restricted to the verbs the runtime implements.
 // isThread reports whether an expression is a Thread. `take`, `drop`, `sever`
-// and `rev` carry the Ply Talent and so accept text as readily, and text is not
+// and `unwind` carry the Ply Talent and so accept text as readily, and text is not
 // something the loop fuser knows how to walk — `Source through take 5` is a
 // substring, not a stage.
 func (g *gen) isThread(e ast.Expr) bool {
@@ -548,6 +615,17 @@ func (g *gen) builtinCallee(e *ast.App, sc *scope) (string, bool) {
 
 // defined reports whether the program declares this name at the top level, in
 // which case it hides the prelude verb of the same name.
+// isVerb reports whether a name, used here, means the prelude's verb: nothing
+// local binds it and the program does not define it at the top level either.
+// Every place that recognises a verb by its name has to ask this, since a
+// program is free to take any of them for its own.
+func (g *gen) isVerb(name string, sc *scope) bool {
+	if _, shadowed := sc.lookup(name); shadowed {
+		return false
+	}
+	return !g.defined(name)
+}
+
 func (g *gen) defined(name string) bool {
 	if _, isFn := g.topFns[name]; isFn {
 		return true
@@ -588,6 +666,14 @@ func (g *gen) planCall(b *body, fn ast.Expr, argc int, sc *scope) callPlan {
 	// a function this one's bookkeeping does not reach. Inlining it puts the
 	// body back where all of that already works.
 	if lam, ok := g.lambdaForm(fn, argc, sc); ok {
+		return callPlan{lambda: lam}
+	}
+	// And one partly applied — `braid (apply rule) grid` — with the supplied
+	// arguments worked out once, before the loop, and bound where the body
+	// reads them. Without this the step was a closure and the fold handed it
+	// the grid as shared, so every order copied all million lights first:
+	// 4.5 GB where the lambda spelling of the same fold took 30 MB.
+	if lam, ok := g.partialLambdaForm(b, fn, argc, sc); ok {
 		return callPlan{lambda: lam}
 	}
 
@@ -640,6 +726,48 @@ func (g *gen) planCall(b *body, fn ast.Expr, argc int, sc *scope) callPlan {
 	return callPlan{value: g.hoist(b, g.expr(b, fn, sc))}
 }
 
+// forceBeforeRegion builds, here and outside every region, the top-level values
+// anything in the loop can reach — the producer's function, every stage, the
+// predicate, the step, and whatever a function handed in can reach — rather
+// than leaving them to whichever turn happens to mention one first. A global
+// holding storage a turn is about to forget would go on holding it for the
+// rest of the program.
+func (g *gen) forceBeforeRegion(b *body, p pipeline, braidPlan callPlan, sc *scope, producerFn ast.Expr) {
+	reached := append([]string(nil), g.regionForce...)
+	for _, e := range []ast.Expr{producerFn, p.pred} {
+		if e != nil {
+			reached = append(reached, g.topValuesReached(e, sc)...)
+		}
+	}
+	for _, st := range p.stages {
+		if st.fn != nil {
+			reached = append(reached, g.topValuesReached(st.fn, sc)...)
+		}
+	}
+	if braidPlan.lambda != nil {
+		reached = append(reached, g.topValuesReached(braidPlan.lambda.Body, g.bodyScope(braidPlan.lambda, sc))...)
+	}
+	seen := map[string]bool{}
+	for _, name := range reached {
+		if !seen[name] {
+			seen[name] = true
+			b.line("(void)%s();", g.cnames[name])
+		}
+	}
+}
+
+// leaveTurn ends a turn early — a stage that skipped its element, or one that
+// stopped the loop — handing back what the turn allocated first. Without it a
+// `sift` that declines would jump straight past the release at the bottom of
+// the loop, and that turn's storage would be kept for ever: exactly the storage
+// the region exists to give back.
+func leaveTurn(b *body, region, how string) {
+	if region != "" {
+		b.line("w_release(%s);", region)
+	}
+	b.line("%s;", how)
+}
+
 // hoist binds a C expression to a temporary so it is evaluated once.
 func (g *gen) hoist(b *body, expr string) string {
 	name := fmt.Sprintf("h%d", g.fresh())
@@ -680,8 +808,23 @@ func (g *gen) inlineLambda(b *body, lam *ast.Lambda, args []string, sc *scope) s
 		g.inFunc = true
 		defer func() { g.inFunc = false }()
 	}
-	inner := newScope(sc)
+	inner := g.bodyScope(lam, sc)
+	partial := g.info.Partial[lam]
 	var binds []binding
+	// A partial lambda's tests are collected rather than emitted: every one of
+	// them has to pass before any of the body runs, and inside a loop there is
+	// nothing to return from. See inlinePartial.
+	var tests []string
+	fails := func(cond string, at token.Pos) {
+		if cond == "" {
+			return
+		}
+		if partial {
+			tests = append(tests, "("+cond+")")
+			return
+		}
+		b.line("if (!(%s)) w_fail(%s);", cond, g.matchFailure(at, "this pattern"))
+	}
 	for i, p := range lam.Params {
 		// An accumulator carried a component at a time is bound from the
 		// components; the Twine it would have been taken out of does not
@@ -690,19 +833,18 @@ func (g *gen) inlineLambda(b *body, lam *ast.Lambda, args []string, sc *scope) s
 			if tw, ok := p.(*ast.PTwine); ok && len(tw.Elems) == len(g.weaving.parts) {
 				for k, sub := range tw.Elems {
 					cond, bs := g.match(sub, g.weaving.parts[k])
-					if cond != "" {
-						b.line("if (!(%s)) w_fail(\"argument did not match\");", cond)
-					}
+					fails(cond, sub.Pos())
 					binds = append(binds, bs...)
 				}
 				continue
 			}
 		}
 		cond, bs := g.match(p, args[i])
-		if cond != "" {
-			b.line("if (!(%s)) w_fail(\"argument did not match\");", cond)
-		}
+		fails(cond, p.Pos())
 		binds = append(binds, bs...)
+	}
+	if len(tests) > 0 {
+		return g.inlinePartial(b, lam, strings.Join(tests, " && "), binds, inner)
 	}
 	g.emitBound(b, binds, inner)
 	defer g.markFoldComponent(inner)()
@@ -710,6 +852,26 @@ func (g *gen) inlineLambda(b *body, lam *ast.Lambda, args []string, sc *scope) s
 		return ""
 	}
 	return g.expr(b, lam.Body, inner)
+}
+
+// inlinePartial emits a partial lambda's body inside the test its pattern makes,
+// leaving the Hold it answers with in one variable.
+//
+// A lifted lambda can `return w_stilled()` and be done. Inlined into a fused
+// loop it cannot: the loop has its own work to do afterwards, and the element
+// this turn produced still has to go somewhere. So both arms assign instead.
+func (g *gen) inlinePartial(b *body, lam *ast.Lambda, cond string, binds []binding, inner *scope) string {
+	out := fmt.Sprintf("h%d", g.fresh())
+	b.line("Value %s;", out)
+	b.open("if (%s) {", cond)
+	g.emitBound(b, binds, inner)
+	defer g.markFoldComponent(inner)()
+	b.line("%s = w_held(%s);", out, g.expr(b, lam.Body, inner))
+	b.close("} else {")
+	b.indent++
+	b.line("%s = w_stilled();", out)
+	b.close("}")
+	return out
 }
 
 // markFoldComponent marks the half of a Twine accumulator that a fold's step
@@ -759,8 +921,15 @@ func (g *gen) lambdaForm(fn ast.Expr, argc int, sc *scope) (*ast.Lambda, bool) {
 	if d == nil || len(d.Clauses) != 1 || len(d.Clauses[0].Params) != argc {
 		return nil, false
 	}
+	// A guarded clause is not a lambda under another name: a lambda always
+	// answers, and a clause whose `where` declines falls through to the next
+	// one — which for a single clause means the definition has no answer at
+	// all. Inlining it as a body would lose that.
+	if d.Clauses[0].Guard != nil {
+		return nil, false
+	}
 	for _, p := range d.Clauses[0].Params {
-		if !irrefutable(p) {
+		if !g.irrefutable(p) {
 			return nil, false
 		}
 	}
@@ -770,6 +939,7 @@ func (g *gen) lambdaForm(fn ast.Expr, argc int, sc *scope) (*ast.Lambda, bool) {
 		return nil, false
 	}
 	lam := &ast.Lambda{Params: d.Clauses[0].Params, Body: d.Clauses[0].Body}
+	g.markNamed(lam)
 	if g.opts.Trace {
 		// It is a definition's body wherever it ends up, so a binding in it
 		// still reports the first value it holds — which is the whole point of
@@ -785,15 +955,97 @@ func (g *gen) lambdaForm(fn ast.Expr, argc int, sc *scope) (*ast.Lambda, bool) {
 	return lam, true
 }
 
+// partialLambdaForm is lambdaForm for a definition given some of its
+// arguments: the body, with the leading parameters bound to those arguments,
+// evaluated here once. The leading parameters have to be plain names, since
+// they are bound rather than matched.
+func (g *gen) partialLambdaForm(b *body, fn ast.Expr, argc int, sc *scope) (*ast.Lambda, bool) {
+	app, isApp := fn.(*ast.App)
+	if !isApp || len(app.Args) == 0 {
+		return nil, false
+	}
+	v, isVar := app.Fn.(*ast.Var)
+	if !isVar {
+		return nil, false
+	}
+	whole, ok := g.lambdaForm(v, len(app.Args)+argc, sc)
+	if !ok {
+		return nil, false
+	}
+	fixed := map[string]string{}
+	for i, a := range app.Args {
+		switch p := whole.Params[i].(type) {
+		case *ast.PVar:
+			fixed[p.Name] = g.hoist(b, g.expr(b, a, sc))
+		case *ast.PWild:
+			g.hoist(b, g.expr(b, a, sc))
+		default:
+			return nil, false
+		}
+	}
+	lam := &ast.Lambda{Params: whole.Params[len(app.Args):], Body: whole.Body, P: whole.P}
+	g.markNamed(lam)
+	if g.prebound == nil {
+		g.prebound = map[*ast.Lambda]map[string]string{}
+	}
+	g.prebound[lam] = fixed
+	if g.lifted[whole] {
+		g.lifted[lam] = true
+	}
+	return lam, true
+}
+
+// markNamed records that a lambda is a top-level definition's body, which is
+// inlined in a scope of its own: see bodyScope.
+func (g *gen) markNamed(lam *ast.Lambda) {
+	if g.named == nil {
+		g.named = map[*ast.Lambda]bool{}
+	}
+	g.named[lam] = true
+}
+
+// bodyScope is the scope an inlined lambda's body is compiled in.
+//
+// A lambda written out on the spot is inside the expression it is written in,
+// so it sees that expression's names. A definition's body inlined as a step is
+// not: it was written at the top level, where the only names are its
+// parameters and other top-level ones. Compiled in the caller's scope it would
+// see the caller's locals, and a local sharing a name with a top-level value
+// the body reads took that value's place — `total k is xs | braid step 0`,
+// with `step` reading a top-level `k`, added the caller's `k` instead.
+func (g *gen) bodyScope(lam *ast.Lambda, sc *scope) *scope {
+	if g.named[lam] {
+		own := newScope(nil)
+		for name, c := range g.prebound[lam] {
+			own.bind(name, c)
+		}
+		return own
+	}
+	return newScope(sc)
+}
+
 // irrefutable reports whether a pattern always matches, so that inlining it
 // needs no test and can fail in no way the call could not.
-func irrefutable(p ast.Pattern) bool {
+//
+// A constructor pattern is one when its type has no other constructor:
+// `apply grid (Order c lo hi)` cannot fail to match an Order.
+func (g *gen) irrefutable(p ast.Pattern) bool {
 	switch p := p.(type) {
 	case *ast.PVar, *ast.PWild:
 		return true
 	case *ast.PTwine:
 		for _, el := range p.Elems {
-			if !irrefutable(el) {
+			if !g.irrefutable(el) {
+				return false
+			}
+		}
+		return true
+	case *ast.PCtor:
+		if !g.onlyCtor[p.Name] {
+			return false
+		}
+		for _, el := range p.Args {
+			if !g.irrefutable(el) {
 				return false
 			}
 		}
@@ -824,12 +1076,12 @@ func (g *gen) inlineLambdaPair(b *body, lam *ast.Lambda, lead []string, left, ri
 		g.inFunc = true
 		defer func() { g.inFunc = false }()
 	}
-	inner := newScope(sc)
+	inner := g.bodyScope(lam, sc)
 	var binds []binding
 	bind := func(p ast.Pattern, subject string) {
 		cond, bs := g.match(p, subject)
 		if cond != "" {
-			b.line("if (!(%s)) w_fail(\"argument did not match\");", cond)
+			b.line("if (!(%s)) w_fail(%s);", cond, g.matchFailure(p.Pos(), "this pattern"))
 		}
 		binds = append(binds, bs...)
 	}
@@ -911,8 +1163,8 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	case conBraid, conGentle:
 		braidPlan = g.planCall(b, p.braidFn, 2, sc)
 	}
-	if p.producer.zipFn != nil {
-		zipPlan = g.planCall(b, p.producer.zipFn, 2, sc)
+	if p.producer.bondFn != nil {
+		zipPlan = g.planCall(b, p.producer.bondFn, 2, sc)
 	}
 
 	// Each bounding stage needs a counter or a test prepared before the loop,
@@ -934,7 +1186,8 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 
 	// A span becomes loop bounds and a flow a running state; anything else is
 	// evaluated once and indexed.
-	var src, n, lo, hi, seed, stepFn string
+	var src, n, lo, hi, seed, stepFn, sieve string
+	var flowMark, flowEvac string
 	var srcB, keys, vals string
 	var gridPat, gridRow, gridCol, gridCols string
 	var ci, cj string
@@ -959,9 +1212,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			b.line("size_t %s, %s;", rows, gridCols)
 			b.line("size_t %s = w_pattern_shape(%s, &%s, &%s);", n, gridPat, rows, gridCols)
 		}
-	case p.producer.isZip():
-		src = g.hoist(b, g.expr(b, p.producer.zipA, sc))
-		srcB = g.hoist(b, g.expr(b, p.producer.zipB, sc))
+	case p.producer.isBond():
+		src = g.hoist(b, g.expr(b, p.producer.bondA, sc))
+		srcB = g.hoist(b, g.expr(b, p.producer.bondB, sc))
 		n = fmt.Sprintf("n%d", g.fresh())
 		other := fmt.Sprintf("n%d", g.fresh())
 		b.line("size_t %s = w_thread_len(%s);", n, src)
@@ -1003,8 +1256,26 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.line("Value %s = %s;", seed, g.expr(b, p.producer.flowSeed, sc))
 		stepFn = fmt.Sprintf("step%d", g.fresh())
 		b.line("bool %s = false;", stepFn)
-	case p.producer.isCycle():
-		src = g.hoist(b, g.expr(b, p.producer.cycle, sc))
+		g.regionForce = nil
+		if g.flowReleasable(p, braidPlan, sc) {
+			// The value a flow is on is the one thing that crosses its turns,
+			// so it is copied out of the region when the region is due and
+			// everything else the turns built goes. See w_evac.
+			g.forceBeforeRegion(b, p, braidPlan, sc, p.producer.flowFn)
+			flowMark = fmt.Sprintf("mk%d", g.fresh())
+			flowEvac = fmt.Sprintf("ev%d", g.fresh())
+			b.line("WMark %s = w_mark();", flowMark)
+			b.line("WEvac %s;", flowEvac)
+			b.line("w_evac_init(&%s);", flowEvac)
+		}
+	case p.producer.isSieve():
+		// The whole sieve is one struct in a local: a block of flags and the
+		// base primes that strike it out. Nothing about it escapes the loop.
+		sieve = fmt.Sprintf("sv%d", g.fresh())
+		b.line("WPrimes %s;", sieve)
+		b.line("w_primes_init(&%s);", sieve)
+	case p.producer.isWheel():
+		src = g.hoist(b, g.expr(b, p.producer.wheel, sc))
 		n = fmt.Sprintf("n%d", g.fresh())
 		b.line("size_t %s = w_thread_len(%s);", n, src)
 	default:
@@ -1071,6 +1342,11 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		}
 	case conSize, conCount:
 		b.line("int64_t %s_n = 0;", res)
+	case conHigh, conLow:
+		// The best so far is kept bare and made a Hold once, after the loop:
+		// a Hold built inside a turn would be storage the turn gives back.
+		b.line("Value %s_best = W_SHADOW;", res)
+		b.line("bool %s_started = false;", res)
 	case conSeek, conFirst:
 		b.line("Value %s = w_stilled();", res)
 	case conAny:
@@ -1116,7 +1392,7 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.line("Value %s_acc = %s;", res, acc)
 		b.line("Value %s_out = %s_acc;", res, res)
 		b.line("bool %s_done = false;", res)
-		if braidPlan.lambda != nil && g.splittableWeaving(braidPlan.lambda.Body, sc) {
+		if braidPlan.lambda != nil && g.splittableWeaving(braidPlan.lambda.Body, g.bodyScope(braidPlan.lambda, sc)) {
 			if n := g.splitAcc(braidPlan.lambda, sc); n > 0 {
 				// The seed is taken apart once, here, and never put together
 				// again until the loop is over.
@@ -1219,14 +1495,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	// A turn whose whole storage is dead when it ends can hand it back, which
 	// is what lets a backtracking search forget the branches it abandons.
 	region := ""
+	g.regionForce = nil
 	if g.turnReleasable(p, braidPlan, sc) {
-		// The top-level values the body can reach are built here, outside every
-		// region, rather than by whichever turn happens to mention one first —
-		// a global holding storage a turn is about to forget would go on
-		// holding it for the rest of the program.
-		for _, name := range g.topValuesReached(braidPlan.lambda.Body, sc) {
-			b.line("(void)%s();", g.cnames[name])
-		}
+		g.forceBeforeRegion(b, p, braidPlan, sc, nil)
 		region = fmt.Sprintf("mk%d", g.fresh())
 	}
 
@@ -1237,8 +1508,8 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	// it is decided before the loop, by pairKept.
 	var left, right string
 	switch {
-	case p.producer.isZip() && p.producer.zipFn != nil:
-		// `zipwith f a b`: read one element from each and combine them here.
+	case p.producer.isBond() && p.producer.bondFn != nil:
+		// `meld f a b`: read one element from each and combine them here.
 		// f is planned like a stage's function, so a lambda is inlined and
 		// nothing is called.
 		b.open("for (size_t %s = 0; %s < %s; %s++) {", i, i, n, i)
@@ -1251,7 +1522,7 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.open("for (size_t %s = 0; %s < %s; %s++) {", i, i, n, i)
 		left = fmt.Sprintf("l%d", g.fresh())
 		right = fmt.Sprintf("r%d", g.fresh())
-		if p.producer.isZip() {
+		if p.producer.isBond() {
 			b.line("Value %s = w_thread_at(%s, %s);", left, src, i)
 			b.line("Value %s = w_thread_at(%s, %s);", right, srcB, i)
 		} else if p.producer.isEnum() {
@@ -1267,12 +1538,19 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		}
 	case p.producer.isGrid():
 		b.open("for (size_t %s = 0; %s < %s; %s++) {", i, i, n, i)
+		if region != "" {
+			// A cell is storage older than the mark and a knot is made fresh, so
+			// this is sound for the reasons the Thread's case below is.
+			b.line("WMark %s = w_mark();", region)
+		}
 		if p.producer.grid.dirs() > 0 {
 			rr := fmt.Sprintf("nr%d", g.fresh())
 			cc := fmt.Sprintf("nc%d", g.fresh())
 			b.line("int64_t %s = %s + w_grid_dr[%s];", rr, gridRow, i)
 			b.line("int64_t %s = %s + w_grid_dc[%s];", cc, gridCol, i)
-			b.line("if (!w_pattern_in(%s, %s, %s)) continue;", gridPat, rr, cc)
+			b.open("if (!w_pattern_in(%s, %s, %s)) {", gridPat, rr, cc)
+			leaveTurn(b, region, "continue")
+			b.close("}")
 			if p.producer.grid.yieldsKnot() {
 				b.line("Value %s = w_knot_make(%s, %s);", x, rr, cc)
 			} else {
@@ -1299,6 +1577,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			b.line("WMark %s = w_mark();", region)
 		}
 		b.line("Value %s = w_earth(%s);", x, i)
+	case p.producer.isSieve():
+		b.open("for (;;) {")
+		b.line("Value %s = w_earth(w_primes_next(&%s));", x, sieve)
 	case p.producer.isFlow():
 		b.open("for (;;) {")
 		// The seed advances at the top rather than in the loop's increment, so
@@ -1306,10 +1587,18 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.open("if (%s) {", stepFn)
 		next := g.emitCall(b, flowPlan, []string{seed}, sc)
 		b.line("%s = %s;", seed, next)
+		if flowMark != "" {
+			b.open("if (w_evac_due(&%s)) {", flowEvac)
+			b.line("w_evac_begin(&%s, %s);", flowEvac, flowMark)
+			b.line("%s = w_evac(&%s, %s);", seed, flowEvac, seed)
+			b.line("w_release(%s);", flowMark)
+			b.line("w_evac_end(&%s);", flowEvac)
+			b.close("}")
+		}
 		b.close("}")
 		b.line("%s = true;", stepFn)
 		b.line("Value %s = %s;", x, seed)
-	case p.producer.isCycle():
+	case p.producer.isWheel():
 		// An empty Thread cycles to nothing rather than for ever, which is the
 		// only way this loop ends without something downstream stopping it —
 		// so the emptiness test is the loop condition.
@@ -1317,6 +1606,12 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.line("Value %s = w_thread_at(%s, %s);", x, src, i)
 	default:
 		b.open("for (size_t %s = 0; %s < %s; %s++) {", i, i, n, i)
+		if region != "" {
+			// As above, and sound for the same reason with one more step to
+			// it: the Thread was built before the mark was taken, so its
+			// elements are storage the release does not reach.
+			b.line("WMark %s = w_mark();", region)
+		}
 		b.line("Value %s = w_thread_at(%s, %s);", x, src, i)
 	}
 
@@ -1348,10 +1643,12 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 				keep = g.emitCall(b, plans[idx], []string{x}, sc)
 			}
 			if st.kind == stageSift {
-				b.line("if (!(%s).spirit) continue;", keep)
+				b.open("if (!(%s).spirit) {", keep)
 			} else {
-				b.line("if ((%s).spirit) continue;", keep)
+				b.open("if ((%s).spirit) {", keep)
 			}
+			leaveTurn(b, region, "continue")
+			b.close("}")
 		case stageBend:
 			var mapped string
 			if left != "" {
@@ -1364,12 +1661,14 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			b.line("Value %s = %s;", next, mapped)
 			x = next
 		case stageTake:
-			b.line("if (%s >= (%s).earth) break;", takeSeen[idx], takeLimits[idx])
+			b.open("if (%s >= (%s).earth) {", takeSeen[idx], takeLimits[idx])
+			leaveTurn(b, region, "break")
+			b.close("}")
 			b.line("%s++;", takeSeen[idx])
 		case stageDrop:
 			b.open("if (%s < (%s).earth) {", takeSeen[idx], takeLimits[idx])
 			b.line("%s++;", takeSeen[idx])
-			b.line("continue;")
+			leaveTurn(b, region, "continue")
 			b.close("}")
 		case stageSkip:
 			b.open("if (!%s) {", takeSeen[idx])
@@ -1379,7 +1678,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			} else {
 				past = g.emitCall(b, whilePlans[idx], []string{x}, sc)
 			}
-			b.line("if ((%s).spirit) continue;", past)
+			b.open("if ((%s).spirit) {", past)
+			leaveTurn(b, region, "continue")
+			b.close("}")
 			b.line("%s = true;", takeSeen[idx])
 			b.close("}")
 		case stageWhile:
@@ -1389,7 +1690,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			} else {
 				keep = g.emitCall(b, whilePlans[idx], []string{x}, sc)
 			}
-			b.line("if (!(%s).spirit) break;", keep)
+			b.open("if (!(%s).spirit) {", keep)
+			leaveTurn(b, region, "break")
+			b.close("}")
 		case stageScan:
 			// A bend with a memory: the accumulator lives outside the loop and
 			// the element it yields is the new total.
@@ -1447,6 +1750,21 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.close("}")
 	case conSize:
 		b.line("%s_n++;", res)
+	case conHigh, conLow:
+		// Strictly better, so the first of equal ones is kept, as the verb
+		// keeps it.
+		ex := g.hoist(b, elem())
+		better := "w_compare(%s, %s_best) > 0"
+		if p.elem == types.Earth {
+			better = "(%s).earth > (%s_best).earth"
+		}
+		if p.consumer == conLow {
+			better = strings.Replace(strings.Replace(better, "> 0", "< 0", 1), ").earth > (", ").earth < (", 1)
+		}
+		b.open("if (!%s_started || "+better+") {", res, ex, res)
+		b.line("%s_best = %s;", res, ex)
+		b.line("%s_started = true;", res)
+		b.close("}")
 	case conCount:
 		hit := g.emitCall(b, predPlan, []string{elem()}, sc)
 		b.line("if ((%s).spirit) %s_n++;", hit, res)
@@ -1464,19 +1782,19 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		hit := g.emitCall(b, predPlan, []string{elem()}, sc)
 		b.open("if ((%s).spirit) {", hit)
 		b.line("%s = W_LIGHT;", res)
-		b.line("break;")
+		leaveTurn(b, region, "break")
 		b.close("}")
 	case conAll:
 		hit := g.emitCall(b, predPlan, []string{elem()}, sc)
 		b.open("if (!(%s).spirit) {", hit)
 		b.line("%s = W_SHADOW;", res)
-		b.line("break;")
+		leaveTurn(b, region, "break")
 		b.close("}")
 	case conNone:
 		hit := g.emitCall(b, predPlan, []string{elem()}, sc)
 		b.open("if ((%s).spirit) {", hit)
 		b.line("%s = W_SHADOW;", res)
-		b.line("break;")
+		leaveTurn(b, region, "break")
 		b.close("}")
 	case conSeekIdx:
 		hit := g.emitCall(b, predPlan, []string{elem()}, sc)
@@ -1562,6 +1880,10 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.line("%s_seen = w_web_put_owned(%s_seen, %s, w_earth(%s_n));", res, res, ex, res)
 		b.line("%s_n++;", res)
 	}
+	if region != "" && p.consumer != conBraid {
+		// A total, a count or a Spirit: nothing that points into the turn.
+		b.line("w_release(%s);", region)
+	}
 
 	b.close("}")
 
@@ -1600,6 +1922,8 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		return fmt.Sprintf("w_thread_fit(%s, %s, %s)", out, k, room)
 	case conSize, conCount:
 		return fmt.Sprintf("w_earth(%s_n)", res)
+	case conHigh, conLow:
+		return fmt.Sprintf("(%s_started ? w_held(%s_best) : w_stilled())", res, res)
 	default:
 		if foldAcc != "" && !inherited {
 			// The accumulator leaves the loop, so whoever gets it is a second

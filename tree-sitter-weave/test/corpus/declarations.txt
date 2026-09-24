@@ -11,10 +11,14 @@ North
 (source_file
   (type_declaration
     name: (constructor)
-    (constructor_declaration name: (constructor))
-    (constructor_declaration name: (constructor))
-    (constructor_declaration name: (constructor))
-    (constructor_declaration name: (constructor)))
+    (constructor_declaration
+      name: (constructor))
+    (constructor_declaration
+      name: (constructor))
+    (constructor_declaration
+      name: (constructor))
+    (constructor_declaration
+      name: (constructor)))
   (output
     (constructor)))
 
@@ -32,7 +36,8 @@ Leaf
   (type_declaration
     name: (constructor)
     parameters: (identifier)
-    (constructor_declaration name: (constructor))
+    (constructor_declaration
+      name: (constructor))
     (constructor_declaration
       name: (constructor)
       fields: (type_application
@@ -204,3 +209,119 @@ mul width height
       function: (identifier)
       arguments: (identifier)
       arguments: (identifier))))
+
+================================================================================
+A clause guard, and one on a ward arm
+================================================================================
+
+sign n where gt 0 n is "up"
+sign _ is "flat"
+
+band n is
+  ward n
+    x where gt 100 x gives "big"
+    _ gives "small"
+
+sign 1
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    (guard
+      condition: (application
+        function: (identifier)
+        arguments: (integer)
+        arguments: (identifier)))
+    body: (text))
+  (definition
+    name: (identifier)
+    parameters: (wildcard)
+    body: (text))
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    body: (ward
+      subject: (identifier)
+      (ward_arm
+        pattern: (identifier)
+        (guard
+          condition: (application
+            function: (identifier)
+            arguments: (integer)
+            arguments: (identifier)))
+        body: (text))
+      (ward_arm
+        pattern: (wildcard)
+        body: (text))))
+  (output
+    (application
+      function: (identifier)
+      arguments: (integer))))
+
+================================================================================
+A glimpse definition, and one that is remembered as well
+================================================================================
+
+glimpse sides 0 is 1
+remember glimpse sides 1 is 2
+
+sides 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    parameters: (integer)
+    body: (integer))
+  (definition
+    name: (identifier)
+    parameters: (integer)
+    body: (integer))
+  (output
+    (application
+      function: (identifier)
+      arguments: (integer))))
+
+================================================================================
+A glimpse ward is still an expression, marker or no marker
+================================================================================
+
+glimpse n (0 : "zero") (1 : "one")
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (output
+    (ward
+      subject: (identifier)
+      (ward_arm_inline
+        pattern: (integer)
+        body: (text))
+      (ward_arm_inline
+        pattern: (integer)
+        body: (text)))))
+
+================================================================================
+`daes` brings in a built-in module
+================================================================================
+
+daes daemar
+
+play 30 step draw 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (use
+    name: (identifier))
+  (output
+    (application
+      function: (identifier)
+      arguments: (integer)
+      arguments: (identifier)
+      arguments: (identifier)
+      arguments: (integer))))

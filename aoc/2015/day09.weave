@@ -1,0 +1,25 @@
+# Advent of Code 2015, day 9: All in a Single Night.
+#
+# Eight places is 40,320 orders to visit them in, which is few enough to try
+# every one. A leg goes both ways, so each line is two entries of the map.
+
+leg line is
+  ward delve "{} to {} = {}" line
+    Held [a b d] gives
+      weave n is earth d else 0
+      [((a, b), n) ((b, a), n)]
+    _ gives []
+
+legs is Source through lines through spill leg through web
+
+places is legs through keys as (former) through uniq
+
+length route is route through pairs as (get legs this else 0) through sum
+
+lengths is perms places as length
+
+part1 is lengths through low else 0
+
+part2 is lengths through high else 0
+
+[part1 part2] as air through join "\n"
