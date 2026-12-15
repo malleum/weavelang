@@ -169,6 +169,24 @@ func TestHoverShowsBuiltinDocumentation(t *testing.T) {
 	}
 }
 
+// A hover shows a line that runs: the verb's example, and for a keyword —
+// which has no type to show — what it does and a line using it.
+func TestHoverShowsExamples(t *testing.T) {
+	uri := "file:///a.weave"
+	src := "a is [1 2 3] through sift even\na\n"
+	msgs := session(t, open(uri, src),
+		request(2, "textDocument/hover", at(uri, 0, 22)),
+		request(3, "textDocument/hover", at(uri, 0, 15)))
+	verb := fmt.Sprint(seek(t, msgs, "", 2)["result"])
+	if !strings.Contains(verb, "sift even") || !strings.Contains(verb, "# [2 4]") {
+		t.Errorf("expected sift's example in its hover, got %s", verb)
+	}
+	kw := fmt.Sprint(seek(t, msgs, "", 3)["result"])
+	if !strings.Contains(kw, "particle") || !strings.Contains(kw, "spelled as a word") {
+		t.Errorf("expected through's card in its hover, got %s", kw)
+	}
+}
+
 // Every prose surface an editor has answers in the same voice, so that a verb
 // does not describe itself one way in a hover and another in a completion.
 func TestEditorProseIsTheGlossEverywhere(t *testing.T) {

@@ -18,7 +18,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,6 +25,7 @@ import (
 	"strings"
 	"time"
 
+	weave "github.com/malleum/weave"
 	"github.com/malleum/weave/internal/build"
 
 	"github.com/malleum/weave/internal/ast"
@@ -64,8 +64,9 @@ var commands = []style.Command{
 	cmd("test", "file.weave", "run a program against the .in/.out files beside it"),
 	cmd("trace", "file.weave", "print every definition's value, one record per line"),
 	gap(),
+	cmd("doc", "[word]", "one word's card: type, an example, what puzzles it is for; alone, the puzzle cheat sheet"),
 	cmd("verbs", "[search]", "the built-in vocabulary, with types"),
-	cmd("docs", "", "serve the reference as a page, with search (-o writes it out)"),
+	cmd("docs", "[search]", "the docs site, with live examples; docs tutorial|spec|puzzles prints those"),
 	cmd("lsp", "", "run the language server on stdin and stdout"),
 	cmd("version", "", "print the compiler version"),
 	gap(),
@@ -140,6 +141,8 @@ func run(args []string) error {
 	case "version", "--version", "-v":
 		fmt.Printf("weave %s\n", version)
 		return nil
+	case "doc":
+		return cmdDoc(rest)
 	case "verbs":
 		return cmdVerbs(rest)
 	case "docs":
@@ -751,13 +754,16 @@ func runFor(exe string, in []byte, limit time.Duration, memory int64) (string, s
 			if exit.ExitCode() == wOverMemory {
 				return stdout.String(), traceOverMemory, nil
 			}
+			if exit.ExitCode() == wStack {
+				// A recursion that ran out of stack. The runtime has said so on
+				// stderr; this line is the one that needed it.
+				return stdout.String(), traceCrashed, nil
+			}
 			if exit.ExitCode() == -1 {
-				// Killed by a signal rather than an exit call of its own — most
-				// often a stack overflow, since SPEC promises a tail call costs
-				// what a loop costs and a recursion that is not one has no such
-				// promise. Nothing on stderr says why, because nothing in the
-				// runtime gets to run: the operating system ends the process
-				// before any of Weave's own error paths do. Without this the
+				// Killed by a signal rather than an exit call of its own.
+				// Running out of stack used to be the usual reason and now
+				// says so itself (see wStack), so this is what is left: a
+				// crash nothing in the runtime got to explain. Without this the
 				// line that needed the crashed definition reported nothing at
 				// all, with nothing anywhere to say a crash was why.
 				fmt.Fprintf(os.Stderr, "weave trace: %s\n", exit)
@@ -776,6 +782,10 @@ func runFor(exe string, in []byte, limit time.Duration, memory int64) (string, s
 // wOverMemory is W_EXIT_OVER_MEMORY from the runtime: what a program exits with
 // when it has gone past WEAVE_MEM_CAP. Kept in step by a test.
 const wOverMemory = 9
+
+// wStack is W_EXIT_STACK: what a program exits with when a recursion ran out
+// of stack, after saying so. Kept in step by the same test.
+const wStack = 10
 
 // defaultCacheDir is where the compiled runtime is kept between runs. The
 // cache is keyed by the runtime's contents and the flags it was built with, so
@@ -804,8 +814,10 @@ func buildFlags(fs *flag.FlagSet) *build.Options {
 		"compile Thread chains one runtime call per stage")
 	fs.BoolVar(&opts.DisableSpecialize, "no-specialize", false,
 		"use the general prelude verbs instead of typed primitive helpers")
-	fs.BoolVar(&opts.CheckOverflow, "overflow", false,
-		"stop the program when Earth arithmetic overflows, instead of wrapping")
+	fs.BoolVar(&opts.WrapOverflow, "wrap", false,
+		"let Earth arithmetic wrap round on overflow instead of stopping the program (faster in tight arithmetic loops)")
+	// Checking is the default now; the old flag that asked for it still works.
+	fs.Bool("overflow", true, "stop the program when Earth arithmetic overflows (the default; see -wrap)")
 	fs.BoolVar(&opts.DisableRegions, "no-regions", false,
 		"keep a fused loop turn's storage instead of handing it back when the turn ends")
 	fs.BoolVar(&opts.DisableInPlace, "no-in-place", false,
@@ -850,54 +862,112 @@ func plural(n int) string {
 // cmdVerbs prints the built-in vocabulary. With an argument it filters by name,
 // type or description, so `weave verbs Knot` answers "what works on
 // coordinates" and `weave verbs Web` answers it for maps.
-// cmdDocs serves the reference on localhost, or writes it out as one file.
-//
-// It is served rather than opened from disk so that a browser left on the page
-// picks up a rebuilt compiler by reloading, which is what makes it worth
-// running while working on the prelude.
+// cmdDocs serves the documentation site on localhost, where every example
+// runs, or writes it out as static pages. See docsrun.go.
 func cmdDocs(args []string) error {
 	fs := flag.NewFlagSet("docs", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
 	port := fs.Int("port", 7373, "port to serve on; 0 chooses a free one")
-	out := fs.String("o", "", "write the page to this file instead of serving it")
+	out := fs.String("o", "", "write the site into this directory instead of serving it")
 	if err := fs.Parse(args); err != nil {
 		return errReported
 	}
+	if fs.NArg() > 0 {
+		return docsBooks(fs.Args())
+	}
 
 	if *out != "" {
-		page, err := docs.Render()
-		if err != nil {
+		if strings.HasSuffix(*out, ".html") {
+			return fmt.Errorf("weave docs -o now writes a whole site: give it a directory, not %s", *out)
+		}
+		if err := docs.NewSite().Export(*out); err != nil {
 			return err
 		}
-		return os.WriteFile(*out, []byte(page), 0o644)
+		st := style.For(os.Stdout)
+		fmt.Printf("%s %s\n", st.Accent("wrote the docs to"), filepath.Join(*out, "index.html"))
+		fmt.Println(st.Dim("examples there show what they print; `weave docs` serves the same pages with every example live"))
+		return nil
 	}
 
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", *port))
 	if err != nil {
 		return err
 	}
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		// Rendered per request, so a reload is enough to see a verb that was
-		// added since the page was opened.
-		page, err := docs.Render()
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
-		fmt.Fprint(w, page)
-	})
+	return serveDocs(ln)
+}
+
+// docsBooks prints the tutorial or the specification the compiler was built
+// with, whole or the sections a search names. They are the answer to anything
+// about the language that is not one verb, and a compiler installed from a
+// package has no other copy of either.
+//
+//	weave docs tutorial              the whole tutorial
+//	weave docs spec guards           the spec's sections titled with "guards"
+//	weave docs puzzles grid          the puzzle index's section on grids
+//	weave docs named fields          all three, searched
+func docsBooks(args []string) error {
+	type book struct{ name, text string }
+	books := []book{{"tutorial", weave.Tutorial}, {"spec", weave.Spec}, {"puzzles", weave.Puzzles}}
+	switch strings.ToLower(args[0]) {
+	case "tutorial":
+		books, args = books[:1], args[1:]
+	case "spec", "specification":
+		books, args = books[1:2], args[1:]
+	case "puzzles", "puzzle", "shapes":
+		books, args = books[2:], args[1:]
+	}
+	query := strings.Join(args, " ")
+	if query == "" {
+		fmt.Print(books[0].text)
+		return nil
+	}
 
 	st := style.For(os.Stdout)
-	fmt.Printf("%s http://%s\n", st.Accent("the reference is at"), ln.Addr())
-	fmt.Printf("%s\n", st.Dim("press ctrl-c to stop"))
-	return http.Serve(ln, mux)
+	shown := 0
+	var mentions []string
+	hintBook := ""
+	for _, b := range books {
+		titled, mentioned := docs.Lookup(b.text, query)
+		for _, s := range titled {
+			if shown > 0 {
+				fmt.Println()
+			}
+			if len(books) > 1 {
+				fmt.Println(st.Dim("── from the " + b.name))
+			}
+			fmt.Print(s.Text)
+			shown++
+		}
+		for _, s := range mentioned {
+			if hintBook == "" {
+				hintBook = b.name
+			}
+			mentions = append(mentions, fmt.Sprintf("  %s  %s", st.Dim(fmt.Sprintf("%-8s", b.name)), s.Title))
+		}
+	}
+	if shown > 0 {
+		return nil
+	}
+	if len(mentions) == 0 {
+		where := "tutorial, the spec or the puzzle index"
+		if len(books) == 1 {
+			where = books[0].name
+		}
+		fmt.Printf("nothing in the %s mentions %q\n", where, query)
+		fmt.Println(st.Dim(fmt.Sprintf("`weave verbs %s` searches the built-in verbs", query)))
+		return errReported
+	}
+	fmt.Printf("no heading names %q; it is mentioned under:\n", query)
+	const most = 25
+	for i, m := range mentions {
+		if i == most {
+			fmt.Printf("  %s\n", st.Dim(fmt.Sprintf("and %d more", len(mentions)-most)))
+			break
+		}
+		fmt.Println(m)
+	}
+	fmt.Println(st.Dim("print one with `weave docs " + hintBook + " <words from its heading>`"))
+	return nil
 }
 
 func cmdVerbs(args []string) error {
@@ -933,10 +1003,16 @@ func cmdVerbs(args []string) error {
 		fmt.Printf("\n%s\n", st.Accent(g.Name))
 		for _, e := range lines {
 			shown++
+			// What it is called elsewhere leads, since that is the word most
+			// people arrive knowing.
+			desc := st.Dim(e.Doc)
+			if aka := prelude.Elsewhere[e.Name]; aka != "" {
+				desc = st.Accent(aka) + st.Dim(" — "+e.Doc)
+			}
 			fmt.Printf("  %s %s\n    %s\n",
 				st.Bold(e.Name),
 				st.Cyan(":: "+withWhere(e)),
-				st.Dim(e.Doc))
+				desc)
 		}
 	}
 	if shown == 0 {

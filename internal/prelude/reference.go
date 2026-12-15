@@ -56,6 +56,7 @@ func Matches(e Entry, query string) bool {
 	return strings.Contains(strings.ToLower(e.Name), q) ||
 		strings.Contains(strings.ToLower(e.Sig), q) ||
 		strings.Contains(strings.ToLower(e.Doc), q) ||
+		strings.Contains(strings.ToLower(Elsewhere[e.Name]), q) ||
 		strings.Contains(strings.ToLower(e.Group), q)
 }
 
@@ -83,14 +84,22 @@ func Markdown(title, preamble string) string {
 		}
 		b.WriteString("| | |\n|---|---|\n")
 		for _, e := range g.Entries {
-			fmt.Fprintf(&b, "| `%s` | %s |\n", Signature(e), e.Doc)
+			doc := e.Doc
+			if aka := Elsewhere[e.Name]; aka != "" {
+				doc = "**" + aka + "** — " + doc
+			}
+			fmt.Fprintf(&b, "| `%s` | %s |\n", Signature(e), doc)
 		}
 	}
 
 	b.WriteString("\n## Constructors\n\nHow a value of a built-in sum type is made, and how a pattern takes it apart.\n\n")
 	b.WriteString("| | | |\n|---|---|---|\n")
 	for _, c := range AllCtors() {
-		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", c.Name+" :: "+c.Sig, c.Owner, c.Doc)
+		doc := c.Doc
+		if aka := Elsewhere[c.Name]; aka != "" {
+			doc = "**" + aka + "** — " + doc
+		}
+		fmt.Fprintf(&b, "| `%s` | `%s` | %s |\n", c.Name+" :: "+c.Sig, c.Owner, doc)
 	}
 
 	b.WriteString("\n## Special forms\n\n")
@@ -117,7 +126,8 @@ var groupDocs = map[string]string{
 	"Maps":                       "`Web k v`, a hash array mapped trie. Keyed access takes the collection first, so `w | get _ k` is how it joins a pipeline.",
 	"Sets":                       "`Circle a`, sharing the map's trie.",
 	"Priority queues and graphs": "`Taveren a` is a leftist heap. Every graph verb here takes the same thing — a function from a place to the steps out of it — which works on an implicit graph, a grid or a state machine, as readily as on one you built. An explicit graph is a `Web k (Thread k)`, which `group` and `mapvals` make in a line.",
-	"Numbers":                    "There are no operators anywhere in Weave: arithmetic is these verbs. The `Reckon` Talent is Earth and Water.",
+	"Numbers":                    "There are no operators anywhere in Weave: arithmetic is these verbs. The `Reckon` Talent is Earth, Water and Heartstone; `Whole` is Earth and Heartstone, which is what `mod`, `gcd` and `even` ask for.",
+	"Heartstone":                 "`Heartstone` is the whole number of any size, for the answer an Earth would overflow on. Every arithmetic verb takes one, and a number literal is one wherever the types say so — even one too long for an Earth. It is a type of its own, so an Earth is still sixty-four bits and costs what it did.",
 	"Comparison":                 "`Eq` and `Ord` are Talents, so these work on anything that has them — including a type you declared, which derives both.",
 	"Logic":                      "`Spirit` is `Light` and `Shadow`. `pick` is the conditional, and evaluates only the branch it takes.",
 	"Characters":                 "`Fire`.",

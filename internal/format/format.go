@@ -75,7 +75,7 @@ const (
 // other. The syntax tree is the same either way; only the words change.
 func SourceStyle(src string, file string, style Style) (string, error) {
 	bag := diag.New(file, src)
-	_, comments := lexer.LexAll(src, bag)
+	toks, comments := lexer.LexAll(src, bag)
 	// The parser reports into the same bag, so a program it could not read is
 	// refused rather than printed. It recovers by leaving the unreadable part
 	// out of the tree, and printing that tree would quietly delete the line
@@ -85,17 +85,24 @@ func SourceStyle(src string, file string, style Style) (string, error) {
 		return "", err
 	}
 
-	p := &printer{comments: comments, style: style}
+	p := &printer{toks: toks, comments: comments, style: style}
 	p.file(tree)
 	return p.finish(), nil
 }
 
 type printer struct {
 	sb       strings.Builder
+	toks     []token.Token
 	comments []token.Comment
 	used     int // comments before this index have been emitted
-	depth    int
-	style    Style
+	// leave is a line whose trailing comment belongs to a unit not yet
+	// printed, and ends is the line the closing brackets the current unit
+	// ends with were written on. commented records that the last line printed
+	// already ends in a comment. See comments.go.
+	leave, ends int
+	commented   bool
+	depth       int
+	style       Style
 	// holeText remembers whether each lambda could be written with the hole
 	// words, since a pipeline is rendered more than once. See holes.go.
 	holeText map[*ast.Lambda]string
@@ -193,6 +200,7 @@ func (p *printer) via(written string) string {
 // ------------------------------------------------------------------- output
 
 func (p *printer) line(text string) {
+	p.commented = false
 	if text == "" {
 		p.sb.WriteByte('\n')
 		return
@@ -208,12 +216,17 @@ func (p *printer) blank() {
 		return
 	}
 	p.sb.WriteByte('\n')
+	p.commented = true // nothing may be attached to a blank line
 }
+
+// neverFits is appended to the one-line text of a lambda written as a block,
+// to make it longer than any line. See the Lambda case of expr.
+var neverFits = strings.Repeat("\x00", Width+1)
 
 func (p *printer) finish() string {
 	// Anything left is a trailing comment at the end of the file.
 	p.flushBefore(1 << 30)
-	out := strings.TrimRight(p.sb.String(), "\n")
+	out := strings.TrimRight(strings.ReplaceAll(p.sb.String(), "\x00", ""), "\n")
 	if out == "" {
 		return ""
 	}
@@ -227,9 +240,10 @@ func (p *printer) flushBefore(line int) {
 		p.used++
 		if c.Text == "" {
 			p.line("#")
-			continue
+		} else {
+			p.line("# " + strings.TrimSpace(c.Text))
 		}
-		p.line("# " + strings.TrimSpace(c.Text))
+		p.commented = true
 	}
 }
 
@@ -262,7 +276,10 @@ func (p *printer) trailingOn(line int) string {
 			c := p.comments[i]
 			// Consume it along with anything before it.
 			p.comments = append(p.comments[:i], p.comments[i+1:]...)
-			return "  # " + strings.TrimSpace(c.Text)
+			if t := strings.TrimSpace(c.Text); t != "" {
+				return "  # " + t
+			}
+			return "  #"
 		}
 		if p.comments[i].Pos.Line > line {
 			break
@@ -318,8 +335,8 @@ func (p *printer) file(f *ast.File) {
 
 	for _, out := range f.Outputs {
 		p.blank()
-		p.flushBefore(out.Pos().Line)
-		p.body(out, "")
+		p.flushBefore(p.spanOfExpr(out).from)
+		p.body(out, "", 0)
 	}
 }
 
@@ -347,18 +364,58 @@ func (p *printer) typeDecl(d *ast.TypeDecl) {
 		alts[i] = alt
 	}
 
+	spans := make([]lineSpan, len(d.Ctors))
+	whole := lineSpan{d.NamePos.Line, d.NamePos.Line}
+	for i, ct := range d.Ctors {
+		spans[i] = ctorSpan(ct)
+		whole.to = max(whole.to, spans[i].to)
+	}
 	one := head + " " + strings.Join(alts, " | ")
-	if len(strings.Repeat(Indent, p.depth))+len(one) <= Width {
-		p.line(one + p.trailingOn(d.NamePos.Line))
+	forced := p.settle(p.between(d.NamePos.Line, whole.to), whole)
+	if len(strings.Repeat(Indent, p.depth))+len(one) <= Width && !forced {
+		p.unitLine(one, whole)
 		return
 	}
 	p.line(head)
+	p.attachHead(d.NamePos.Line, spans[0].from)
 	p.depth++
-	p.line(alts[0])
-	for _, alt := range alts[1:] {
-		p.line("| " + alt)
+	for i, alt := range alts {
+		if i > 0 {
+			alt = "| " + alt
+		}
+		next := 0
+		if i+1 < len(alts) {
+			next = spans[i+1].from
+		}
+		p.leaving(next, func() { p.unitLine(alt, spans[i]) })
 	}
 	p.depth--
+}
+
+// ctorSpan is the lines one alternative of a type was written over.
+func ctorSpan(ct *ast.CtorDecl) lineSpan {
+	s := lineSpan{ct.NamePos.Line, ct.NamePos.Line}
+	var see func(t *ast.TypeExpr)
+	see = func(t *ast.TypeExpr) {
+		if t == nil {
+			return
+		}
+		if t.P.Line > 0 {
+			s.from, s.to = min(s.from, t.P.Line), max(s.to, t.P.Line)
+		}
+		for _, a := range t.Args {
+			see(a)
+		}
+	}
+	for _, f := range ct.Fields {
+		see(f)
+	}
+	for _, pos := range ct.FieldPos {
+		if pos.Line > 0 {
+			s.to = max(s.to, pos.Line)
+		}
+	}
+	return s
 }
 
 func (p *printer) decl(d *ast.Decl) {
@@ -366,18 +423,24 @@ func (p *printer) decl(d *ast.Decl) {
 	// so what goes before the `is` is the pattern.
 	if d.Pat != nil {
 		for _, cl := range d.Clauses {
-			p.body(cl.Body, patternString(d.Pat, true)+" "+p.binder())
+			p.body(cl.Body, patternString(d.Pat, true)+" "+p.binder(), d.Pat.Pos().Line)
 		}
 		return
 	}
 	if d.Sig != nil {
 		p.line(d.Name + " :: " + typeString(d.Sig))
+		if len(d.Clauses) > 0 {
+			p.attachHead(d.Sig.P.Line, d.Clauses[0].ClauseP.Line)
+		}
 	}
 	for i, cl := range d.Clauses {
 		head := d.Name
 		// `remember` and `glimpse` mark the definition, not one equation, so
 		// each goes once on the first clause however many clauses said it.
 		if i == 0 {
+			if d.InPlace {
+				head = "inplace " + head
+			}
 			if d.Glimpse {
 				head = "glimpse " + head
 			}
@@ -389,7 +452,8 @@ func (p *printer) decl(d *ast.Decl) {
 			head += " " + patternString(param, true)
 		}
 		head += p.guard(cl.Guard)
-		p.body(cl.Body, head+" "+p.binder())
+		p.flushBefore(cl.ClauseP.Line)
+		p.body(cl.Body, head+" "+p.binder(), cl.ClauseP.Line)
 	}
 }
 
@@ -397,18 +461,36 @@ func (p *printer) decl(d *ast.Decl) {
 
 // body prints an expression in a position that may span lines. head, when set,
 // is written before it — `name args is` — and the body either follows on the
-// same line or opens a block.
-func (p *printer) body(e ast.Expr, head string) {
+// same line or opens a block. at is the line the head was written on.
+func (p *printer) body(e ast.Expr, head string, at int) {
+	s := p.spanOfExpr(e)
+	whole := s
+	if head != "" && at > 0 && at < whole.from {
+		whole.from = at
+	}
+	p.flushBefore(whole.from)
+	// A comment on the head's own line, with the body below it, keeps the
+	// body there; so does one the body itself has to be broken around.
+	opens := false
+	if head != "" {
+		if s.from > at {
+			opens = p.between(at, s.to)
+		} else {
+			opens = p.forcedBody(e, s)
+		}
+		p.settle(opens, s)
+	}
 	switch e := e.(type) {
 	case *ast.Ward:
 		if _, _, hole := openedPipe(e); hole {
 			break // it prints as the pipeline it was written as
 		}
-		if _, fits := p.inlineWard(e); fits && head != "" {
+		if _, fits := p.inlineWard(e); fits && head != "" && !opens {
 			break // it prints on the one line it was written on
 		}
 		if head != "" {
 			p.line(head)
+			p.attachHead(at, s.from)
 			p.depth++
 			defer func() { p.depth-- }()
 		}
@@ -419,11 +501,12 @@ func (p *printer) body(e ast.Expr, head string) {
 		if _, _, hole := holePipe(e); hole {
 			break // it prints as the pipeline it was written as
 		}
-		if _, fits := p.inlineLet(e); fits && head != "" {
+		if _, fits := p.inlineLet(e); fits && head != "" && !opens {
 			break // it prints on the one line it was written on
 		}
 		if head != "" {
 			p.line(head)
+			p.attachHead(at, s.from)
 			p.depth++
 			defer func() { p.depth-- }()
 		}
@@ -436,11 +519,12 @@ func (p *printer) body(e ast.Expr, head string) {
 		p.emitWrapped(one, e)
 		return
 	}
-	if len(strings.Repeat(Indent, p.depth))+len(head)+1+len(one) <= Width {
-		p.line(head + " " + one + p.trailingOn(e.Pos().Line))
+	if len(strings.Repeat(Indent, p.depth))+len(head)+1+len(one) <= Width && !opens {
+		p.unitLine(head+" "+one, whole)
 		return
 	}
 	p.line(head)
+	p.attachHead(at, s.from)
 	p.depth++
 	p.emitWrapped(one, e)
 	p.depth--
@@ -449,15 +533,27 @@ func (p *printer) body(e ast.Expr, head string) {
 // emitWrapped writes an expression, breaking a long pipeline one stage per
 // line rather than letting it run past the margin.
 func (p *printer) emitWrapped(one string, e ast.Expr) {
-	if len(strings.Repeat(Indent, p.depth))+len(one) <= Width {
-		p.line(one + p.trailingOn(e.Pos().Line))
+	s := p.spanOfExpr(e)
+	p.flushBefore(s.from)
+	forced := p.settle(p.forced(e, s), s)
+	if len(strings.Repeat(Indent, p.depth))+len(one) <= Width && !forced {
+		p.unitLine(one, s)
+		return
+	}
+	defer p.attach(s.to)
+	if tw, ok := e.(*ast.TwineLit); ok {
+		p.passing(s, func() { p.elems(tw.Elems, "(", ")") })
+		return
+	}
+	if w, ok := e.(*ast.Ward); ok && !isPipeline(w) {
+		p.passing(s, func() { p.wardBroken(w, "(", ")") })
 		return
 	}
 	if lit, ok := e.(*ast.ThreadLit); ok && len(lit.Elems) > 1 {
 		if allAtoms(lit.Elems) {
-			p.fill(lit.Elems, "[", "]")
+			p.passing(s, func() { p.fill(lit.Elems, "[", "]") })
 		} else {
-			p.thread(lit)
+			p.passing(s, func() { p.thread(lit) })
 		}
 		return
 	}
@@ -467,7 +563,7 @@ func (p *printer) emitWrapped(one string, e ast.Expr) {
 			p.emitCall(app, "", "")
 			return
 		}
-		p.line(one)
+		p.unitLine(one, s)
 		return
 	}
 	p.emitPipe(stages, "", "")
@@ -480,8 +576,17 @@ func (p *printer) emitWrapped(one string, e ast.Expr) {
 // continuation from being read as the next stage: a stage begins with a
 // particle and these do not.
 func (p *printer) emitStage(s stageLine, close string) {
-	if s.app == nil || p.fits(s.text+close) {
-		p.line(s.text + close)
+	span := p.closing(s.span, close)
+	p.flushBefore(span.from)
+	seam := false
+	if s.app != nil {
+		_, args := p.stageParts(s.app)
+		_, isLambda := s.app.Fn.(*ast.Lambda)
+		seam = len(args) > 0 || isLambda
+	}
+	forced := p.settle(seam && p.between(span.from, span.to), span)
+	if !seam || p.fits(s.text+close) && !forced {
+		p.unitLine(s.text+close, span)
 		return
 	}
 	verb, args := p.stageParts(s.app)
@@ -493,24 +598,38 @@ func (p *printer) emitStage(s stageLine, close string) {
 		// the same code rather than giving up and running past the margin.
 		if _, isLambda := s.app.Fn.(*ast.Lambda); isLambda {
 			p.line(p.via(s.app.Via))
+			p.attachHead(span.from, p.spanOfExpr(s.app.Fn).from)
 			p.depth++
-			p.emitArg(s.app.Fn, p.expr(s.app.Fn, precArg), close)
+			p.passing(span, func() { p.emitArg(s.app.Fn, p.expr(s.app.Fn, precArg), close) })
 			p.depth--
+			p.attach(span.to)
 			return
 		}
-		p.line(s.text + close)
+		p.unitLine(s.text+close, span)
 		return
 	}
 	p.line(verb)
+	p.attachHead(span.from, p.spanOfExpr(s.app.Args[0]).from)
 	p.depth++
-	for i, a := range args {
-		tail := ""
-		if i == len(args)-1 {
-			tail = close
-		}
-		p.emitArg(s.app.Args[i], a, tail)
-	}
+	p.args(s.app.Args[:len(args)], args, span, close)
 	p.depth--
+	p.attach(span.to)
+}
+
+// args writes the arguments of a broken call or stage one to a line, the last
+// with the closing brackets after it.
+func (p *printer) args(es []ast.Expr, texts []string, span lineSpan, close string) {
+	for i := range es {
+		tail, next := "", 0
+		if i == len(es)-1 {
+			tail = close
+		} else {
+			next = p.spanOfExpr(es[i+1]).from
+		}
+		p.leaving(next, func() {
+			p.passing(span, func() { p.emitArg(es[i], texts[i], tail) })
+		})
+	}
 }
 
 // emitCall writes an application that will not fit on one line, at the same
@@ -519,13 +638,16 @@ func (p *printer) emitStage(s stageLine, close string) {
 // As many arguments as the line will hold stay on it, and the rest go one to a
 // line at a further indent. A deeper line that opens no block continues the one
 // above it, which is exactly what an argument on its own line is, so what comes
-// back reads as the call it was — and reparses as it.
+// back reads as the call it was — and reparses as it. A call with a comment
+// inside it keeps every argument on a line of its own, so that the comment
+// stays beside the one it was written after.
 //
 // `open` and `close` are the brackets an argument being broken inside sits in;
 // at the top level they are empty. They are carried rather than printed by the
 // caller so that the closing bracket lands on the last line written, however
 // deep the breaking went.
 func (p *printer) emitCall(app *ast.App, open, close string) {
+	span := p.closing(p.spanOfExpr(app), close)
 	head := open + p.expr(app.Fn, precArg)
 	texts := make([]string, len(app.Args))
 	for i, a := range app.Args {
@@ -533,7 +655,7 @@ func (p *printer) emitCall(app *ast.App, open, close string) {
 	}
 
 	line, used := head, 0
-	for used < len(texts) {
+	for used < len(texts) && !p.between(p.spanOfExpr(app.Fn).to, span.to) {
 		trial := line + " " + texts[used]
 		if used == len(texts)-1 {
 			trial += close
@@ -545,19 +667,14 @@ func (p *printer) emitCall(app *ast.App, open, close string) {
 		used++
 	}
 	if used == len(texts) {
-		p.line(line + close)
+		p.unitLine(line+close, span)
 		return
 	}
 
-	p.line(line)
+	first := p.spanOfExprs(append([]ast.Expr{app.Fn}, app.Args[:used]...))
+	p.leaving(p.spanOfExpr(app.Args[used]).from, func() { p.unitLine(line, first) })
 	p.depth++
-	for i := used; i < len(texts); i++ {
-		tail := ""
-		if i == len(texts)-1 {
-			tail = close
-		}
-		p.emitArg(app.Args[i], texts[i], tail)
-	}
+	p.args(app.Args[used:], texts[used:], span, close)
 	p.depth--
 }
 
@@ -573,8 +690,26 @@ func (p *printer) emitCall(app *ast.App, open, close string) {
 // printed as it stands and may run past the margin, which is the honest outcome
 // when there is no seam.
 func (p *printer) emitArg(e ast.Expr, text, close string) {
-	if p.fits(text + close) {
-		p.line(text + close)
+	span := p.closing(p.spanOfExpr(e), close)
+	p.flushBefore(span.from)
+	// A lambda whose body was written as a block — bindings, or a ward with
+	// its arms on lines of their own — stays one, however short: the block is
+	// how it was written, and squeezing it onto a line with `into` and
+	// bracketed arms is a different program to read.
+	if lam, ok := e.(*ast.Lambda); ok && blockBody(lam.Body) {
+		if head, ok := p.lambdaHead(lam); ok {
+			p.line(head)
+			p.attachHead(span.from, p.spanOfExpr(lam.Body).from)
+			p.depth++
+			p.body(lam.Body, "", 0)
+			p.depth--
+			p.closeOnLastLine(")" + close)
+			p.attach(span.to)
+			return
+		}
+	}
+	if p.fits(text+close) && !p.settle(p.forced(e, span), span) {
+		p.unitLine(text+close, span)
 		return
 	}
 	switch e := e.(type) {
@@ -585,61 +720,69 @@ func (p *printer) emitArg(e ast.Expr, text, close string) {
 		// Twine literal body brings its own, so the seam is the body's either
 		// way.
 		if isHoleLambda(e) || p.holeSpelling(e) != "" {
-			if p.emitBracketed(e.Body, "(", ")"+close) {
+			if p.emitBracketed(e.Body, "(", ")"+close, span) {
+				p.attach(span.to)
 				return
 			}
 			break
 		}
 		if head, ok := p.lambdaHead(e); ok {
 			p.line(head)
+			p.attachHead(span.from, p.spanOfExpr(e.Body).from)
 			p.depth++
-			p.emitArg(e.Body, p.expr(e.Body, precTop), ")"+close)
+			p.passing(span, func() { p.emitArg(e.Body, p.expr(e.Body, precTop), ")"+close) })
 			p.depth--
+			p.attach(span.to)
 			return
 		}
 
 	case *ast.ThreadLit:
 		if len(e.Elems) > 1 && !allAtoms(e.Elems) {
-			p.elems(e.Elems, "[", "]"+close)
+			p.passing(span, func() { p.elems(e.Elems, "[", "]"+close) })
+			p.attach(span.to)
 			return
 		}
 		if len(e.Elems) > 1 {
-			p.fill(e.Elems, "[", "]"+close)
+			p.passing(span, func() { p.fill(e.Elems, "[", "]"+close) })
+			p.attach(span.to)
 			return
 		}
 
 	default:
-		if p.emitBracketed(e, "(", ")"+close) {
+		if p.emitBracketed(e, "(", ")"+close, span) {
+			p.attach(span.to)
 			return
 		}
 	}
-	p.line(text + close)
+	p.unitLine(text+close, span)
 }
 
 // emitBracketed writes an expression that will not fit, at whatever seam it
 // has, inside the brackets `p.expr` already put round it. It reports whether it
-// found one.
-func (p *printer) emitBracketed(e ast.Expr, open, close string) bool {
-	if stages := p.pipeline(e); len(stages) >= 2 {
-		p.emitPipe(stages, open, close)
-		return true
-	}
-	switch e := e.(type) {
-	case *ast.App:
-		if e.Via == "" && len(e.Args) > 0 {
-			p.emitCall(e, open, close)
-			return true
+// found one. span is the bracketed unit's.
+func (p *printer) emitBracketed(e ast.Expr, open, close string, span lineSpan) bool {
+	found := true
+	p.passing(span, func() {
+		if stages := p.pipeline(e); len(stages) >= 2 {
+			p.emitPipe(stages, open, close)
+			return
 		}
-	case *ast.TwineLit:
-		p.elems(e.Elems, open, close)
-		return true
-	case *ast.Ward:
-		if e.Inline {
+		switch e := e.(type) {
+		case *ast.App:
+			if e.Via == "" && len(e.Args) > 0 {
+				p.emitCall(e, open, close)
+				return
+			}
+		case *ast.TwineLit:
+			p.elems(e.Elems, open, close)
+			return
+		case *ast.Ward:
 			p.wardBroken(e, open, close)
-			return true
+			return
 		}
-	}
-	return false
+		found = false
+	})
+	return found
 }
 
 // wardBroken writes a bracketed ward one arm to a line.
@@ -654,27 +797,76 @@ func (p *printer) emitBracketed(e ast.Expr, open, close string) bool {
 // An arm too long even on a line of its own opens under its own `gives`, which
 // is what the block form already does with one.
 func (p *printer) wardBroken(e *ast.Ward, open, close string) {
+	span := p.closing(p.spanOfExpr(e), close)
 	p.line(open + wardWord(e) + " " + p.expr(e.Subject, precArg))
+	p.attachHead(p.spanOfExpr(e.Subject).to, p.armSpan(e.Arms[0]).from)
 	p.depth++
 	pats := p.armPatterns(e.Arms)
 	pads := p.alignPads(pats, p.armBreaks(e.Arms))
 	for i, arm := range e.Arms {
-		tail := ""
+		tail, next := "", 0
 		if i == len(e.Arms)-1 {
 			tail = close
+		} else {
+			next = p.armSpan(e.Arms[i+1]).from
 		}
-		head := "(" + pats[i] + pads[i] + " " + p.gives()
-		body := p.expr(arm.Body, precTop)
-		if p.fits(head + " " + body + ")" + tail) {
-			p.line(head + " " + body + ")" + tail)
-			continue
-		}
-		p.line(head)
-		p.depth++
-		p.emitArg(arm.Body, body, ")"+tail)
-		p.depth--
+		p.leaving(next, func() {
+			p.passing(span, func() {
+				as := p.closing(p.armSpan(arm), tail)
+				p.flushBefore(as.from)
+				head := "(" + pats[i] + pads[i] + " " + p.gives()
+				body := p.expr(arm.Body, precTop)
+				if p.fits(head+" "+body+")"+tail) && !p.settle(p.between(as.from, as.to), as) {
+					p.unitLine(head+" "+body+")"+tail, as)
+					return
+				}
+				p.line(head)
+				p.attachHead(as.from, p.spanOfExpr(arm.Body).from)
+				p.depth++
+				p.passing(as, func() { p.emitArg(arm.Body, body, ")"+tail) })
+				p.depth--
+				p.attach(as.to)
+			})
+		})
 	}
 	p.depth--
+}
+
+// armSpan is the lines an arm was written over, pattern and guard included.
+func (p *printer) armSpan(arm *ast.Arm) lineSpan {
+	nodes := []ast.Node{arm.Pat, arm.Body}
+	if arm.Guard != nil {
+		nodes = append(nodes, arm.Guard)
+	}
+	return p.spanOf(nodes, arm.P)
+}
+
+// blockBody reports whether a lambda's body was written as a block on the
+// lines below its `:` — a Let of bindings, or a ward with its arms beneath it —
+// rather than on the `:`'s own line. Only those can be; see the lexer's
+// lambdaBlock.
+func blockBody(e ast.Expr) bool {
+	switch e := e.(type) {
+	case *ast.Let:
+		return !e.Inline && e.Via == ""
+	case *ast.Ward:
+		return !e.Inline && e.Via == "" && !e.Binding
+	}
+	return false
+}
+
+// closeOnLastLine puts the brackets a block lambda closes with at the end of
+// the last line printed, which is where they were written — or on a line of
+// their own when that line ends in a comment, which the brackets would land
+// inside.
+func (p *printer) closeOnLastLine(close string) {
+	if p.commented {
+		p.line(close)
+		return
+	}
+	s := strings.TrimSuffix(p.sb.String(), "\n")
+	p.sb.Reset()
+	p.sb.WriteString(s + close + "\n")
 }
 
 // lambdaHead is the `(a b gives` a lambda opens with when its body has to go
@@ -694,16 +886,24 @@ func (p *printer) lambdaHead(e *ast.Lambda) (string, bool) {
 // emitPipe writes a pipeline one stage per line, with the brackets it sits in
 // if it sits in any.
 func (p *printer) emitPipe(stages []stageLine, open, close string) {
-	p.line(open + stages[0].text)
+	p.leaving(stages[1].span.from, func() { p.emitStageHead(stages[0], open) })
 	p.depth++
 	for i, s := range stages[1:] {
-		tail := ""
+		tail, next := "", 0
 		if i == len(stages)-2 {
 			tail = close
+		} else {
+			next = stages[i+2].span.from
 		}
-		p.emitStage(s, tail)
+		p.leaving(next, func() { p.emitStage(s, tail) })
 	}
 	p.depth--
+}
+
+// emitStageHead writes the value a broken pipeline starts from.
+func (p *printer) emitStageHead(s stageLine, open string) {
+	p.flushBefore(s.span.from)
+	p.unitLine(open+s.text, s.span)
 }
 
 func (p *printer) fits(text string) bool {
@@ -717,7 +917,7 @@ func (p *printer) stageParts(app *ast.App) (string, []string) {
 		if p.style == Terse {
 			return "| " + verb, []string{p.expr(fn, precArg)}
 		}
-		return particles[verb], []string{p.expr(fn, precPipe)}
+		return particles[verb], []string{p.particleArg(fn)}
 	}
 	var args []string
 	for _, a := range app.Args[:len(app.Args)-1] {
@@ -739,17 +939,43 @@ func (p *printer) fill(es []ast.Expr, open, close string) {
 	margin := Width - len(strings.Repeat(Indent, p.depth))
 	under := strings.Repeat(" ", len(open))
 	picture := isPicture(es)
-	cur := open + p.expr(es[0], precTop)
-	for _, el := range es[1:] {
-		text := p.expr(el, precTop)
-		if !picture && len(cur)+1+len(text) <= margin {
-			cur += " " + text
+	// The rows are chosen first, so that each can be printed knowing where the
+	// next one starts.
+	var rows [][]int
+	width := len(open) + len(p.expr(es[0], precTop))
+	rows = append(rows, []int{0})
+	for i, el := range es[1:] {
+		n := len(p.expr(el, precTop))
+		// A row ends where a comment was written, so the comment ends it too.
+		said := p.between(p.spanOfExpr(es[i]).from, p.spanOfExpr(el).from)
+		if !picture && !said && width+1+n <= margin {
+			rows[len(rows)-1] = append(rows[len(rows)-1], i+1)
+			width += 1 + n
 			continue
 		}
-		p.line(cur)
-		cur = under + text
+		rows = append(rows, []int{i + 1})
+		width = len(under) + n
 	}
-	p.line(cur + close)
+	for r, row := range rows {
+		parts := make([]string, len(row))
+		group := make([]ast.Expr, len(row))
+		for j, i := range row {
+			parts[j] = p.expr(es[i], precTop)
+			group[j] = es[i]
+		}
+		text, next, span := under, 0, p.spanOfExprs(group)
+		if r == 0 {
+			text = open
+		}
+		text += strings.Join(parts, " ")
+		if r == len(rows)-1 {
+			text += close
+			span = p.closing(span, close)
+		} else {
+			next = p.spanOfExpr(es[rows[r+1][0]]).from
+		}
+		p.leaving(next, func() { p.unitLine(text, span) })
+	}
 }
 
 // isPicture reports whether a literal is rows of text of one width.
@@ -785,24 +1011,37 @@ func (p *printer) thread(lit *ast.ThreadLit) {
 // otherwise open with.
 func (p *printer) elems(es []ast.Expr, open, close string) {
 	for i, el := range es {
-		lead := ", "
+		lead, next := ", ", 0
 		if i == 0 {
 			lead = open + " "
 		}
-		text := lead + p.expr(el, precTop)
-		stages := p.pipeline(el)
-		app, isCall := el.(*ast.App)
-		switch {
-		case p.fits(text):
-			p.line(text)
-		case len(stages) >= 2:
-			p.emitPipe(stages, lead, "")
-		case isCall && app.Via == "" && len(app.Args) > 0:
-			p.emitCall(app, lead, "")
-		default:
-			p.line(text)
+		if i+1 < len(es) {
+			next = p.spanOfExpr(es[i+1]).from
 		}
+		p.leaving(next, func() {
+			span := p.spanOfExpr(el)
+			p.flushBefore(span.from)
+			text := lead + p.expr(el, precTop)
+			stages := p.pipeline(el)
+			app, isCall := el.(*ast.App)
+			switch {
+			case p.fits(text) && !p.settle(p.forced(el, span), span):
+				p.unitLine(text, span)
+			case len(stages) >= 2:
+				p.emitPipe(stages, lead, "")
+				p.attach(span.to)
+			case isCall && app.Via == "" && len(app.Args) > 0:
+				p.emitCall(app, lead, "")
+				p.attach(span.to)
+			default:
+				p.unitLine(text, span)
+			}
+		})
 	}
+	// A comment after the last element, before the bracket on its own line,
+	// stays inside the brackets: put after them it would no longer be inside
+	// the literal, and the next formatting would join the literal up again.
+	p.flushBefore(p.ends)
 	p.line(close)
 }
 
@@ -811,6 +1050,7 @@ func (p *printer) elems(es []ast.Expr, open, close string) {
 type stageLine struct {
 	text string
 	app  *ast.App // nil for the value the chain starts from
+	span lineSpan
 }
 
 // pipeline flattens a chain into the head plus one `| stage` per element.
@@ -827,16 +1067,17 @@ func (p *printer) pipeline(e ast.Expr) []stageLine {
 		if e.Via == "" || len(e.Args) == 0 {
 			return nil
 		}
-		return p.chain(e.Args[len(e.Args)-1], stageLine{p.stage(e), e})
+		own := append([]ast.Expr{e.Fn}, e.Args[:len(e.Args)-1]...)
+		return p.chain(e.Args[len(e.Args)-1], stageLine{p.stage(e), e, p.spanOfExprs(own, e.P)})
 
 	case *ast.Ward:
 		if via, value, ok := openedPipe(e); ok {
-			return p.chain(value, p.holeStage(via, e.Arms[0].Body))
+			return p.chain(value, p.holeStage(via, e.Arms[0].Body, e.P))
 		}
 
 	case *ast.Let:
 		if via, value, ok := holePipe(e); ok {
-			return p.chain(value, p.holeStage(via, e.Body))
+			return p.chain(value, p.holeStage(via, e.Body, e.P))
 		}
 	}
 	return nil
@@ -844,8 +1085,8 @@ func (p *printer) pipeline(e ast.Expr) []stageLine {
 
 // holeStage renders the stage a piped hole word became, which is the particle
 // it was written with and whatever was said with the word.
-func (p *printer) holeStage(via string, body ast.Expr) stageLine {
-	return stageLine{text: p.via(via) + " " + p.expr(body, precPipe)}
+func (p *printer) holeStage(via string, body ast.Expr, at token.Pos) stageLine {
+	return stageLine{text: p.via(via) + " " + p.expr(body, precPipe), span: p.spanOfExprs([]ast.Expr{body}, at)}
 }
 
 // chain puts a stage after whatever fed it, flattening that in turn.
@@ -853,7 +1094,7 @@ func (p *printer) chain(value ast.Expr, stage stageLine) []stageLine {
 	if inner := p.pipeline(value); inner != nil {
 		return append(inner, stage)
 	}
-	return []stageLine{{text: p.expr(value, precPipe)}, stage}
+	return []stageLine{{text: p.expr(value, precPipe), span: p.spanOfExpr(value)}, stage}
 }
 
 // particles are the verbs that have a D-particle spelling. The first two feed
@@ -896,13 +1137,24 @@ func (p *printer) stage(app *ast.App) string {
 		}
 		// A particle's stage is a whole application, so `as split ""` needs no
 		// brackets: it ends at the next particle.
-		return particles[verb] + " " + p.expr(fn, precPipe)
+		return particles[verb] + " " + p.particleArg(fn)
 	}
 	parts := []string{p.expr(app.Fn, precArg)}
 	for _, a := range app.Args[:len(app.Args)-1] {
 		parts = append(parts, p.expr(a, precArg))
 	}
 	return p.via(app.Via) + " " + strings.Join(parts, " ")
+}
+
+// particleArg prints what follows `as`, `else` or `failing`. It is one
+// application and needs no brackets of its own — `as split ""` ends at the next
+// particle — but that is exactly why a chain there needs its brackets back:
+// `as (p | sum)` without them would hand `sum` the outer chain instead.
+func (p *printer) particleArg(fn ast.Expr) string {
+	if isPipeline(fn) {
+		return "(" + p.expr(fn, precPipe) + ")"
+	}
+	return p.expr(fn, precPipe)
 }
 
 // bindHead is what a binding is written as before its `is`: a name, or the
@@ -915,8 +1167,14 @@ func bindHead(b *ast.Bind) string {
 }
 
 func (p *printer) let(e *ast.Let) {
-	if text, ok := p.inlineLet(e); ok {
-		p.line(text + p.trailingOn(e.P.Line))
+	span := p.spanOfExpr(e)
+	p.flushBefore(span.from)
+	if p.depth == 0 {
+		p.topLet(e, span)
+		return
+	}
+	if text, ok := p.inlineLet(e); ok && !p.settle(p.forcedBody(e, span), span) {
+		p.unitLine(text, span)
 		return
 	}
 	for _, b := range e.Binds {
@@ -928,10 +1186,55 @@ func (p *printer) let(e *ast.Let) {
 				head += " " + patternString(param, true)
 			}
 		}
-		p.body(b.Value, head+" "+p.binder())
+		p.body(b.Value, head+" "+p.binder(), b.NamePos.Line)
 	}
-	p.flushBefore(e.Body.Pos().Line)
-	p.body(e.Body, "")
+	p.body(e.Body, "", 0)
+}
+
+// topLet prints a Let that is an output of the file. A block of bindings can
+// only open where a body goes, under the head it is indented beneath, and an
+// output has no head: so here the Let keeps its `into`, and what comes after
+// the `into` goes on the lines below it when the whole will not fit on one.
+func (p *printer) topLet(e *ast.Let, span lineSpan) {
+	binds := make([]ast.Expr, len(e.Binds))
+	for i, b := range e.Binds {
+		if !oneLineBody(b.Value) {
+			p.unitLine(p.expr(e, precTop), span) // nowhere to break it
+			return
+		}
+		binds[i] = b.Value
+	}
+	text := p.letBinds(e) + " into"
+	head := p.spanOfExprs(binds, e.Binds[0].NamePos)
+	body := p.spanOfExpr(e.Body)
+	forced := p.settle(p.between(head.to, span.to), span)
+	if one := text + " " + p.expr(e.Body, precTop); p.fits(one) && !forced {
+		p.unitLine(one, span)
+		return
+	}
+	p.leaving(body.from, func() { p.unitLine(text, head) })
+	p.depth++
+	p.body(e.Body, "", 0)
+	p.depth--
+}
+
+// letBinds is the bindings of a Let written on one line.
+func (p *printer) letBinds(e *ast.Let) string {
+	text := ""
+	for i, b := range e.Binds {
+		if i > 0 {
+			text += ", "
+		}
+		head := "weave " + bindHead(b)
+		if len(b.Params) > 0 {
+			head = "channel " + b.Name
+			for _, param := range b.Params {
+				head += " " + patternString(param, true)
+			}
+		}
+		text += head + " " + p.binder() + " " + p.expr(b.Value, precTop)
+	}
+	return text
 }
 
 // inlineLet renders `weave a is 1, b is 2 into body` and reports whether it is
@@ -947,21 +1250,7 @@ func (p *printer) inlineLet(e *ast.Let) (string, bool) {
 			return "", false
 		}
 	}
-	text := ""
-	for i, b := range e.Binds {
-		if i > 0 {
-			text += ", "
-		}
-		head := "weave " + bindHead(b)
-		if len(b.Params) > 0 {
-			head = "channel " + b.Name
-			for _, param := range b.Params {
-				head += " " + patternString(param, true)
-			}
-		}
-		text += head + " " + p.binder() + " " + p.expr(b.Value, precTop)
-	}
-	text += " into " + p.expr(e.Body, precTop)
+	text := p.letBinds(e) + " into " + p.expr(e.Body, precTop)
 	if p.depth*len(Indent)+len(text) > Width {
 		return "", false
 	}
@@ -972,17 +1261,26 @@ func (p *printer) ward(e *ast.Ward) {
 	// A ward written on one line stays on one line for as long as it fits.
 	// The block form is not more canonical than the bracketed one; they are
 	// the same ward, and which reads better is a question of length.
-	if text, ok := p.inlineWard(e); ok {
-		p.line(text + p.trailingOn(e.P.Line))
+	span := p.spanOfExpr(e)
+	p.flushBefore(span.from)
+	if text, ok := p.inlineWard(e); ok && !p.settle(p.forced(e, span), span) {
+		p.unitLine(text, span)
 		return
 	}
-	p.line(wardWord(e) + " " + p.expr(e.Subject, precPipe) + p.trailingOn(e.P.Line))
+	p.line(wardWord(e) + " " + p.expr(e.Subject, precPipe))
+	p.attachHead(max(e.P.Line, p.spanOfExpr(e.Subject).to), p.armSpan(e.Arms[0]).from)
 	p.depth++
 	pats := p.armPatterns(e.Arms)
 	pads := p.alignPads(pats, p.armBreaks(e.Arms))
 	for i, arm := range e.Arms {
-		p.flushBefore(arm.P.Line)
-		p.body(arm.Body, pats[i]+pads[i]+" "+p.gives())
+		next := 0
+		if i+1 < len(e.Arms) {
+			next = p.armSpan(e.Arms[i+1]).from
+		}
+		p.leaving(next, func() {
+			p.flushBefore(p.armSpan(arm).from)
+			p.body(arm.Body, pats[i]+pads[i]+" "+p.gives(), p.armSpan(arm).from)
+		})
 	}
 	p.depth--
 }
@@ -1127,6 +1425,9 @@ const (
 func (p *printer) expr(e ast.Expr, prec int) string {
 	switch e := e.(type) {
 	case *ast.IntLit:
+		if e.Big != "" {
+			return groupDigits(e.Big)
+		}
 		return groupDigits(strconv.FormatInt(e.Value, 10))
 	case *ast.FloatLit:
 		return formatFloat(e.Value)
@@ -1163,8 +1464,17 @@ func (p *printer) expr(e ast.Expr, prec int) string {
 		for i, param := range e.Params {
 			params[i] = patternString(param, true)
 		}
-		return "(" + strings.Join(params, " ") + " " + p.gives() + " " +
+		text := "(" + strings.Join(params, " ") + " " + p.gives() + " " +
 			p.expr(e.Body, precTop) + ")"
+		if blockBody(e.Body) {
+			// A lambda written as a block never fits on one line: every
+			// measure of width the printer takes fails on this, so whatever
+			// holds the lambda breaks until emitArg reaches it and prints the
+			// block. finish takes the mark out of anything that printed it
+			// anyway, which leaves the one-line form — the same program.
+			text += neverFits
+		}
+		return text
 
 	case *ast.ThreadLit:
 		// Elements that are single atoms are separated by spaces, which is what
@@ -1198,6 +1508,9 @@ func (p *printer) expr(e ast.Expr, prec int) string {
 			parts[i] = p.expr(el, precTop)
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
+
+	case *ast.NamedArg:
+		return "(" + e.Name + " is " + p.expr(e.Value, precTop) + ")"
 
 	case *ast.WebLit:
 		parts := make([]string, len(e.Pairs))
@@ -1240,7 +1553,12 @@ func (p *printer) expr(e ast.Expr, prec int) string {
 		// — see wardBroken, reached through emitBracketed. What must never
 		// happen is a ward shortened by dropping arms, and neither of those
 		// does it.
-		return wrap(p.wardArms(e), prec >= precArg)
+		//
+		// Anywhere but the top of a body it keeps its brackets, the way a
+		// `weave … into` does: its arms are found by running to the end of the
+		// line, so a stage after them — `(ward n (1 : 2) (_ : 0)) | add 1` —
+		// would leave it with none.
+		return wrap(p.wardArms(e), prec > precTop)
 	}
 	return "?"
 }
@@ -1334,7 +1652,8 @@ func allAtoms(elems []ast.Expr) bool {
 func isAtomExpr(e ast.Expr) bool {
 	switch e.(type) {
 	case *ast.IntLit, *ast.FloatLit, *ast.CharLit, *ast.TextLit,
-		*ast.Var, *ast.Ctor, *ast.Lambda, *ast.ThreadLit, *ast.TwineLit, *ast.WebLit:
+		*ast.Var, *ast.Ctor, *ast.Lambda, *ast.ThreadLit, *ast.TwineLit, *ast.WebLit,
+		*ast.NamedArg:
 		return true
 	}
 	return false
@@ -1378,6 +1697,8 @@ func patternString(pat ast.Pattern, atom bool) string {
 			parts[i] = patternString(el, false)
 		}
 		return "(" + strings.Join(parts, ", ") + ")"
+	case *ast.PNamed:
+		return "(" + pat.Name + " is " + patternString(pat.Pat, false) + ")"
 	case *ast.PThread:
 		parts := make([]string, 0, len(pat.Elems)+1)
 		for _, el := range pat.Elems {

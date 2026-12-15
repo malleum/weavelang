@@ -604,13 +604,14 @@ func TestGentleUpdatesInPlace(t *testing.T) {
 	}
 }
 
-// The collection must not leave a `gentle` still writable. `Gentled x` is the
-// answer rather than the accumulator, so handing the collection out there is
-// read like any other argument — which for a bare mention means copying.
-func TestGentleHandingOutTheCollectionCopies(t *testing.T) {
+// The collection must not leave a `gentle` still writable. `Gentled v` hands
+// out the collection as it stands when the loop stops, and nothing writes to it
+// after that, so the writes before it may still be made in place — but what
+// leaves is disowned, so that whoever reads it next copies before writing.
+func TestGentleHandingOutTheCollectionDisownsIt(t *testing.T) {
 	c := generate(t, "[1 2 3] | gentle (v n : pick (gt 2 n) (Gentled v) (Woven (mend 0 n v))) [9 9 9] | snag [] | len\n")
-	if strings.Contains(c, "wp_mend_owned(") {
-		t.Errorf("the accumulator escapes as the answer, so it must copy:\n%s", c)
+	if !strings.Contains(c, "w_disown(") {
+		t.Errorf("the accumulator escapes as the answer, so it must be disowned:\n%s", c)
 	}
 }
 
@@ -1140,6 +1141,47 @@ step 10 [1 2 3 4]
 				t.Errorf("a collection that is read again must be copied:\n%s", c)
 			}
 		})
+	}
+}
+
+// A loop whose answer is not the collection itself is not a consumer, so its
+// parameter is owned only by the proof — and the proof's moves used to be
+// realised only where a consumed parameter held the collection for the whole
+// body. Advent of Code 2024 day 6 is this loop: `insert` bound to a new name,
+// passed on in the tail call and handed out inside `Held`. It path-copied its
+// seen-set on every step, 10.4 s and 2.3 GB.
+func TestABindingHandsOverInALoopThatAnswersSomethingElse(t *testing.T) {
+	c := generate(t, `go n seen is
+  weave seen2 is insert seen (n, mod n 4)
+  ward n
+    0 gives Held seen2
+    _ gives pick (member seen2 (n, 9)) Stilled (go (dec n) seen2)
+
+go 10 (circle []) else circle [] through len through air
+`)
+	if !strings.Contains(c, "wp_insert_owned(") {
+		t.Errorf("expected the moved update to write through:\n%s", c)
+	}
+	// The name it moved into leaves inside `Held`, and the caller may keep
+	// what it is given, so it has to go out shared.
+	if !regexp.MustCompile(`w_held\(w_disown\(l\d+\)\)`).MatchString(c) {
+		t.Errorf("expected the moved name to be disowned where it escapes:\n%s", c)
+	}
+}
+
+// The same loop with the old name read after the move has two live references,
+// and must keep copying.
+func TestAHandoverInALoopStillNeedsTheOldNameDead(t *testing.T) {
+	c := generate(t, `go n seen is
+  weave seen2 is insert seen (n, mod n 4)
+  ward n
+    0 gives Held (len seen)
+    _ gives go (dec n) seen2
+
+go 10 (circle []) else 0 through air
+`)
+	if strings.Contains(c, "wp_insert_owned(") {
+		t.Errorf("a collection that is read again must be copied:\n%s", c)
 	}
 }
 

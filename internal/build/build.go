@@ -31,10 +31,12 @@ type Options struct {
 	CC string
 	// Opt is the optimisation flag passed to the C compiler.
 	Opt string
-	// CheckOverflow compiles Earth arithmetic with an overflow check, so a
-	// number too large for an int64 stops the program instead of wrapping
-	// round to a wrong answer that looks like a right one.
-	CheckOverflow bool
+	// WrapOverflow lets Earth arithmetic wrap round on overflow, as C's does.
+	// Left false — the default — a number too large for an int64 stops the
+	// program and names the verb, instead of wrapping round to a wrong answer
+	// that looks like a right one. Wrapping is faster in a loop that does
+	// nothing but arithmetic; see docs/performance.md.
+	WrapOverflow bool
 	// Verbose prints the C compiler command line.
 	Verbose bool
 	// Tally compiles the arena to keep its own books and print, on exit, what
@@ -88,8 +90,16 @@ type Result struct {
 	Why string
 }
 
+// testCache is where this package's own tests keep the compiled runtime, so
+// that the hundreds of programs they build do not each compile it again at
+// -O3. Only the tests set it; an Options that names its own CacheDir wins.
+var testCache string
+
 // Compile builds src (already read from path) into an executable.
 func Compile(path, src string, opts Options, bag *diag.Bag) (*Result, error) {
+	if opts.CacheDir == "" {
+		opts.CacheDir = testCache
+	}
 	bag.Lenient = bag.Lenient || opts.Lenient
 	file := parser.Parse(src, bag)
 	if !bag.Empty() {
@@ -114,6 +124,7 @@ func Compile(path, src string, opts Options, bag *diag.Bag) (*Result, error) {
 		DisableRegions:    opts.DisableRegions,
 		Trace:             opts.Trace,
 		Watch:             opts.Watch,
+		Tally:             opts.Tally,
 	})
 	if !bag.Empty() {
 		return nil, fmt.Errorf("code generation failed")
@@ -166,7 +177,7 @@ func Compile(path, src string, opts Options, bag *diag.Bag) (*Result, error) {
 	args = append(args, runtimeInputs...)
 	// The generated code is machine-written; its warnings are not the user's
 	// problem, so keep the output clean but leave real errors visible.
-	args = append(args, "-w", "-lm")
+	args = append(args, "-w", "-lm", "-pthread")
 
 	if opts.Verbose {
 		fmt.Fprintf(os.Stderr, "weave: %s %s\n", cc, strings.Join(args, " "))
@@ -189,7 +200,7 @@ func Compile(path, src string, opts Options, bag *diag.Bag) (*Result, error) {
 	}
 	res := &Result{Executable: out, WorkDir: work, CFile: cfile}
 	if why != nil && why.Len() > 0 {
-		res.Why = why.String()
+		res.Why = whyReport(why)
 	}
 	return res, nil
 }
@@ -269,11 +280,20 @@ func runtimeFor(work, cc, opt string, opts Options) (string, []string, error) {
 // built without them is not interchangeable with one built with them.
 func defines(opts Options) []string {
 	var out []string
-	if opts.CheckOverflow {
+	if !opts.WrapOverflow {
 		out = append(out, "-DWEAVE_CHECK_OVERFLOW")
 	}
 	if opts.Tally {
 		out = append(out, "-DWEAVE_TALLY")
+	}
+	// For the tests, and read from the environment so that a whole suite can
+	// be run this way without a flag threaded through every helper: a runtime
+	// that overwrites what a region hands back, and every block freed, before
+	// it lets go of them. A pointer left aimed at released storage then reads
+	// as nonsense at once. See w_release in weave.h; WEAVE_EVAC_EAGER, which
+	// the built program reads, is its companion.
+	if os.Getenv("WEAVE_POISON") != "" {
+		out = append(out, "-DWEAVE_POISON")
 	}
 	return out
 }
@@ -304,4 +324,35 @@ func findCC() string {
 		}
 	}
 	return "cc"
+}
+
+// whyReport puts the copies made on every turn of a loop ahead of the ones made
+// once per call, because those are the ones that make a program slow: a grid
+// copied once on the way into a function costs a grid, and one copied every
+// turn costs a grid a turn. Read in source order the two were interleaved, and
+// the line that explained a 97-second run sat among a dozen that explained
+// nothing worth fixing.
+func whyReport(why *diag.Bag) string {
+	perTurn := func(d diag.Diagnostic) bool { return diag.PerTurn(d.Msg) }
+	var turns, calls int
+	for _, d := range why.All() {
+		if perTurn(d) {
+			turns++
+		} else {
+			calls++
+		}
+	}
+	var sb strings.Builder
+	if turns > 0 {
+		fmt.Fprintf(&sb, "copied on every turn of a loop (%d), the ones that cost time:\n\n", turns)
+		sb.WriteString(why.Only(perTurn))
+	}
+	if calls > 0 {
+		if turns > 0 {
+			sb.WriteString("\n\n")
+		}
+		fmt.Fprintf(&sb, "copied once per call (%d):\n\n", calls)
+		sb.WriteString(why.Only(func(d diag.Diagnostic) bool { return !perTurn(d) }))
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }

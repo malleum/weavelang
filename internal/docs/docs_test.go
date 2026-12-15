@@ -8,26 +8,6 @@ import (
 	"github.com/malleum/weave/internal/prelude"
 )
 
-// TestEveryVerbIsOnThePage is the anti-rot rule for this file: the page is
-// built from the prelude, so a verb that exists must appear, and one that has
-// been renamed cannot linger.
-func TestEveryVerbIsOnThePage(t *testing.T) {
-	page, err := Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, e := range prelude.Values {
-		if !strings.Contains(page, `id="v-`+e.Name+`"`) {
-			t.Errorf("`%s` is in the prelude but not on the page", e.Name)
-		}
-	}
-	for _, c := range prelude.Ctors {
-		if !strings.Contains(page, "<b>"+c.Name+"</b>") {
-			t.Errorf("the constructor `%s` is not on the page", c.Name)
-		}
-	}
-}
-
 // TestEveryVerbHasAGloss keeps the second voice from thinning out. A verb
 // falling through to its group's gloss is allowed — that is what the fallback
 // is for — but it should be a deliberate choice rather than a hundred of them.
@@ -76,20 +56,6 @@ func TestKeywordsAreDocumented(t *testing.T) {
 	for name := range listed {
 		if !reserved[name] {
 			t.Errorf("the page documents `%s`, which the lexer does not reserve", name)
-		}
-	}
-}
-
-// TestThePageFetchesNothing is what makes it work with the network off, and
-// keep working when whatever it would have fetched stops existing.
-func TestThePageFetchesNothing(t *testing.T) {
-	page, err := Render()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, bad := range []string{"http://", "https://", "<script src", "<link rel=\"stylesheet\"", "@import"} {
-		if strings.Contains(page, bad) {
-			t.Errorf("the page reaches outside itself: %q", bad)
 		}
 	}
 }

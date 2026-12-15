@@ -1,0 +1,50 @@
+# 2024 day 17: Chronospatial Computer. A three-bit machine, and the value of A
+# that makes it print its own program, found three bits at a time from the end.
+
+numbers is Source through earths
+
+prog is drop 3 numbers
+
+register i is nth i numbers else 0
+
+combo a b c 4 is a
+combo a b c 5 is b
+combo a b c 6 is c
+combo _ _ _ n is n
+
+# Run from ip with registers a, b, c; `out` is what has been printed, newest
+# first.
+run a b c ip out where gte (len prog) ip is unwind out
+run a b c ip out is
+  weave op is nth ip prog else 0
+  weave x is nth (inc ip) prog else 0
+  weave k is combo a b c x
+  weave next is add ip 2
+  ward op
+    0 gives run (shr k a) b c next out
+    1 gives run a (bxor x b) c next out
+    2 gives run a (mod k 8) c next out
+    3 gives run a b c (pick (eq 0 a) next x) out
+    4 gives run a (bxor c b) c next out
+    5 gives run a b c next (weld out [(mod k 8)])
+    6 gives run a (shr k a) c next out
+    _ gives run a b (shr k a) next out
+
+outputs a is run a 0 0 0 []
+
+# Each step back through the program adds three low bits to every candidate
+# that still prints the program's tail.
+grow i cands is
+  cands
+    through spill (a gives span 0 7 as add (mul a 8))
+    through sift (n gives eq (drop i prog) (outputs n))
+
+quine is
+  span 0 (dec (len prog))
+    through unwind
+    through braid (grow that this) [0]
+    through low
+    else 0
+
+[run (register 0) (register 1) (register 2) 0 [] as air through join ",", air quine]
+  through join "\n"

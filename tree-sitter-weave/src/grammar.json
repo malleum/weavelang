@@ -150,6 +150,18 @@
                   ]
                 },
                 {
+                  "type": "CHOICE",
+                  "members": [
+                    {
+                      "type": "STRING",
+                      "value": "inplace"
+                    },
+                    {
+                      "type": "BLANK"
+                    }
+                  ]
+                },
+                {
                   "type": "FIELD",
                   "name": "name",
                   "content": {
@@ -521,6 +533,23 @@
         {
           "type": "SYMBOL",
           "name": "wildcard"
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "("
+            },
+            {
+              "type": "SYMBOL",
+              "name": "constructor_pattern"
+            },
+            {
+              "type": "STRING",
+              "value": ")"
+            }
+          ]
         }
       ]
     },
@@ -673,6 +702,10 @@
         },
         {
           "type": "SYMBOL",
+          "name": "named_argument"
+        },
+        {
+          "type": "SYMBOL",
           "name": "_group"
         },
         {
@@ -767,12 +800,38 @@
           "name": "body",
           "content": {
             "type": "SYMBOL",
-            "name": "_expression"
+            "name": "_bracket_body"
           }
         },
         {
           "type": "STRING",
           "value": ")"
+        }
+      ]
+    },
+    "_bracket_body": {
+      "type": "CHOICE",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "_expression"
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "_indent"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_block"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "_dedent"
+            }
+          ]
         }
       ]
     },
@@ -786,6 +845,39 @@
         {
           "type": "SYMBOL",
           "name": "_expression"
+        },
+        {
+          "type": "STRING",
+          "value": ")"
+        }
+      ]
+    },
+    "named_argument": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "FIELD",
+          "name": "field",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "is"
+        },
+        {
+          "type": "FIELD",
+          "name": "value",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_expression"
+          }
         },
         {
           "type": "STRING",
@@ -1208,7 +1300,7 @@
           "name": "body",
           "content": {
             "type": "SYMBOL",
-            "name": "_expression"
+            "name": "_bracket_body"
           }
         },
         {
@@ -1455,11 +1547,48 @@
         },
         {
           "type": "SYMBOL",
+          "name": "named_pattern"
+        },
+        {
+          "type": "SYMBOL",
           "name": "twine_pattern"
         },
         {
           "type": "SYMBOL",
           "name": "thread_pattern"
+        }
+      ]
+    },
+    "named_pattern": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "("
+        },
+        {
+          "type": "FIELD",
+          "name": "field",
+          "content": {
+            "type": "SYMBOL",
+            "name": "identifier"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": "is"
+        },
+        {
+          "type": "FIELD",
+          "name": "pattern",
+          "content": {
+            "type": "SYMBOL",
+            "name": "_pattern"
+          }
+        },
+        {
+          "type": "STRING",
+          "value": ")"
         }
       ]
     },
@@ -1737,7 +1866,7 @@
     },
     "type_name": {
       "type": "PATTERN",
-      "value": "[A-Z][A-Za-z0-9]*"
+      "value": "[A-Z\\p{Lu}][A-Za-z0-9_\\p{L}\\p{N}]*"
     },
     "_is": {
       "type": "CHOICE",
@@ -1754,11 +1883,11 @@
     },
     "identifier": {
       "type": "PATTERN",
-      "value": "[a-z][A-Za-z0-9]*"
+      "value": "[a-z_\\p{Ll}\\p{Lo}][A-Za-z0-9_\\p{L}\\p{N}]*"
     },
     "constructor": {
       "type": "PATTERN",
-      "value": "[A-Z][A-Za-z0-9]*"
+      "value": "[A-Z\\p{Lu}][A-Za-z0-9_\\p{L}\\p{N}]*"
     },
     "integer": {
       "type": "PATTERN",
@@ -1931,6 +2060,10 @@
       "_pattern_atom"
     ],
     [
+      "_atom",
+      "constructor_pattern"
+    ],
+    [
       "hole",
       "wildcard"
     ],
@@ -1978,5 +2111,96 @@
   ],
   "inline": [],
   "supertypes": [],
-  "reserved": {}
+  "reserved": {
+    "global": [
+      {
+        "type": "STRING",
+        "value": "is"
+      },
+      {
+        "type": "STRING",
+        "value": "weave"
+      },
+      {
+        "type": "STRING",
+        "value": "channel"
+      },
+      {
+        "type": "STRING",
+        "value": "ward"
+      },
+      {
+        "type": "STRING",
+        "value": "glimpse"
+      },
+      {
+        "type": "STRING",
+        "value": "into"
+      },
+      {
+        "type": "STRING",
+        "value": "remember"
+      },
+      {
+        "type": "STRING",
+        "value": "inplace"
+      },
+      {
+        "type": "STRING",
+        "value": "daes"
+      },
+      {
+        "type": "STRING",
+        "value": "where"
+      },
+      {
+        "type": "STRING",
+        "value": "as"
+      },
+      {
+        "type": "STRING",
+        "value": "through"
+      },
+      {
+        "type": "STRING",
+        "value": "else"
+      },
+      {
+        "type": "STRING",
+        "value": "failing"
+      },
+      {
+        "type": "STRING",
+        "value": "gives"
+      },
+      {
+        "type": "STRING",
+        "value": "this"
+      },
+      {
+        "type": "STRING",
+        "value": "that"
+      },
+      {
+        "type": "STRING",
+        "value": "former"
+      },
+      {
+        "type": "STRING",
+        "value": "latter"
+      },
+      {
+        "type": "STRING",
+        "value": "fore"
+      },
+      {
+        "type": "STRING",
+        "value": "mid"
+      },
+      {
+        "type": "STRING",
+        "value": "aft"
+      }
+    ]
+  }
 }

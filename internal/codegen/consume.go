@@ -222,11 +222,11 @@ func (g *gen) paramIsConsumed(d *ast.Decl, i int, con string) bool {
 		}
 		v := &visitor{g: g, con: con, name: p.Name, kind: kind, fold: true, twineAt: -1}
 		if cl.Guard != nil && !v.walk(cl.Guard, false) {
-			g.whyCopied(v, "`%s` copies `%s` rather than taking it over from its caller", d.Name, p.Name)
+			g.whyCopied(v, "`%s` copies `%s` rather than taking it over from its caller", shown(d), p.Name)
 			return false
 		}
 		if !v.walk(cl.Body, true) {
-			g.whyCopied(v, "`%s` copies `%s` rather than taking it over from its caller", d.Name, p.Name)
+			g.whyCopied(v, "`%s` copies `%s` rather than taking it over from its caller", shown(d), p.Name)
 			return false
 		}
 		updated = updated || v.updated

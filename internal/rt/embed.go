@@ -29,7 +29,7 @@ func Files() map[string][]byte {
 }
 
 // CSources lists the runtime files that must be passed to the C compiler.
-var CSources = []string{"weave.c", "prelude.c", "collections.c", "games.c"}
+var CSources = []string{"weave.c", "prelude.c", "collections.c", "games.c", "stack.c", "heart.c"}
 
 // TallySource is the arena's bookkeeping, which `weave build -tally` adds to
 // the list above. It is `#ifdef`ed away without the flag, so compiling it into

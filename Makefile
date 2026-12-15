@@ -3,7 +3,7 @@ GO      ?= go
 BIN     ?= bin/weave
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
-.PHONY: all build test test-full fmt vet lint check examples fmtcheck grammar docs aoc clean
+.PHONY: all build test test-full stress fmt vet lint check examples fmtcheck grammar docs editors vscode aoc clean
 
 all: build
 
@@ -42,6 +42,19 @@ corpus:
 
 test-full:
 	$(GO) test -timeout 90m ./...
+
+# The differential suite and the fixtures again, with the runtime set to show a
+# memory mistake rather than survive it. WEAVE_POISON builds a runtime that
+# overwrites whatever a region hands back and every block freed; a program run
+# with WEAVE_EVAC_EAGER copies what a loop carries out of its region on every
+# turn rather than once it has grown four megabytes. Between them a pointer left
+# aimed at released storage reads as nonsense on a ten-line program, where
+# before it took a real input to move the storage out from under it. Six such
+# mistakes sat in the runtime until this was run. Slow, and not for timing.
+stress: build
+	WEAVE_POISON=1 WEAVE_EVAC_EAGER=1 $(GO) test -timeout 120m ./internal/build/ \
+		-run TestOptimisationsPreserveMeaning
+	WEAVE_POISON=1 WEAVE_EVAC_EAGER=1 ./$(BIN) test examples/*.weave aoc/2025/*.weave
 
 fmt:
 	$(GO) fmt ./...
@@ -86,6 +99,17 @@ grammar:
 # parses at start-up, so the two cannot drift. A test fails if this is stale.
 docs:
 	$(GO) run ./cmd/weave verbs -md > docs/verbs.md
+
+# The VS Code grammar and word list are generated from the same tables as the
+# compiler, so a new verb or keyword is coloured and searchable the moment it
+# exists. A test fails if they are stale; this rewrites them.
+editors:
+	$(GO) test ./internal/editorgen -run TestEditorFilesAreCurrent -update
+
+# The VS Code extension as a file to install: `code --install-extension
+# editors/vscode/weave.vsix`. See docs/editors.md.
+vscode: editors
+	cd editors/vscode && npm ci && npm run package
 
 clean:
 	rm -rf bin

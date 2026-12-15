@@ -610,7 +610,8 @@ func (c *checker) reportMissing(pos token.Pos, what string, witness []string) {
 	// value, and there is no second place to write anything.
 	if what == whatBinding {
 		hint = "a binding has one pattern and nowhere to put a second: " +
-			"take the value apart with `ward` instead, which has room for the case this misses"
+			"take the value apart with `ward` instead, which has room for the case this misses — " +
+			"`ward words line ([a b] : …) (_ : …)`"
 	}
 	if strings.Trim(rendered, "_ ") == "" {
 		c.bag.AddSoft(pos, hint, "%s does not handle every case", what)

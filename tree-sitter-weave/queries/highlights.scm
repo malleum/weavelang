@@ -19,6 +19,11 @@
 ;
 ; Names the compiler already knows. Colouring them apart from the program's
 ; own definitions is the quickest way to spot a mistyped verb.
+;
+; A module's verbs are left out on purpose. They are in scope only after
+; `daes daemar`, which a query cannot see, and `down`, `key`, `tick`, `wide`,
+; `tall` and `blank` are names an Advent of Code solution uses for its own
+; things — colouring them as built-ins in every file would be wrong in most.
 
 ; `gives` and `this` are spellings of `:` and `_`, so they colour as the
 ; symbols they stand for rather than as words. `that` is the second argument a
@@ -29,7 +34,7 @@
 
 ((identifier) @function.builtin
   (#any-of? @function.builtin
-    "bend" "sift" "braid" "seek" "span" "under" "copies" "flow" "settle" "len" "count" "sum" "prod"
+    "bend" "sift" "braid" "seek" "span" "under" "copies" "flow" "settle" "leap" "churn" "len" "count" "sum" "prod"
     "take" "drop" "bond" "meld" "sort" "all" "any" "first" "last" "unwind"
     "weld" "mend" "sever" "strands" "plait" "cull" "thread" "turn" "wrap"
     "unravel" "uniq" "isuniq" "empty" "same" "choices" "factors" "divisors" "sin" "cos" "tan" "md5" "tuck" "pluck" "bendr" "siftr" "bondr" "sums" "prods"
@@ -39,27 +44,28 @@
     "combos" "perms" "heal" "takewhile" "dropwhile" "spill" "maxby" "minby"
     "nth" "has" "glean" "harvest" "wheel" "wind"
 
-    "lines" "words" "carve" "fires" "spell" "split" "scour" "join" "air" "earths" "spans" "waters" "contains" "mark" "marks" "allmarks" "like" "snare" "snares"
+    "lines" "words" "carve" "fires" "spell" "hex" "split" "scour" "join" "air" "peek" "earths" "spans" "waters" "contains" "mark" "marks" "allmarks" "like" "snare" "snares"
     "earth" "water" "fire"
     "rask" "crust" "domain"
     "cleave" "turns" "blocks" "upper" "lower" "padl" "padr" "starts" "ends" "cutstart" "cutend"
     "replace" "delve" "ord" "spark" "digit" "repeat" "base" "unbase"
 
     "pattern" "weft" "warp" "spin" "mirror" "cell" "place" "knots" "tallies" "tallied" "sited" "sites" "cells" "cellwise" "nb4" "nb8" "rows" "cols" "knot"
-    "row" "col" "shape" "inb" "dirs4" "dirs8" "around4" "around8" "mdist"
+    "row" "col" "shape" "inb" "dirs4" "dirs8" "around4" "around8" "mdist" "hexdist" "hexnear"
     "shift" "kscale" "extent" "cast" "patches" "area" "enclose"
 
     "get" "put" "tend" "known" "forget" "keys" "vals" "items" "web" "merge" "mapvals"
     "circle" "member" "insert" "remove" "members" "union" "inter" "diff" "covers"
-    "taveren" "push" "pop" "skim" "foretell" "reach" "waygate" "unsnarl" "clumps"
+    "taveren" "push" "pop" "skim" "foretell" "reach" "spread" "waygate" "unsnarl" "clumps"
     "link" "bind" "bound" "clumped"
 
     "add" "sub" "mul" "div" "mod" "gcd" "lcm" "abs" "neg" "min" "max"
-    "modpow" "minv" "crt" "isprime" "primes"
+    "modpow" "mulmod" "brink" "minv" "crt" "isprime" "primes"
     "inc" "dec" "even" "odd" "divby" "sign" "sqrt" "cbrt" "ceil" "floor" "round" "clamp"
-    "pow" "bor" "band" "bxor" "bnot" "shl" "shr" "pi" "e" "inf" "nan" "isnan" "isinf"
+    "pow" "bor" "band" "popcount" "bxor" "bnot" "shl" "shr" "pi" "e" "inf" "nan" "isnan" "isinf"
     "log" "log2" "log10"
     "solve"
+    "hearten" "earthen" "heartstone" "heartdigits" "heartbits"
 
     "eq" "neq" "lt" "lte" "gt" "gte" "and" "or" "not" "pick"
     "otherwise" "holds" "woven" "rescue" "snag"
@@ -69,7 +75,7 @@
 ; The Five Powers and the built-in type constructors.
 ((type_name) @type.builtin
   (#any-of? @type.builtin
-    "Earth" "Water" "Fire" "Air" "Spirit"
+    "Earth" "Water" "Fire" "Air" "Spirit" "Heartstone"
     "Thread" "Pattern" "Web" "Circle" "Taveren" "Link" "Knot" "Hold" "Weaving"))
 
 ((constructor) @constructor.builtin
@@ -126,6 +132,10 @@
 (type_declaration parameters: (identifier)+ @variable.parameter)
 (constructor_declaration name: (constructor) @constructor)
 
+; A field given by name, in a construction or a pattern: `Cpu (pc is 0)`.
+(named_argument field: (identifier) @variable.member)
+(named_pattern field: (identifier) @variable.member)
+
 ; ---------------------------------------------------------------- keywords
 
 [
@@ -135,6 +145,7 @@
   "channel"
   "into"
   "remember"
+  "inplace"
   "daes"
 ] @keyword
 

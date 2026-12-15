@@ -50,6 +50,12 @@ func New(file, src string) *Bag {
 	return &Bag{File: file, lines: strings.Split(src, "\n")}
 }
 
+// Line is the text of source line n, counted from one, or "" past the end.
+func (b *Bag) Line(n int) string {
+	l, _ := b.line(n)
+	return l
+}
+
 // Add records a diagnostic at pos.
 func (b *Bag) Add(pos token.Pos, format string, args ...any) {
 	b.add(Diagnostic{Pos: pos, Msg: fmt.Sprintf(format, args...)})
@@ -109,6 +115,25 @@ func (b *Bag) Len() int {
 	return n
 }
 
+// Mark answers how many diagnostics have been recorded, for Rollback.
+func (b *Bag) Mark() int { return len(b.diags) }
+
+// Since is what was added after mark, in the order it was added.
+func (b *Bag) Since(mark int) []Diagnostic {
+	if mark >= len(b.diags) {
+		return nil
+	}
+	return b.diags[mark:]
+}
+
+// Rollback forgets every diagnostic recorded since mark. The parser uses it to
+// replace a cascade it has recognised with the one message that explains it.
+func (b *Bag) Rollback(mark int) {
+	if mark < len(b.diags) {
+		b.diags = b.diags[:mark]
+	}
+}
+
 // Warnings returns the recorded warnings in source order.
 func (b *Bag) Warnings() []Diagnostic {
 	var out []Diagnostic
@@ -166,6 +191,17 @@ func (b *Bag) Err() error {
 // It never colours, so a diagnostic embedded in a test or a log stays
 // readable. Rendered goes through a style.
 func (b *Bag) String() string { return b.Rendered(style.Plain()) }
+
+// Only renders, plainly and in source order, the diagnostics keep accepts.
+func (b *Bag) Only(keep func(Diagnostic) bool) string {
+	var ds []Diagnostic
+	for _, d := range b.All() {
+		if keep(d) {
+			ds = append(ds, d)
+		}
+	}
+	return b.render(style.Plain(), ds)
+}
 
 // Rendered is String with colour: the location bold, the message plain, the
 // caret red under the offending column, and the hint dim. Nothing else, since
@@ -243,4 +279,11 @@ func caretPad(line string, col int) string {
 		sb.WriteByte(' ')
 	}
 	return sb.String()
+}
+
+// PerTurn reports whether a `-why` explanation is about a copy made on every
+// turn of a loop, rather than once per call. The two kinds are told apart by
+// how the code generator words them, which is the one place both are written.
+func PerTurn(msg string) bool {
+	return strings.Contains(msg, "every turn") || strings.Contains(msg, "every step")
 }

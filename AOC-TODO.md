@@ -215,8 +215,14 @@ or that would have come up in any year.
 
 - [x] **SETTLED: the comparison verbs read backwards** — `gt 0 x` is `x > 0`, right for pipelines, and the checker cannot catch a swap.
 
-- [ ] **Backtracking search keeps every branch it abandons — for the shapes
-  regions do not reach.** Largely answered: a fused fold whose turn is
+- [x] **Backtracking search keeps every branch it abandons — for the shapes
+  regions do not reach.** The recursion that is not a fold now has one: a call
+  back into the caller's own recursion that answers a Power runs in a region of
+  its own (callregion.go), so a branch's boards go back when the branch
+  returns. N-queens on twelve as two functions calling each other: 107 MB to
+  6 MB. A search that allocates nothing gets no region (allocfree.go), so 2025
+  day 12 is unchanged. What is left is a search that answers a collection —
+  "the first board that works" — whose answer would have to be copied out. Largely answered: a fused fold whose turn is
   self-contained now hands its storage back, which took day 10 from 893 ms and
   297 MB to 98 ms and 7 MB. What is left is every search that does not sit in
   one: a recursion that is not a fused fold at all, a fold over a Thread rather
@@ -496,7 +502,17 @@ Reading those five for what a verb could have carried:
   container storage** item wearing a different hat, and day 12 is the case that
   says what it would be worth.
 
-- [ ] **Integer linear systems.** Day 10 part two is 40 of its 87 lines: Gauss
+  Measured, and part of it taken: a walk of eight million `tend` steps on a bag
+  of seven kinds is 0.08 s hand-packed and was 0.91 s as a Web. `tend` now
+  hashes its key once and the trie compares and hashes immediates inline, which
+  brings it to 0.75 s (197 M → 142 M instructions). The packed word itself is
+  not built: a Web with no object behind it would have to be taught to every
+  piece of code that reads a collection's object pointer without knowing which
+  collection it is — ownership, evacuation, the generic comparisons — and one
+  missed would be a crash, not a slow program. docs/performance.md has the
+  numbers.
+
+- [x] **Integer linear systems** — `solve`, SPEC §10.1.1, answers the integer solutions of an augmented matrix. Day 10 part two is 40 of its 87 lines: Gauss
   elimination over the integers with gcd row reduction, a null-space sweep and
   back-substitution. It is genuinely common — 2023 day 24, 2024 day 13 — but it
   is also genuinely large, and a verb that solved it would have to decide what
@@ -560,3 +576,208 @@ Reading those five for what a verb could have carried:
   was being given up on — which is the point, since a line with no ghost text is
   the thing ghost text exists to prevent. A file that is already fast pays
   nothing: 0.52 s without a timeout, 0.50 s with one.
+
+## 2017 day 18, and a review against a whole year
+
+Written while rewriting 2017 day 18 (the two-program duet) around a named-field
+`Cpu` record, and then reading the vocabulary, this file and TODO.md for what a
+full year would still trip on. Ordered by how much each would matter across a
+year. Two of these are already open elsewhere and are only cross-referenced.
+
+### Runtime and performance
+
+- [x] **Backtracking search keeps every branch it abandons.** See 2025 → Bugs. Already open
+  under **2025 → Bugs** above; listed again because it is still the one item
+  most likely to decide a hard day. Nothing new here beyond agreeing with its
+  ranking.
+
+- [x] **A real deque or ring** — answered with the next-pointer idiom, now in SPEC §5.1 and `aoc/battery/y18d09.weave`: the full marble game (7.2 million marbles) in 0.15 s against Python's deque at 1.5 s. Guaranteeing the in-place writes is the entry below. Was: `turn` rotates a Thread, which most likely
+  copies it. 2018 day 9 (marbles, ~7 million inserts) and 2020 day 23 (cups,
+  10 million moves) want constant-time insert and rotate at a cursor. Either a
+  `Ring` type, or a documented next-pointer-array idiom with guaranteed
+  in-place writes. The battery has y20d23, but only at a small size.
+
+- [x] **Guaranteed in-place updates.** Built: `inplace` before a loop's name makes a collection it would copy a compile error carrying the `-why` reason (SPEC §13). `aoc/battery/y18d09.weave` uses it. Was: In-place writes are an optimisation the
+  compiler applies when it can prove nothing else holds the old value. A way to
+  say "this Thread is never shared, refuse to compile if it is" would make the
+  big simulation days predictable rather than dependent on the analysis.
+  `weave build -why` already reports when it does not apply, which is half of
+  this.
+
+- [ ] **Sets of pairs, and prepending.** Already open in TODO.md under
+  **Performance** (a set of pairs still goes through the trie; adding to the
+  front of a list or to text still copies).
+
+### Numbers
+
+- [x] **`mulmod`, or big integers.** `mulmod a b m` is built, on the 128-bit product. Big integers are not, on purpose: the overflow check is on by default, so an Earth that would wrap stops the program naming the verb rather than answering wrong, and no Advent of Code answer has yet needed more than 64 bits. If one does, this is where it starts. Was: Earth is 64 bits and wraps silently unless
+  the overflow check is on. `modpow` avoids overflow but there is no general
+  multiply-mod, which 2019 day 22 needs. `mulmod` through a 128-bit product is
+  the minimum; an arbitrary-precision type would also cover the occasional
+  answer past 64 bits.
+
+- [x] **`popcount`.** Built: `popcount n`, the 1 bits of its 64-bit form. Was: no bit-count verb. 2016 day 13 and 2017 day 14 count set
+  bits, and it is one instruction in C.
+
+- [x] **More than `solve` for constraint days.** Built the part that is a verb: `brink test lo hi`, binary search on the answer (SPEC §10.1.2), for the threshold days. A general solver of the z3 kind is not attempted — 2018 day 23 wants branch and bound over boxes, and that is a program, not a verb. Was: `solve` handles exact linear
+  systems. 2018 day 23 and 2023 day 24 are usually handed to z3; even a bounded
+  integer search helper would beat writing one by hand.
+
+### Language, from writing day 18
+
+- [x] **Named fields in construction and patterns.** Built: `Cpu (pc is 0) (regs is web [])` gives every field by name, in any order, and `Cpu (pc is p)` matches only the fields it names. Fields read by name, but
+  building and matching are positional: `Cpu (web […]) 0 [] [] 0` and
+  `Cpu r p _ _ _`. Something like `Cpu { pc 0, regs … }` and a pattern that
+  names only the fields it binds would make a five-field record safe to change.
+
+- [x] **Field names beyond `mend` and `twist`, or a field path.** Answered without a new form: `twist cpu (twist pc inc) game` changes a field of a record inside a record, and the tutorial now shows it. Only those two
+  verbs take a field name. `twist regs (put this x v)` works, but a nested
+  record (the regs of the cpu inside the game state) wants a path form.
+
+- [x] **Warn when a local hides a field name.** Built: `mend pc …` or `twist pc …` with a local `pc` is warned about, at the `pc`. With a local called `pc`,
+  `mend pc …` silently becomes the Thread `mend` with `pc` as an index. A
+  definition hiding a verb already warns; a local hiding a field should too.
+
+- [x] **A step loop that ends with a result.** Built as `churn step x` — not `loop`, which five programs in this repository and omnis already define. It frees each step's storage as a loop does. Day 18's `run` and `duel` are both
+  "apply a step until it says stop, then answer something". `flow f x | seek
+  done` covers part of it and `settle` needs Eq. A verb `loop step x`, where
+  step answers `Woven next` to go on or `Gentled result` to stop, is `gentle`
+  without the Thread, and is the shape of every interpreter and
+  run-until-blocked puzzle.
+
+- [x] **Inline debug printing.** Built: `peek x` prints x to standard error and answers it unchanged. `weave trace` shows every top-level value, but
+  nothing prints a value from inside a running loop and passes it through, the
+  way `Debug.Trace` or `dbg!` do.
+
+### Documentation and discoverability
+
+- [x] **Ship the tutorial and SPEC with the binary, and put declarations in
+  `weave docs`.** Built: `weave docs tutorial`, `weave docs spec` and `weave docs puzzles` print the documents built into the compiler, whole or the sections a word heads (`weave docs named fields`), and the reference page has a Declarations section — types, named fields, construction and patterns by name, signatures, guards, destructuring. The generated reference documents verbs and keywords but not
+  syntax like named fields (`(name Type)`). From the nix package alone the only
+  way to find it was guessing, then searching the binary's error strings; the
+  answer was in docs/tutorial.md, which is not installed.
+
+- [x] **The docs and `weave fmt` agree on style.** Done: the examples are now
+  what `weave fmt` prints. Measured first: it would have changed 81 of the
+  tutorial's 99 examples, 26 of SPEC's 38 and all 4 of the README's, and the
+  programs in this repository and omnis already wrote `through` (476 and 198
+  lines against 18 and 7 with `|`), so the formatter's form was the one in use.
+
+  The examples that are *about* a spelling keep it, because formatting them
+  would erase what they show: the tutorial's answer written above its
+  definition (fmt reorders it), `|` starting continuation lines, the first
+  lambdas before the hole words are introduced, `_` where `_` is the subject,
+  the side-by-side spellings in plain.md and SPEC §8, the comma `weave … into`
+  form, the wrapped declaration, and the refused hole example. Four blocks whose
+  formatted form ran well past 80 columns — lists with a comment per element —
+  were respelled by hand in the same style and kept their layout. §4 of the
+  tutorial now says `through` is what the examples use from there on.
+
+- [x] **An index from puzzle shape to verbs.** Built: docs/puzzles.md, also `weave docs puzzles`, linked from the README and the tutorial. "Cycle then extrapolate → `dupe`
+  + `nth`", "interval merge → `mesh`", "flood fill → `reach`". aoc/2015's
+  per-day table nearly is this; one cross-year index would make 292 verbs much
+  easier to find.
+
+### Smaller verb gaps
+
+- [x] **Hex-grid coordinates** (2017 day 11, 2020 day 24). Built: `hexnear k`
+  and `hexdist a b`, on a Knot read as axial coordinates; SPEC §5.6 gives the
+  compass mapping for both puzzles' orientations.
+
+- [x] **Cycle extrapolation in one verb.** Built: `leap n f x` is f applied n times, reading the answer off the first cycle. `dupe` finds the repeat, but "the
+  state at step 1,000,000,000" still means working out the cycle length and
+  offset by hand each time, which is where the off-by-ones live.
+
+- [x] **Bytes to hex.** Built: `hex [64 7 255]` is `4007ff`. 2017 days 10 and 14 (knot hash) want a Thread of bytes as
+  a hex string. `base` likely covers part of it; the round trip is worth one
+  verb.
+
+## The November 2026 review: what is still open
+
+Found while measuring the in-place cliffs (2023 day 14's tilt went from 97 s to
+0.2 s once local channels, the hole form, `churn` and `flow | nth` kept their
+writes in place) and running the spellings side by side. Both are done now.
+
+### Runtime and performance
+
+- [x] **Text and grid code built from text was 3 to 4 times slower than
+  Python.** Measured again first: a slice of Text was already a view into the
+  input (an offset and a length over storage that is there), so the cost was
+  elsewhere. What changed, with the battery against the same Python:
+  - `fires` of ASCII text gives a packed Thread of Fires (one word a
+    character, no boxed cells), and `spell`, `pivot` and `unwind` work on the
+    packed words directly, so a grid round-tripped through rows and columns
+    no longer boxes every cell.
+  - `len (marks "O" row)` (or `marks … through len`) counts with `memchr`
+    instead of building the Thread of positions it only measures.
+  - The regex machine runs a greedy single-character loop (`\w+`, `\d*`,
+    `[^,]*`) forward and backs off without calling itself per character,
+    decodes ASCII without the UTF-8 path, and tests an all-ASCII class as a
+    128-bit set.
+  - A Web keyed on Text reads back (`keys`, `items`) by a radix sort on the
+    first eight bytes, with the comparison sort only for keys that tie there.
+
+  2023 day 14 (text rows, `pivot`, `spell`, `split`): 0.64 s to 0.33 s, Python
+  0.23 s. 2023 day 8 (115k lines through `snare`, a Text-keyed Web): 0.33 s to
+  0.26 s, Python 0.21 s. What is left of the gap is a 32-byte header per slice
+  and Text hashing on lookup; neither is per character any more. The advice to
+  read a grid with `pattern` still holds, since that has no slices at all.
+
+- [x] **A Twine braid seed in a non-tail position was copied once per call.**
+  `tiltcol g c is span 0 h | braid step (g, 0) | (former)` copied g into the
+  seed `(g, 0)` every time tiltcol was called, once per column: 1.3 s where
+  the loop written by hand takes 0.2 s. The consume proof now follows a
+  parameter into one slot of a Twine literal seed and back out through the
+  projection (`(former)`, or `((a, _) gives a)`), so long as the other slot
+  never mentions it, the step threads that slot (the same proof a pair
+  accumulator already had), and the Thread reads it only in a `span` or
+  `under` bound, which is worked out before the first step. Named and lifted
+  `channel` steps are read as the lambda the loop inlines. The repro now runs
+  in 0.16 s.
+
+- [x] **`flow f s | dupe` kept every turn's storage.** Finding a cycle held
+  each intermediate value a step built (every fires row, pivot column and
+  spelled row of every spin in 2023 day 14: 560 MB, about 0.5 s of it in the
+  kernel). `dupe`'s table of seen states is now copied out with the flow's
+  value when the region is due, and everything else the turns built goes:
+  14 MB, and 0.33 s down to 0.26 s.
+
+### Editor and AoC ideas
+
+Ideas from the nvim work. The first five are done (see weave.nvim/README.md);
+the rest are not started.
+
+- [x] **Example results as virtual text on save.** Each save compiles the
+  program once more and runs it on the saved examples, and puts each part's
+  verdict beside its answer on the real input (`= 1195  ex ✓`). A solved part
+  is also held to the answer that solved it (`★`, or `✗ solved with …`), from
+  the "Your puzzle answer was" lines the saved problem now keeps.
+- [x] **Part 2 arrives by itself.** A right answer refetches `problem.md`,
+  saves part two's example and answer, and scrolls an open split to it.
+- [x] **Errors where they happen.** Compile errors (when no LSP is attached) and
+  the runtime error a run stopped on are diagnostics after each save, and
+  `:make` fills the quickfix list from `weave check`.
+- [x] **`:AocDay`** starts a day: folder, template with the input read and both
+  parts stubbed, input and problem fetched; `next`/`prev`/`5 2019`.
+- [x] **An unlock countdown.** `:AocDay` on a day not out yet waits and fetches
+  it a couple of seconds after it opens; `require("weave").status()` counts
+  down in the statusline.
+- [ ] **The `-why` report in the quickfix list**, one entry per copy, so the
+  lines that cost a copy can be walked with `:cnext`.
+- [ ] **An AoC cookbook page**: the shapes that keep coming back (grids with
+  `pattern` and `spread`, `earths` for every number on a line, cycle
+  detection for "after a billion steps", `remember` for memoised counts,
+  Heartstone for the day the answer will not fit), each as a short runnable
+  program.
+- [x] **`weave doc` on `K`**, LSP or not: `weave doc <word>` draws a card for
+  any verb, keyword, hole or type — type, a short runnable example, the puzzle
+  shapes it is for — and `K` puts it in a window below; `:WeaveDocToggle`
+  (`<localleader>k`, beside `K`) shows or hides it. Every example (about 260, in
+  internal/docs/examples.txt) is compiled and checked by a test, and the
+  language server's hover carries the same example. Keywords had no hover at
+  all before.
+- [x] **Verbs by kind of puzzle, in the editor**: `weave doc` alone, and
+  `:WeaveDoc`, lay docs/puzzles.md out as a cheat sheet; `<CR>` on a verb
+  opens its card, `<BS>` comes back.
+- [x] **The reference called `where` the particle for `sift`**, which it gave
+  up for clause guards; the card now says what it does.

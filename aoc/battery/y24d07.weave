@@ -1,0 +1,31 @@
+# 2024 day 7: Bridge Repair. Work backwards from the target: the last number
+# was added, multiplied or stuck on the end.
+
+# Undoing a concatenation: does the target end in the digits of x?
+unglue t x is
+  weave digits is air x
+  weave text is air t
+  pick (and (ends digits text) (gt (len digits) (len text)))
+    (Held (earth (take (sub (len text) (len digits)) text) else 0))
+    Stilled
+
+fits cat t [x] is eq x t
+fits cat t [x ..rest] is
+  or (and (gte x t) (fits cat (sub t x) rest))
+    (or (and (divby x t) (fits cat (div t x) rest))
+      (and cat
+        (ward (unglue t x)
+          (Held u  gives fits cat u rest)
+          (Stilled gives Shadow))))
+fits _ _ [] is Shadow
+
+equation line is
+  weave nums is earths line
+  (first nums else 0, nums through drop 1 through unwind)
+
+equations is Source through lines through cull empty as equation
+
+total cat is
+  equations through sift (fits cat former latter) as (former) through sum
+
+[total Shadow, total Light] as air through join "\n"

@@ -128,6 +128,12 @@ type Decl struct {
 	// definition rather than of one clause. ExpandGlimpses rewrites it away
 	// before the checker sees it.
 	Glimpse bool
+	// InPlace records that the definition was written `inplace name ... is
+	// ...`: it is a loop whose collections must be written in place, and the
+	// compiler refuses it — with the reason `weave build -why` would give —
+	// where any would be copied instead. Like the other two markers it belongs
+	// to the definition, not to one clause.
+	InPlace bool
 	// Pat is set when the definition takes its value apart rather than naming
 	// it: `(width, height) is dimsOf Source`. Name is then a name no source can
 	// spell, holding the value itself, and ExpandPatterns turns the definition
@@ -188,7 +194,10 @@ type Expr interface {
 // IntLit is an Earth literal.
 type IntLit struct {
 	Value int64
-	P     token.Pos
+	// Big holds the digits of a literal too long for an Earth, which can only
+	// be a Heartstone. Value is 0 then.
+	Big string
+	P   token.Pos
 }
 
 // FloatLit is a Water literal.
@@ -448,9 +457,24 @@ func (*Let) exprNode()       {}
 func (*Ward) exprNode()      {}
 func (*ThreadLit) exprNode() {}
 func (*TwineLit) exprNode()  {}
-func (*WebLit) exprNode()    {}
-func (*Hole) exprNode()      {}
-func (*Bad) exprNode()       {}
+
+// NamedArg is `(name is value)` written as an argument of a constructor whose
+// fields have names: `Cpu (pc is 0) (regs is web [])` gives every field by
+// name, in any order. The checker turns the application into the positional
+// one before anything else looks (check/named.go); only the formatter and the
+// parser ever see this node.
+type NamedArg struct {
+	Name  string
+	NameP token.Pos
+	Value Expr
+	P     token.Pos
+}
+
+func (e *NamedArg) Pos() token.Pos { return e.P }
+func (*NamedArg) exprNode()        {}
+func (*WebLit) exprNode()          {}
+func (*Hole) exprNode()            {}
+func (*Bad) exprNode()             {}
 
 // ------------------------------------------------------------------ patterns
 
@@ -536,8 +560,23 @@ func (*PChar) patternNode()       {}
 func (*PText) patternNode()       {}
 func (*PCtor) patternNode()       {}
 func (*PTwine) patternNode()      {}
-func (*PThread) patternNode()     {}
-func (*PBad) patternNode()        {}
+
+func (*PThread) patternNode() {}
+func (*PBad) patternNode()    {}
+
+// PNamed is `(name is pattern)` inside a constructor pattern: `Cpu (pc is p)`
+// takes apart only the fields it names and matches the rest whatever they
+// are. Like NamedArg it is turned into the positional pattern before the
+// checker reads it.
+type PNamed struct {
+	Name  string
+	NameP token.Pos
+	Pat   Pattern
+	P     token.Pos
+}
+
+func (p *PNamed) Pos() token.Pos { return p.P }
+func (*PNamed) patternNode()     {}
 
 // --------------------------------------------------------------------- types
 
@@ -639,6 +678,10 @@ func dump(sb *strings.Builder, n Node, depth int) {
 		dump(sb, n.Body, depth+1)
 		line(")")
 	case *IntLit:
+		if n.Big != "" {
+			line("%s", n.Big)
+			break
+		}
 		line("%d", n.Value)
 	case *FloatLit:
 		line("%s", strconv.FormatFloat(n.Value, 'g', -1, 64))
@@ -859,6 +902,55 @@ func FreeVars(e Expr, bound map[string]bool, out map[string]bool) {
 			FreeVars(p.Key, bound, out)
 			FreeVars(p.Val, bound, out)
 		}
+
+	case *NamedArg:
+		FreeVars(e.Value, bound, out)
+	}
+}
+
+// Inspect calls f for e and every expression inside it, outermost first,
+// descending into an expression's children only while f answers true. It
+// knows nothing about scope: a question about names wants FreeVars.
+func Inspect(e Expr, f func(Expr) bool) {
+	if e == nil || !f(e) {
+		return
+	}
+	switch e := e.(type) {
+	case *App:
+		Inspect(e.Fn, f)
+		for _, a := range e.Args {
+			Inspect(a, f)
+		}
+	case *Lambda:
+		Inspect(e.Body, f)
+	case *Let:
+		for _, b := range e.Binds {
+			Inspect(b.Value, f)
+		}
+		Inspect(e.Body, f)
+	case *Ward:
+		Inspect(e.Subject, f)
+		for _, arm := range e.Arms {
+			if arm.Guard != nil {
+				Inspect(arm.Guard, f)
+			}
+			Inspect(arm.Body, f)
+		}
+	case *ThreadLit:
+		for _, el := range e.Elems {
+			Inspect(el, f)
+		}
+	case *TwineLit:
+		for _, el := range e.Elems {
+			Inspect(el, f)
+		}
+	case *WebLit:
+		for _, p := range e.Pairs {
+			Inspect(p.Key, f)
+			Inspect(p.Val, f)
+		}
+	case *NamedArg:
+		Inspect(e.Value, f)
 	}
 }
 
@@ -943,6 +1035,8 @@ func Holes(e Expr) HoleUse {
 			es = append(es, arm.Body)
 		}
 		return holesIn(es)
+	case *NamedArg:
+		return Holes(e.Value)
 	}
 	return HoleUse{}
 }
@@ -983,6 +1077,8 @@ func FillHoles(e Expr) Expr {
 		for _, arm := range e.Arms {
 			arm.Body = FillHoles(arm.Body)
 		}
+	case *NamedArg:
+		e.Value = FillHoles(e.Value)
 	}
 	return e
 }
@@ -1029,6 +1125,8 @@ func FindHoles(e Expr, out *[]*Hole) {
 		for _, arm := range e.Arms {
 			FindHoles(arm.Body, out)
 		}
+	case *NamedArg:
+		FindHoles(e.Value, out)
 	}
 }
 
@@ -1052,6 +1150,8 @@ func BindPatternVars(p Pattern, into map[string]bool) {
 		if p.Rest != nil {
 			BindPatternVars(p.Rest, into)
 		}
+	case *PNamed:
+		BindPatternVars(p.Pat, into)
 	}
 }
 

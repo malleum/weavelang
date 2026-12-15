@@ -29,6 +29,7 @@ every bare expression is printed**, in order. There is no `main` and no `print`.
 ```weave
 # A definition is quiet; a bare expression is printed.
 length is 6
+
 height is 7
 
 mul length height
@@ -120,7 +121,7 @@ fact n is mul n (fact (sub n 1))
 label n where gt 100 n is "big"
 label _ is "small"
 
-[air (surface 3 4), air (fact 5), label 500, label 5] | join " "
+[air (surface 3 4), air (fact 5), label 500, label 5] through join " "
 ```
 
 ```
@@ -159,9 +160,11 @@ The hole words, all claimed by the nearest enclosing brackets:
 | `fore` / `mid` / `aft` | the three parts of a triple argument |
 
 ```weave
-[(1, 5), (3, 2)] | bend (add former latter) | air
-[(1, 2, 3), (4, 5, 6)] | bend (mul fore aft) | air
-[1 2 3 4] | braid (add this that) 0
+[(1, 5) (3, 2)] as (add former latter) through air
+
+[(1, 2, 3) (4, 5, 6)] as (mul fore aft) through air
+
+[1 2 3 4] through braid (add this that) 0
 ```
 
 ```
@@ -181,12 +184,12 @@ the `_` belongs to the inner `(mod _ 3)`. Pipe instead: `(mod _ 3 | eq 0)`.
 ```weave
 describe h is
   ward h
-    Held 0 : "zero"
-    Held n where gt 0 n : "positive"
-    Held _ : "negative"
-    Stilled : "nothing"
+    Held 0 gives "zero"
+    Held n where gt 0 n gives "positive"
+    Held _  gives "negative"
+    Stilled gives "nothing"
 
-[describe (Held 0), describe (Held 3), describe (first [])] | join " "
+[describe (Held 0), describe (Held 3), describe (first [])] through join " "
 ```
 
 ```
@@ -209,7 +212,7 @@ average xs is
   weave n is len kept
   pick (eq 0 n) 0 (div (sum kept) n)
 
-average [4 0 8 (neg 1)]
+average [4, 0, 8, neg 1]
 ```
 
 ```
@@ -226,7 +229,7 @@ Shape is Circle Water | Rect Water Water
 surface (Circle r) is mul pi (mul r r)
 surface (Rect w h) is mul w h
 
-[Rect 2.0 3.0, Circle 1.0] | bend surface | air
+[Rect 2.0 3.0, Circle 1.0] as surface through air
 ```
 
 ```
@@ -242,9 +245,9 @@ and `mend` and `twist` change it, as they change a position in a Thread:
 ```weave
 Box is Box (width Earth) (label Air)
 
-b is Box 3 "crate" | twist width (mul 2) | mend label "big crate"
+b is Box 3 "crate" through twist width (mul 2) through mend label "big crate"
 
-[air (width b), label b] | join " "
+[air (width b), label b] through join " "
 ```
 
 ```
@@ -261,7 +264,7 @@ many times round it goes — carry the answer in an accumulator:
 total 0 acc is acc
 total n acc is total (sub n 1) (add acc n)
 
-total 10000000 0
+total 10_000_000 0
 ```
 
 ```
@@ -293,10 +296,11 @@ ways 80
 `Source` is the whole of standard input, as text. A typical Advent of Code file:
 
 ```weave-part
-nums is Source | lines | bend earth | heal
+nums is Source through lines as earth through heal
 
-nums | sum
-nums | sift (gt 100) | len
+nums through sum
+
+nums through sift (gt 100) through len
 ```
 
 `weave run day1.weave < input.txt` runs it.
@@ -416,6 +420,8 @@ table). It is the only module.
 | `flow f seed` | The endless Thread `seed, f seed, f (f seed), …`. Something must stop it: `take`, `seek`, `nth`, `takewhile` and friends. | `flow (mul 2) 1 \| take 5` | `[1 2 4 8 16]` |
 | `wheel xs` | `xs` over and over, endlessly. | `wheel [1 2 3] \| take 7` | `[1 2 3 1 2 3 1]` |
 | `settle f x` | Apply `f` again and again until the value stops changing, and answer that value. | `settle (n : pick (gt 1 n) (div n 2) n) 100` | `1` |
+| `leap n f x` | `f` applied `n` times, for any `n`: once a state repeats, the rest is a cycle and the answer is read off it. | `leap 1_000_000_000 (turn 1) [1 2 3]` | `[2 3 1]` |
+| `churn step x` | Step a state until the step answers `Gentled answer`; `Woven next` goes on. | `churn (n : pick (gte 10 n) (Gentled n) (Woven (inc n))) 0` | `10` |
 | `primes` | The endless Thread of primes 2, 3, 5, 7, … — stop it with `take`, `takewhile`, `nth` and so on. | `primes \| take 5` | `[2 3 5 7 11]` |
 
 ### Taking part of a Thread
@@ -481,7 +487,7 @@ table). It is the only module.
 | `cross xs ys` | Cartesian product: every `(x, y)`. | `cross [1 2] [10 20]` | `[(1, 10) (1, 20) (2, 10) (2, 20)]` |
 | `combos n xs` | Every way to choose `n` elements, keeping their order. | `combos 2 [1 2 3]` | `[[1 2] [1 3] [2 3]]` |
 | `choices xss` | Every way to take one element from each Thread, the first varying slowest. | `choices [[1 2] [3 4]]` | `[[1 3] [1 4] [2 3] [2 4]]` |
-| `perms xs` | Every ordering (permutation) of `xs`. | `perms [1 2 3] \| len` | `6` |
+| `perms xs` | Every ordering (permutation) of `xs`, in the order `itertools.permutations` gives them. | `perms [1 2 3] \| len` | `6` |
 | `chunk n xs` | Split into consecutive runs of `n` (the last may be shorter). | `chunk 2 [1 2 3 4 5]` | `[[1 2] [3 4] [5]]` |
 | `windows n xs` | Every overlapping run of `n` consecutive elements (sliding window). | `windows 2 [1 2 3 4]` | `[[1 2] [2 3] [3 4]]` |
 | `strands key xs` | Group *adjacent* elements that have the same `key` into runs. | `strands (x : x) [1 1 2 2 2 1]` | `[[1 1] [2 2 2] [1]]` |
@@ -520,6 +526,7 @@ table). It is the only module.
 | `carve seps text` | Split on *any* of the characters in `seps`, dropping empty pieces. | `carve "[], " "[1,2] [3]"` | `["1" "2" "3"]` |
 | `fires text` | The characters of some text, as a Thread of Fire. | `fires "abc"` | `[a b c]` |
 | `spell cs` | The other way: a Thread of Fire back into text. | `spell ['h' 'i']` | `hi` |
+| `hex bytes` | Each element as two lower-case hex digits, the way a hash is written. | `hex [64 7 255]` | `4007ff` |
 | `join sep xs` | Join pieces of text with `sep` between them. | `join "-" ["a" "b" "c"]` | `a-b-c` |
 
 ### Text: numbers in and out
@@ -533,6 +540,7 @@ table). It is the only module.
 | `water text` | Read text as one decimal number, as a `Hold`. | `water "2.5"` | `Held 2.5` |
 | `fire text` | The single character of a one-character text, as a `Hold`. | `fire "x"` | `Held x` |
 | `air x` | Turn any value into text — how it would print. | `air [1 2]` | `[1 2]` |
+| `peek x` | `x` unchanged, after printing it to standard error: a look inside a running loop. | `peek 5 \| inc` | `6` |
 | `base b n` | Write `n` in base `b` (2 to 36). | `base 2 11` | `1011` |
 | `unbase b text` | Read text written in base `b`, as a `Hold`. | `unbase 16 "ff"` | `Held 255` |
 | `md5 text` | The MD5 hash of the text, as 32 lower-case hex digits. | `md5 "abc"` | `900150983cd24fb0d6963f7d28e17f72` |
@@ -653,7 +661,10 @@ table). It is the only module.
 | `shift d k` | Move knot `k` by the step `d` (vector addition). | `shift (knot 0 1) (knot 2 2)` | `knot 2 3` |
 | `kscale n k` | Multiply both parts of a knot by `n` — turn a direction into a distance. | `kscale 3 (knot 0 1)` | `knot 0 3` |
 | `mdist a b` | Manhattan distance between two knots. | `mdist (knot 0 0) (knot 2 3)` | `5` |
+| `hexdist a b` | Steps between two cells of a hex grid, the knots read as axial coordinates. | `hexdist (knot 0 0) (knot (neg 2) 3)` | `3` |
+| `hexnear k` | The six neighbours of a hex cell, in axial coordinates. | `hexnear (knot 0 0) \| len` | `6` |
 | `cast g k d` | The knots along a ray from `k` in direction `d`, not counting `k`, up to the edge. | `cast (pattern "abc\ndef") (knot 0 0) (knot 0 1)` | `[(knot 0 1) (knot 0 2)]` |
+| `spread walk g k` | Breadth-first distances from `k` over the grid: each cell's step count, `-1` where it cannot be reached. A step between two cells is allowed when `walk` gives Light for their values. Much faster than `reach` over knots. | `spread (a b : neq b '#') (pattern "..#\n...") (knot 0 0) \| cells` | `[0 1 -1 1 2 3]` |
 
 ### Grids: transforming and measuring
 
@@ -680,6 +691,8 @@ table). It is the only module.
 | `mod a b` | Remainder, with the sign of `b` — so `mod x n` is always in `0..n-1` for positive `n`, even when `x` is negative. `mod x 0` is 0. | `mod (neg 7) 3` | `2` |
 | `pow base exp` | `base` to the power `exp`. | `pow 2 10` | `1024` |
 | `modpow base exp m` | `base^exp mod m`, fast, without overflowing. | `modpow 3 200 1000` | `1` |
+| `mulmod a b m` | `a × b mod m`, without overflowing however big `a` and `b` are. | `mulmod 4_000_000_000 4_000_000_000 1_000_000_007` | `784` |
+| `brink test lo hi` | The smallest `n` from `lo` to `hi` that `test` answers Light to, found by halving. `test` must answer Shadow and then Light, never back. | `brink (b gives gt 1000 (mul b b)) 0 1_000_000` | `Held 32` |
 | `abs x` | Absolute value. | `abs (neg 5)` | `5` |
 | `neg x` | Negate. There are no negative literals: write `neg 5`, not `-5`. | `neg 5` | `-5` |
 | `inc x` | `x + 1`. | `inc 4` | `5` |
@@ -705,12 +718,27 @@ table). It is the only module.
 | `crt pairs` | Chinese remainder theorem: the smallest number with each `(remainder, modulus)`, and the combined modulus, as a `Hold`. | `crt [(2, 3), (3, 5)]` | `Held (8, 15)` |
 | `solve m` | Whole-number solutions of a linear system given as an augmented matrix (a grid). `Woven` with the unique solution, `Gentled` when there are many. | `solve (weft 0 [[1 1 5] [1 (neg 1) 1]])` | `Woven [3 2]` |
 
+### Big integers (Heartstone)
+
+An Earth stops the program when an answer will not fit in 64 bits. A
+`Heartstone` is a whole number of any size. Every arithmetic verb takes one
+(`add`, `mul`, `pow`, `sum`, `mod`, `gcd` and the rest), and a literal too long
+for an Earth is a Heartstone by itself.
+
+| Verb | What it does | Example | Gives |
+|---|---|---|---|
+| `hearten n` | An Earth as a Heartstone. | `pow (hearten 2) 70` | `1180591620717411303424` |
+| `earthen h` | A Heartstone as an Earth, as a `Hold`: `Stilled` when it is too large for one. | `earthen (hearten 42)` | `Held 42` |
+| `heartstone text` | The whole number the text spells, of any length, as a `Hold`. A sign in front is allowed. | `heartstone "123456789012345678901234"` | `Held 123456789012345678901234` |
+| `heartdigits h` | The decimal digits, most significant first, sign dropped. | `heartdigits (hearten 1203)` | `[1 2 0 3]` |
+| `heartbits h` | The binary digits, most significant first, sign dropped. | `heartbits (hearten 6)` | `[1 1 0]` |
+
 ### Decimals (Water)
 
 | Verb | What it does | Example | Gives |
 |---|---|---|---|
 | `sqrt x` | Square root, as a Water. | `sqrt 16` | `4.0` |
-| `cbrt x` | Cube root, as a Water. | `cbrt 27` | `3.0000000000000004` |
+| `cbrt x` | Cube root, as a Water; exact for a perfect cube. | `cbrt 27` | `3.0` |
 | `sin x` | Sine of `x` radians, as a Water. | `sin 0` | `0.0` |
 | `cos x` | Cosine of `x` radians. | `cos 0` | `1.0` |
 | `tan x` | Tangent of `x` radians. | `tan 0` | `0.0` |
@@ -735,6 +763,7 @@ table). It is the only module.
 | `bor a b` | Bitwise OR. | `bor 12 10` | `14` |
 | `bxor a b` | Bitwise XOR. | `bxor 12 10` | `6` |
 | `bnot x` | Bitwise NOT. | `bnot 0` | `-1` |
+| `popcount n` | How many bits of `n` are 1. | `popcount 13` | `3` |
 | `shl n x` | Shift `x` left by `n` bits. Note the order: the amount comes first. | `shl 4 1` | `16` |
 | `shr n x` | Shift `x` right by `n` bits. | `shr 2 16` | `4` |
 
@@ -786,7 +815,7 @@ table). It is the only module.
 | `foretell step guess start done` | A* search: like `waygate`, guided by `guess`, an estimate of the remaining cost that must never be too high. Gives `(cost, path)`. | `foretell (n : pick (gte 4 n) [] [(1, add n 1)]) (n : sub 3 n) 0 (eq 3)` | `Held (3, [0 1 2 3])` |
 | `reach step start` | Every node reachable from `start` (including it), as a set. `step n` gives the neighbours of `n`. | `reach (n : pick (gte 3 n) [] [(add n 1)]) 0` | `{0 1 2 3}` |
 | `clumps step nodes` | Connected components: `nodes` split into groups that can reach one another. | `clumps (n : [(pick (even n) (sub n 1) (add n 1))]) [1 2 3 4]` | `[[1 2] [3 4]]` |
-| `unsnarl step nodes` | Topological sort: `nodes` ordered so every edge points forwards, or `Stilled` if there is a cycle. | `unsnarl (n : pick (lt 3 n) [(add n 1)] []) [3 1 2]` | `Held [1 2 3]` |
+| `unsnarl step nodes` | Topological sort: `nodes` ordered so every edge points forwards, taking the smallest ready node first, or `Stilled` if there is a cycle. | `unsnarl (n : pick (lt 3 n) [(add n 1)] []) [3 1 2]` | `Held [1 2 3]` |
 
 ### Union-find (Link)
 

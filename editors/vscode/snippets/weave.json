@@ -1,0 +1,171 @@
+{
+  "Advent of Code day": {
+    "prefix": "day",
+    "description": "A day's program: the input read, then one answer per part. The first bare line is part one, the second part two.",
+    "body": [
+      "${1:rows} is Source through lines",
+      "",
+      "${2:$1 through len}",
+      "",
+      "${0:$1 through len}"
+    ]
+  },
+  "Numbers, one per line": {
+    "prefix": "numbers",
+    "description": "Read the input as one whole number per line.",
+    "body": [
+      "${1:nums} is Source through lines as earth as otherwise 0"
+    ]
+  },
+  "Every number in the input": {
+    "prefix": "earths",
+    "description": "Every whole number in the input, wherever it is, minus signs included.",
+    "body": [
+      "${1:nums} is Source through earths"
+    ]
+  },
+  "Lines": {
+    "prefix": "lines",
+    "description": "Read the input as a Thread of lines.",
+    "body": [
+      "${1:rows} is Source through lines"
+    ]
+  },
+  "Blocks separated by blank lines": {
+    "prefix": "blocks",
+    "description": "Read paragraphs separated by blank lines, each as its numbers.",
+    "body": [
+      "${1:groups} is Source through blocks as (lines this as earth as otherwise 0)"
+    ]
+  },
+  "A grid": {
+    "prefix": "grid",
+    "description": "Read the input as a 2-D grid (a Pattern) and find a square in it.",
+    "body": [
+      "${1:g} is Source through pattern",
+      "",
+      "${2:start} is sited $1 '${3:S}' else knot 0 0"
+    ]
+  },
+  "Function": {
+    "prefix": "fn",
+    "description": "A function: its name, its parameters, `is`, and what it gives.",
+    "body": [
+      "${1:name} ${2:x} is ${0:$2}"
+    ]
+  },
+  "Signature": {
+    "prefix": "sig",
+    "description": "A type signature for the definition below it.",
+    "body": [
+      "${1:name} :: ${2:Earth} -> ${3:Earth}"
+    ]
+  },
+  "Clauses": {
+    "prefix": "clauses",
+    "description": "A function written as clauses, tried top to bottom.",
+    "body": [
+      "${1:steps} 0 is ${2:0}",
+      "$1 ${3:n} where ${4:even $3} is ${5:$1 (div $3 2)}",
+      "$1 $3 is ${0:$1 (sub $3 1)}"
+    ]
+  },
+  "ward": {
+    "prefix": "ward",
+    "description": "Match on patterns. Every case has to be covered; the compiler says which is missing.",
+    "body": [
+      "ward ${1:h}",
+      "  Held ${2:x} gives ${3:$2}",
+      "  Stilled gives ${0:0}"
+    ]
+  },
+  "ward with guards": {
+    "prefix": "wardwhere",
+    "description": "Match with `where` guards: the first arm whose pattern matches and whose guard holds wins.",
+    "body": [
+      "ward ${1:n}",
+      "  ${2:x} where ${3:gt 100 $2} gives ${4:\"big\"}",
+      "  _ gives ${0:\"small\"}"
+    ]
+  },
+  "glimpse": {
+    "prefix": "glimpse",
+    "description": "A match that covers only the cases you care about. It answers a Hold: Held what an arm gave, Stilled for a case no arm covers; read it with `else`.",
+    "body": [
+      "glimpse ${1:h} (${2:Held 0} gives ${0:\"zero\"})"
+    ]
+  },
+  "Local name": {
+    "prefix": "weave",
+    "description": "`weave` names a value inside a definition; the last line is the answer.",
+    "body": [
+      "weave ${1:name} is ${2:1}",
+      "${0:$1}"
+    ]
+  },
+  "Local function": {
+    "prefix": "channel",
+    "description": "`channel` names a function inside a definition. It may call itself.",
+    "body": [
+      "channel ${1:go} ${2:x} is ${3:$2}",
+      "${0:$1 1}"
+    ]
+  },
+  "Type": {
+    "prefix": "type",
+    "description": "A type with several shapes (an enum, a tagged union).",
+    "body": [
+      "${1:Op} is ${2:Add Earth} | ${3:Jmp Earth} | ${0:Halt}"
+    ]
+  },
+  "Record": {
+    "prefix": "record",
+    "description": "A record with named fields, and one built. `pos r` reads a field; `twist pos inc r` changes one in a copy.",
+    "body": [
+      "${1:State} is $1 (${2:pos} ${3:Earth}) (${4:seen} ${5:(Circle Earth)})",
+      "",
+      "${6:start} is $1 ($2 is ${7:0}) ($4 is ${8:circle []})"
+    ]
+  },
+  "Shortest path": {
+    "prefix": "skim",
+    "description": "Shortest distances over a grid with `skim` (Dijkstra; BFS when every step costs 1).",
+    "body": [
+      "${1:g} is Source through pattern",
+      "",
+      "open k is cell $1 k else '#' through neq '#'",
+      "",
+      "step k is around4 $1 k through sift open as (1, this)",
+      "",
+      "${2:start} is sited $1 '${3:S}' else knot 0 0",
+      "${4:goal} is sited $1 '${5:E}' else knot 0 0",
+      "",
+      "get (skim step $2) $4 else neg 1"
+    ]
+  },
+  "Loop until done": {
+    "prefix": "churn",
+    "description": "Run a step until it says stop: `Woven next` to go on, `Gentled answer` to finish.",
+    "body": [
+      "${1:step} ${2:n} where ${3:gt 100 $2} is Gentled $2",
+      "$1 $2 is Woven (${4:mul 2 $2})",
+      "",
+      "churn $1 ${0:1}"
+    ]
+  },
+  "A billion steps": {
+    "prefix": "leap",
+    "description": "Apply a step n times, for any n: the first repeated state makes the rest a cycle.",
+    "body": [
+      "leap ${1:1_000_000_000} ${2:step} ${0:start}"
+    ]
+  },
+  "Memoised function": {
+    "prefix": "remember",
+    "description": "`remember` keeps every answer the function has given, for recursions that ask the same thing twice.",
+    "body": [
+      "remember ${1:ways} 0 is ${2:1}",
+      "$1 ${3:n} is ${0:add ($1 (sub $3 1)) 0}"
+    ]
+  }
+}

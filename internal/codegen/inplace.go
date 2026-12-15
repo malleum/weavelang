@@ -225,11 +225,11 @@ func (g *gen) slotIsSingleThreaded(members []*ast.Decl, byName map[string]int, i
 			// read like any other, and handing it to something that keeps it
 			// fails the proof exactly as it would in the body.
 			if cl.Guard != nil && !v.walk(cl.Guard, false) {
-				g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+				g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", shown(d), p.Name)
 				return false
 			}
 			if !v.walk(cl.Body, true) {
-				g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+				g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", shown(d), p.Name)
 				return false
 			}
 			updated = updated || v.updated
@@ -303,11 +303,11 @@ func (g *gen) paramIsSingleThreaded(d *ast.Decl, i int, con string) bool {
 		}
 		v := &visitor{g: g, con: con, name: p.Name, self: d.Name, index: i, arity: d.Arity(), kind: kind, twineAt: -1}
 		if cl.Guard != nil && !v.walk(cl.Guard, false) {
-			g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+			g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", shown(d), p.Name)
 			return false
 		}
 		if !v.walk(cl.Body, true) {
-			g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", d.Name, p.Name)
+			g.whyCopied(v, "`%s` copies `%s` on every turn instead of writing through it", shown(d), p.Name)
 			return false
 		}
 		updated = updated || v.updated
@@ -365,6 +365,10 @@ type visitor struct {
 	// twineAt is the slot the collection occupies when the accumulator is a
 	// Twine of state, or -1 when the accumulator is the collection itself.
 	twineAt int
+	// gentledEscapes records that a `Gentled` answer handed the collection out,
+	// which obliges the loop to disown it at the end even when it was lent the
+	// collection by an enclosing loop rather than given it.
+	gentledEscapes bool
 	// unchangedOnly asks tailArgStaysPut a narrower question: whether every
 	// tail call hands the parameter back as it is, not merely updated.
 	unchangedOnly bool
@@ -501,7 +505,15 @@ func (v *visitor) walk(e ast.Expr, tail bool) bool {
 		// be. The other slots are evaluated after that one, so they may not
 		// mention it: they would see a write that has not happened.
 		if v.fold && tail && v.twineAt >= 0 && v.twineAt < len(e.Elems) {
-			if v.isUpdateOf(e.Elems[v.twineAt]) {
+			// The collection handed back as it came, `(acc, add r 1)` in the
+			// arm that found nothing to change, is as safe as a bare
+			// accumulator returned from its own step: it is the one reference,
+			// leaving by the door it came in.
+			passed := false
+			if pv, isVar := e.Elems[v.twineAt].(*ast.Var); isVar && pv.Name == v.name {
+				passed = true
+			}
+			if passed || v.isUpdateOf(e.Elems[v.twineAt]) {
 				for i, el := range e.Elems {
 					if i == v.twineAt {
 						continue
@@ -509,10 +521,12 @@ func (v *visitor) walk(e ast.Expr, tail bool) bool {
 					free := map[string]bool{}
 					ast.FreeVars(el, map[string]bool{}, free)
 					if free[v.name] {
-						return false
+						return v.refuse(el.Pos(), "`%s` is read here, after its own slot of the state has been written", v.name)
 					}
 				}
-				v.updated = true
+				if !passed {
+					v.updated = true
+				}
 				return true
 			}
 		}
@@ -657,6 +671,10 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 		v.updated = true
 		return true
 	}
+	if v.fold && tail && v.isProjectedFoldOf(e) {
+		v.updated = true
+		return true
+	}
 
 	// A `gentle` step answers `Woven acc` to carry on and `Gentled x` to stop.
 	// The Woven payload is the accumulator the next turn will see, so it is
@@ -669,7 +687,21 @@ func (v *visitor) walkApp(e *ast.App, tail bool) bool {
 			case "Woven":
 				return v.walk(e.Args[0], true)
 			case "Gentled":
-				return v.walk(e.Args[0], false)
+				// The answer may be the collection itself — `Gentled m`, the
+				// state as it stands when the loop is done, which is how a
+				// `churn` hands back what it built. That is an escape like a
+				// bare mention in tail position, and it is made safe the same
+				// way: the loop disowns its accumulator when it ends, and the
+				// answer is that same object. See gentledEscapes.
+				if !v.walkEscaping(e.Args[0]) {
+					return false
+				}
+				free := map[string]bool{}
+				ast.FreeVars(e.Args[0], map[string]bool{}, free)
+				if free[v.name] {
+					v.gentledEscapes = true
+				}
+				return true
 			}
 		}
 	}
@@ -1003,6 +1035,69 @@ func (v *visitor) isUpdateVerbOf(e ast.Expr) bool {
 // isFoldOf reports whether e is a fold seeded with the traced collection whose
 // own accumulator is single-threaded in turn.
 func (v *visitor) isFoldOf(e ast.Expr) bool {
+	at, ok := v.foldOf(e)
+	return ok && at < 0
+}
+
+// isProjectedFoldOf reports whether e takes the traced collection back out of
+// a fold whose accumulator is a Twine of state with the collection in one half:
+//
+//	tiltcol g c is span 0 (rows g | sub 1) | braid step (g, 0) | former
+//
+// The Twine is built for the seed and taken apart again at the end, so the
+// collection inside it has one reference all the way through, exactly as a
+// bare accumulator would. Refusing it cost a copy of the whole grid on every
+// call: 1.8 s against 0.21 s for the same loop written by hand.
+func (v *visitor) isProjectedFoldOf(e *ast.App) bool {
+	if len(e.Args) != 1 || v.g == nil {
+		return false
+	}
+	want := v.projection(e.Fn)
+	if want < 0 {
+		return false
+	}
+	inner := e.Args[0]
+	if in, ok := v.rescuedFold(inner); ok {
+		inner = in
+	}
+	app, isApp := inner.(*ast.App)
+	if !isApp || len(app.Args) != 3 {
+		return false
+	}
+	if tw, isTwine := app.Args[1].(*ast.TwineLit); !isTwine || len(tw.Elems) != 2 {
+		return false
+	}
+	at, ok := v.foldOf(e.Args[0])
+	return ok && at == want
+}
+
+// projection reports which slot of a pair fn hands back: a lambda taking the
+// pair apart and answering one of its names, which is what `| (former)` and
+// `| ((a, _) gives a)` both are. -1 for anything else.
+func (v *visitor) projection(fn ast.Expr) int {
+	switch fn := fn.(type) {
+	case *ast.Lambda:
+		if len(fn.Params) != 1 {
+			return -1
+		}
+		tw, isTwine := fn.Params[0].(*ast.PTwine)
+		body, isVar := fn.Body.(*ast.Var)
+		if !isTwine || !isVar || len(tw.Elems) != 2 {
+			return -1
+		}
+		for i, el := range tw.Elems {
+			if pv, isName := el.(*ast.PVar); isName && pv.Name == body.Name {
+				return i
+			}
+		}
+	}
+	return -1
+}
+
+// foldOf reports whether e is a fold seeded with the traced collection, either
+// bare or as one slot of a Twine literal, whose step keeps it single-threaded.
+// at is the slot, or -1 for a bare seed.
+func (v *visitor) foldOf(e ast.Expr) (int, bool) {
 	// A `Weaving` unwrapped back to the accumulator. `gentle` answers
 	// `Weaving b c` where `braid` answers `b`, so a gentle can only *be* the
 	// tail expression of a fold whose accumulator is itself a Weaving — which
@@ -1014,7 +1109,7 @@ func (v *visitor) isFoldOf(e ast.Expr) bool {
 
 	app, ok := e.(*ast.App)
 	if !ok || len(app.Args) != 3 {
-		return false
+		return -1, false
 	}
 	callee, ok := app.Fn.(*ast.Var)
 	// `gentle` is `braid` that may stop, and its accumulator is threaded the
@@ -1023,20 +1118,128 @@ func (v *visitor) isFoldOf(e ast.Expr) bool {
 	// reads the payload as escaping, so a collection handed out there fails the
 	// proof exactly as it should.
 	if !ok || (callee.Name != "braid" && callee.Name != "gentle") {
-		return false
+		return -1, false
 	}
-	seed, ok := app.Args[1].(*ast.Var)
-	if !ok || seed.Name != v.name {
-		return false
+	at := -1
+	switch seed := app.Args[1].(type) {
+	case *ast.Var:
+		if seed.Name != v.name {
+			return -1, false
+		}
+	case *ast.TwineLit:
+		// The collection in one slot and nothing else mentioning it: the
+		// other slots are built beside it, and a read there would be a second
+		// reference into the state the loop is about to write through.
+		for i, el := range seed.Elems {
+			if pv, isVar := el.(*ast.Var); isVar && pv.Name == v.name && at < 0 {
+				at = i
+				continue
+			}
+			free := map[string]bool{}
+			ast.FreeVars(el, map[string]bool{}, free)
+			if free[v.name] {
+				return -1, false
+			}
+		}
+		if at < 0 || callee.Name != "braid" {
+			return -1, false
+		}
+	default:
+		return -1, false
 	}
-	// Neither the step function nor the Thread may mention it again.
+	// The step function may not mention it again.
 	free := map[string]bool{}
 	ast.FreeVars(app.Args[0], map[string]bool{}, free)
-	ast.FreeVars(app.Args[2], map[string]bool{}, free)
 	if free[v.name] {
+		return -1, false
+	}
+	// Nor may the Thread, unless it only reads it before the loop starts.
+	free = map[string]bool{}
+	ast.FreeVars(app.Args[2], map[string]bool{}, free)
+	if free[v.name] && !v.readBeforeTheLoop(app.Args[2]) {
+		return -1, false
+	}
+	if v.g == nil {
+		return -1, false
+	}
+	step := app.Args[0]
+	if lam, ok := v.g.stepLambda(step); ok {
+		step = lam
+	}
+	if at < 0 {
+		return -1, foldBodyIsSingleThreaded(v.g, v.con, step, v.kind)
+	}
+	_, slot, ok := v.g.foldOwned(step, app.Args[1])
+	return at, ok && slot == at
+}
+
+// readBeforeTheLoop reports whether a fold's Thread reads the traced collection
+// only in what is worked out before the first step: the bounds of a `span` or
+// an `under`, which the loop evaluates once, up front. `span 0 (rows g | sub
+// 1)` asks the grid its size and is done with it. Anything else — a stage that
+// runs per element, a lambda — would read the collection between writes.
+func (v *visitor) readBeforeTheLoop(src ast.Expr) bool {
+	app, isApp := src.(*ast.App)
+	if !isApp {
 		return false
 	}
-	return foldBodyIsSingleThreaded(v.g, v.con, app.Args[0], v.kind)
+	callee, isVar := app.Fn.(*ast.Var)
+	if !isVar || v.g == nil || v.g.defined(callee.Name) {
+		return false
+	}
+	if !(callee.Name == "span" && len(app.Args) == 2) && !(callee.Name == "under" && len(app.Args) == 1) {
+		return false
+	}
+	for _, a := range app.Args {
+		lambdas := false
+		ast.Inspect(a, func(e ast.Expr) bool {
+			if _, isLam := e.(*ast.Lambda); isLam {
+				lambdas = true
+			}
+			return !lambdas
+		})
+		if lambdas || !v.walk(a, false) {
+			return false
+		}
+	}
+	return true
+}
+
+// stepLambda reads a fold's step, named or given its leading arguments, as the
+// lambda the fused loop will inline — the same reading codegen's lambdaForm
+// makes, so the proof is run over the body that is actually emitted. A lifted
+// `channel` arrives here as `tiltcol_step c`, its captures passed in front.
+func (g *gen) stepLambda(fn ast.Expr) (*ast.Lambda, bool) {
+	var lead []ast.Expr
+	if app, isApp := fn.(*ast.App); isApp {
+		lead, fn = app.Args, app.Fn
+	}
+	v, isVar := fn.(*ast.Var)
+	if !isVar {
+		return nil, false
+	}
+	argc := len(lead) + 2
+	if arity, isTop := g.topFns[v.Name]; !isTop || arity != argc || g.memoed[v.Name] {
+		return nil, false
+	}
+	d := g.byName[v.Name]
+	if d == nil || len(d.Clauses) != 1 || len(d.Clauses[0].Params) != argc || d.Clauses[0].Guard != nil {
+		return nil, false
+	}
+	for i, p := range d.Clauses[0].Params {
+		if !g.irrefutable(p) {
+			return nil, false
+		}
+		if _, isName := p.(*ast.PVar); i < len(lead) && !isName {
+			return nil, false
+		}
+	}
+	free := map[string]bool{}
+	ast.FreeVars(d.Clauses[0].Body, map[string]bool{}, free)
+	if free[v.Name] {
+		return nil, false
+	}
+	return &ast.Lambda{Params: d.Clauses[0].Params[len(lead):], Body: d.Clauses[0].Body, P: d.NamePos}, true
 }
 
 // rescuedFold unwraps `rescue d w`, however it is spelled, to the `w` inside —
@@ -1096,6 +1299,7 @@ func foldBodyIsSingleThreaded(g *gen, con string, fn ast.Expr, kind ownable) boo
 		g.whyCopied(inner, "this fold copies `%s` on every step instead of writing through it", acc.Name)
 		return false
 	}
+	g.foldEscapes = g.foldEscapes || inner.gentledEscapes
 	return inner.updated
 }
 
@@ -1278,6 +1482,7 @@ func foldComponentIsSingleThreaded(g *gen, con string, kind ownable, name string
 		g.whyCopied(v, "this fold copies `%s` on every step instead of writing through it", name)
 		return false
 	}
+	g.foldEscapes = g.foldEscapes || v.gentledEscapes
 	return v.updated
 }
 

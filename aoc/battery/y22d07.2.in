@@ -1,0 +1,183 @@
+$ cd /
+$ ls
+dir d776x00
+dir d911x01
+dir d430x02
+$ cd d776x00
+$ ls
+dir d988x10
+dir d523x11
+213302 f0.txt
+160023 f1.txt
+250874 f2.txt
+$ cd d988x10
+$ ls
+dir d597x20
+dir d913x21
+265601 f0.txt
+$ cd d597x20
+$ ls
+dir d288x30
+50718 f0.txt
+$ cd d288x30
+$ ls
+dir d931x40
+dir d545x41
+78050 f0.txt
+163606 f1.txt
+52780 f2.txt
+39662 f3.txt
+174118 f4.txt
+$ cd d931x40
+$ ls
+dir d573x50
+dir d103x51
+dir d362x52
+166778 f0.txt
+108205 f1.txt
+290681 f2.txt
+$ cd d573x50
+$ ls
+274339 f0.txt
+137572 f1.txt
+33652 f2.txt
+$ cd ..
+$ cd d103x51
+$ ls
+$ cd ..
+$ cd d362x52
+$ ls
+1599 f0.txt
+259776 f1.txt
+175658 f2.txt
+128879 f3.txt
+171500 f4.txt
+$ cd ..
+$ cd ..
+$ cd d545x41
+$ ls
+298539 f0.txt
+$ cd ..
+$ cd ..
+$ cd ..
+$ cd d913x21
+$ ls
+dir d244x30
+285683 f0.txt
+$ cd d244x30
+$ ls
+dir d93x40
+dir d82x41
+dir d327x42
+257527 f0.txt
+58177 f1.txt
+159044 f2.txt
+290022 f3.txt
+$ cd d93x40
+$ ls
+dir d723x50
+dir d127x51
+175457 f0.txt
+284264 f1.txt
+107536 f2.txt
+287906 f3.txt
+$ cd d723x50
+$ ls
+49041 f0.txt
+202799 f1.txt
+167223 f2.txt
+$ cd ..
+$ cd d127x51
+$ ls
+97400 f0.txt
+100295 f1.txt
+$ cd ..
+$ cd ..
+$ cd d82x41
+$ ls
+dir d33x50
+137344 f0.txt
+250839 f1.txt
+37220 f2.txt
+48093 f3.txt
+$ cd d33x50
+$ ls
+21259 f0.txt
+$ cd ..
+$ cd ..
+$ cd d327x42
+$ ls
+284430 f0.txt
+206151 f1.txt
+276027 f2.txt
+145511 f3.txt
+274568 f4.txt
+$ cd ..
+$ cd ..
+$ cd ..
+$ cd ..
+$ cd d523x11
+$ ls
+dir d869x20
+220898 f0.txt
+$ cd d869x20
+$ ls
+dir d461x30
+dir d504x31
+188363 f0.txt
+44187 f1.txt
+171039 f2.txt
+61476 f3.txt
+256036 f4.txt
+$ cd d461x30
+$ ls
+dir d865x40
+dir d194x41
+9498 f0.txt
+$ cd d865x40
+$ ls
+dir d119x50
+dir d722x51
+196066 f0.txt
+$ cd d119x50
+$ ls
+224415 f0.txt
+33606 f1.txt
+$ cd ..
+$ cd d722x51
+$ ls
+115700 f0.txt
+$ cd ..
+$ cd ..
+$ cd d194x41
+$ ls
+281073 f0.txt
+39795 f1.txt
+14996 f2.txt
+66244 f3.txt
+$ cd ..
+$ cd ..
+$ cd d504x31
+$ ls
+dir d620x40
+63754 f0.txt
+206106 f1.txt
+48989 f2.txt
+195059 f3.txt
+$ cd d620x40
+$ ls
+$ cd ..
+$ cd ..
+$ cd ..
+$ cd ..
+$ cd ..
+$ cd d911x01
+$ ls
+97978 f0.txt
+$ cd ..
+$ cd d430x02
+$ ls
+111402 f0.txt
+33026 f1.txt
+12944 f2.txt
+$ cd ..

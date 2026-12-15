@@ -1,0 +1,36 @@
+# 2023 day 8: Haunted Wasteland. Left and right through a network, and every
+# ghost at once by the least common multiple of their cycles.
+
+sections is Source through blocks
+
+instructions is sections through first else "" through fires
+
+network is
+  sections
+    through second
+    else ""
+    through lines
+    through glean (snare "(\\w+) = \\((\\w+), (\\w+)\\)" this)
+    as ((a, b, c) gives (a, (b, c)))
+    through web
+
+move node turn is
+  ward get network node
+    Held (l, r) gives pick (eq 'R' turn) r l
+    Stilled     gives node
+
+# The nodes visited after each move; the first that is done is one move more
+# than its position.
+steps node done is
+  instructions
+    through wheel
+    through scan move node
+    through seekidx done
+    else 0
+    through inc
+
+ghosts is network through keys through sift (ends "A")
+
+[steps "AAA" (eq "ZZZ"), ghosts as (steps this (ends "Z")) through braid lcm 1]
+  as air
+  through join "\n"

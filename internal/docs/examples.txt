@@ -1,0 +1,1126 @@
+Short examples for `weave doc` and the editor's docs window.
+
+Each block starts with `@` and the names it is for. Inside one, the lines up to
+a line starting `=>` are one example: the last of them is the expression, the
+lines before it are definitions it needs, and what follows `=>` is what the
+expression prints through `air`. A test compiles every example into one
+program and checks every answer, so none of these can quietly stop being true.
+A definition's name has to be unique across the whole file for the same
+reason.
+
+Everything above the first `@` is this note.
+
+@ is
+double x is mul x 2
+double 21
+=> 42
+
+@ weave into
+weave sq is mul 7 7 into add sq 1
+=> 50
+
+@ channel
+countdown n is
+  channel go k acc is pick (eq k 0) acc (go (dec k) (weld [k] acc))
+  go n []
+countdown 3
+=> [3 2 1]
+
+@ ward
+score c is ward c (Light gives 1) (Shadow gives 0)
+[score Light, score Shadow]
+=> [1 0]
+
+@ glimpse
+Colour is Red | Green | Blue
+cname c is glimpse c (Red gives "red") (Green gives "green")
+[cname Red else "?", cname Blue else "?"]
+=> ["red" "?"]
+
+@ remember
+remember fibo n where lt 2 n is n
+fibo n is add (fibo (sub n 1)) (fibo (sub n 2))
+fibo 80
+=> 23416728348467685
+
+@ inplace
+inplace squares i xs where eq i (len xs) is xs
+squares i xs is squares (inc i) (mend i (mul i i) xs)
+squares 0 (copies 4 0)
+=> [0 1 4 9]
+
+@ gives :
+[1 2 3] as (n gives mul n n)
+=> [1 4 9]
+
+@ through |
+"a b c" through words through len
+=> 3
+[3 1 2] | sort | first
+=> Held 1
+
+@ where
+trend n where gt 0 n is "up"
+trend n where lt 0 n is "down"
+trend n is "flat"
+[trend 3, trend (neg 3), trend 0]
+=> ["up" "down" "flat"]
+
+@ as
+[1 2 3] as inc
+=> [2 3 4]
+[1 2 3] as mul _ 10
+=> [10 20 30]
+
+@ else
+first [] else 0
+=> 0
+cell (pattern "ab\ncd") (knot 9 9) else '.'
+=> .
+
+@ failing
+Gentled "bad" failing "fine"
+=> bad
+
+@ _ this
+[1 2 3] as (sub _ 1)
+=> [0 1 2]
+[1 2 3] as (sub this 1)
+=> [0 1 2]
+
+@ that
+[1 2 3 4] through braid (add this that) 0
+=> 10
+
+@ former latter
+[(1, 2) (3, 4)] as (mul former latter)
+=> [2 12]
+
+@ fore mid aft
+[(1, 2, 3)] as (add fore aft)
+=> [4]
+[(1, 2, 3)] as (mul mid 10)
+=> [20]
+
+@ ..
+firstrest xs is ward xs ([x ..rest] gives (x, len rest)) ([] gives (0, 0))
+firstrest [5 6 7]
+=> (5, 2)
+
+@ ::
+halve :: Earth -> Earth
+halve n is div n 2
+halve 9
+=> 4
+
+@ Hold Held Stilled
+[Held 3, Stilled] as (h gives h else 0)
+=> [3 0]
+
+@ Weaving Woven Gentled
+[Woven 3, Gentled "no"] as woven
+=> [Light Shadow]
+
+@ knot Knot
+knot 2 3 through shift (knot 1 0)
+=> knot 3 3
+
+@ Thread
+[1 2 3] through weld [4]
+=> [1 2 3 4]
+[add 1 1, 2]
+=> [2 2]
+
+@ Twine
+weave (n, word) is (1, "one") into word
+=> one
+
+@ bend
+[1 2 3] through bend inc
+=> [2 3 4]
+
+@ sift
+[1 2 3 4 5] through sift even
+=> [2 4]
+
+@ cull
+[1 2 3 4 5] through cull even
+=> [1 3 5]
+
+@ braid
+[1 2 3 4] through braid add 0
+=> 10
+
+@ seek
+[3 8 12 5] through seek (gt 10)
+=> Held 12
+
+@ span
+span 3 6
+=> [3 4 5 6]
+
+@ under
+under 4
+=> [0 1 2 3]
+
+@ copies
+copies 3 'x'
+=> [x x x]
+
+@ repeat
+repeat 3 "ab"
+=> ababab
+
+@ flow
+flow (mul 2) 1 through take 5
+=> [1 2 4 8 16]
+
+@ settle
+settle (n gives pick (gt 10 n) (div n 2) n) 100
+=> 6
+
+@ leap
+leap 1_000_000_000 (n gives mod (add n 3) 7) 0
+=> 4
+
+@ churn
+collatzsteps n is churn ((k, s) gives pick (eq k 1) (Gentled s) (Woven (pick (even k) (div k 2) (add (mul 3 k) 1), inc s))) (n, 0)
+collatzsteps 27
+=> 111
+
+@ len
+len [4 5 6]
+=> 3
+len "hello"
+=> 5
+
+@ empty
+empty []
+=> Light
+
+@ same strands
+[1 1 2 3 3 3] through strands same
+=> [[1 1] [2] [3 3 3]]
+
+@ count
+[1 2 3 4 5] through count odd
+=> 3
+
+@ sum
+sum [1 2 3]
+=> 6
+
+@ prod
+prod [2 3 4]
+=> 24
+
+@ sums
+sums [1 2 3 4]
+=> [1 3 6 10]
+
+@ prods
+prods [1 2 3 4]
+=> [1 2 6 24]
+
+@ take
+take 2 [5 6 7]
+=> [5 6]
+
+@ drop
+drop 2 [5 6 7]
+=> [7]
+
+@ takewhile
+[1 2 5 1] through takewhile (lt 3)
+=> [1 2]
+
+@ dropwhile
+[1 2 5 1] through dropwhile (lt 3)
+=> [5 1]
+
+@ bond
+bond [1 2] "ab"
+=> [(1, a) (2, b)]
+
+@ meld
+meld add [1 2 3] [10 20 30]
+=> [11 22 33]
+
+@ weld
+[1 2] through weld [3 4]
+=> [1 2 3 4]
+
+@ turn
+turn 1 [1 2 3 4]
+=> [2 3 4 1]
+
+@ wrap
+wrap 5 [10 20 30]
+=> Held 30
+
+@ wind
+wind 4 0 [1 2 3]
+=> [1 0 3]
+
+@ mend
+mend 1 9 [1 2 3]
+=> [1 9 3]
+
+@ twist
+twist 1 (mul 10) [1 2 3]
+=> [1 20 3]
+
+@ tuck
+tuck 1 9 [1 2 3]
+=> [1 9 2 3]
+
+@ pluck
+pluck 0 [1 2 3]
+=> [2 3]
+
+@ sever
+sever 2 [1 2 3 4 5]
+=> ([1 2], [3 4 5])
+
+@ plait
+plait [1 2 3] [10 20 30]
+=> [1 10 2 20 3 30]
+
+@ sort
+sort [3 1 2]
+=> [1 2 3]
+
+@ sortby
+["ccc" "a" "bb"] through sortby len
+=> ["a" "bb" "ccc"]
+
+@ all
+[2 4 6] through all even
+=> Light
+
+@ any
+[1 3 4] through any even
+=> Light
+
+@ none
+[1 3 5] through none even
+=> Light
+
+@ first
+first [7 8 9]
+=> Held 7
+
+@ second
+second [7 8 9]
+=> Held 8
+
+@ last
+last [7 8 9]
+=> Held 9
+
+@ unwind
+unwind [1 2 3]
+=> [3 2 1]
+unwind "abc"
+=> cba
+
+@ unravel
+unravel [[1 2] [3] [4 5]]
+=> [1 2 3 4 5]
+
+@ uniq
+uniq [3 1 3 2 1]
+=> [3 1 2]
+
+@ isuniq
+isuniq [1 2 3]
+=> Light
+
+@ enum
+enum "ab"
+=> [(0, a) (1, b)]
+
+@ scan
+scan add 0 [1 2 3]
+=> [1 3 6]
+
+@ priors
+priors add 0 [1 2 3]
+=> [0 1 3 6]
+
+@ gentle
+gentle (acc x gives pick (gt 5 (add acc x)) (Gentled acc) (Woven (add acc x))) 0 [1 2 3 4]
+=> Gentled 3
+
+@ dupe
+flow (n gives mod (mul n 2) 7) 1 through dupe
+=> Held (3, 0, 1)
+
+@ high
+high [3 9 2]
+=> Held 9
+
+@ low
+low [3 9 2]
+=> Held 2
+
+@ highidx
+highidx [3 9 2]
+=> Held 1
+
+@ lowidx
+lowidx [3 9 2]
+=> Held 2
+
+@ seekidx
+[3 8 12 5] through seekidx (gt 10)
+=> Held 2
+
+@ siftidx
+[1 2 3 4] through siftidx even
+=> [1 3]
+
+@ idx
+idx 'c' (fires "abc")
+=> Held 2
+
+@ idxs
+idxs 1 [1 2 1 3]
+=> [0 2]
+
+@ index
+index "abca"
+=> {a : 0  b : 1  c : 2}
+
+@ squeeze
+squeeze [10 20 30]
+=> [10 11 20 21 30]
+
+@ top
+top 2 [5 1 9 3]
+=> [9 5]
+
+@ bot
+bot 2 [5 1 9 3]
+=> [1 3]
+
+@ maxby
+["ccc" "a" "bb"] through maxby len
+=> Held "ccc"
+
+@ minby
+["ccc" "a" "bb"] through minby len
+=> Held "a"
+
+@ pairs
+pairs [1 2 3]
+=> [(1, 2) (2, 3)]
+
+@ couples
+couples [1 2 3]
+=> [(1, 2) (1, 3) (2, 3)]
+
+@ cross
+cross [1 2] ['a' 'b']
+=> [(1, a) (1, b) (2, a) (2, b)]
+
+@ combos
+combos 2 [1 2 3]
+=> [[1 2] [1 3] [2 3]]
+
+@ choices
+choices [[1 2] [3 4]]
+=> [[1 3] [1 4] [2 3] [2 4]]
+
+@ perms
+perms [1 2 3] through len
+=> 6
+
+@ heal
+heal [Held 1, Stilled, Held 3]
+=> [1 3]
+
+@ spill
+[1 2 3] through spill (n gives copies n n)
+=> [1 2 2 3 3 3]
+
+@ chunk
+chunk 2 [1 2 3 4 5]
+=> [[1 2] [3 4] [5]]
+
+@ windows
+windows 2 [1 2 3]
+=> [[1 2] [2 3]]
+
+@ cleave
+[1 0 2 3 0 4] through cleave (eq 0)
+=> [[1] [0 2 3] [0 4]]
+
+@ pivot
+pivot [[1 2 3] [4 5 6]]
+=> [[1 4] [2 5] [3 6]]
+
+@ group
+["apple" "avocado" "banana"] through group first
+=> {Held a : ["apple" "avocado"]  Held b : ["banana"]}
+
+@ bidx
+bidx 7 [1 3 7 9]
+=> Held 2
+
+@ bisect
+bisect 5 [1 3 7 9]
+=> 2
+
+@ nth
+nth 1 [7 8 9]
+=> Held 8
+
+@ has
+has 3 [1 2 3]
+=> Light
+
+@ glean
+["1" "x" "3"] through glean earth
+=> [1 3]
+
+@ harvest
+["1" "x" "3"] through harvest earth
+=> Gentled "x"
+
+@ wheel
+wheel [1 2] through take 5
+=> [1 2 1 2 1]
+
+@ freq
+freq "abca"
+=> {a : 2  b : 1  c : 1}
+
+@ most
+freq "abca" through most
+=> Held a
+
+@ overlaps
+overlaps (1, 5) (4, 9)
+=> Light
+
+@ overlapping
+overlapping (1, 5) (4, 9)
+=> Held (4, 5)
+
+@ within
+within (1, 10) (3, 4)
+=> Light
+
+@ spanning
+spanning (1, 3) (6, 8)
+=> (1, 8)
+
+@ holding
+holding (1, 10) 7
+=> Light
+
+@ width
+width (3, 7)
+=> 5
+
+@ mesh
+mesh [(5, 8) (1, 3) (2, 4) (10, 12)]
+=> [(1, 8) (10, 12)]
+
+@ web
+web [("a", 1) ("b", 2)]
+=> {"a" : 1  "b" : 2}
+
+@ get
+get (web [("a", 1)]) "a"
+=> Held 1
+
+@ put
+put (web [("a", 1)]) "b" 2
+=> {"a" : 1  "b" : 2}
+
+@ tend
+fires "abca" through braid (w c gives tend w c 0 inc) (web [])
+=> {a : 2  b : 1  c : 1}
+
+@ known
+known (web [("a", 1)]) "a"
+=> Light
+
+@ forget
+forget (web [("a", 1) ("b", 2)]) "a"
+=> {"b" : 2}
+
+@ keys
+keys (web [("b", 2) ("a", 1)])
+=> ["a" "b"]
+
+@ vals
+vals (web [("b", 2) ("a", 1)])
+=> [1 2]
+
+@ items
+items (web [("b", 2) ("a", 1)])
+=> [("a", 1) ("b", 2)]
+
+@ merge
+merge (web [("a", 1)]) (web [("a", 9) ("b", 2)])
+=> {"a" : 9  "b" : 2}
+
+@ mapvals
+mapvals inc (web [("a", 1)])
+=> {"a" : 2}
+
+@ contains
+contains "ell" "hello"
+=> Light
+
+@ mark
+mark "l" "hello"
+=> Held 2
+
+@ marks
+marks "aa" "aaaa"
+=> [0 2]
+
+@ allmarks
+allmarks "aa" "aaaa"
+=> [0 1 2]
+
+@ like
+like "\\d+" "abc123"
+=> Light
+
+@ snare
+snare "(\\w+)=(\\d+)" "x=42"
+=> Held ("x", "42")
+
+@ snares
+snares "mul\\((\\d+),(\\d+)\\)" "mul(2,3)xmul(4,5)"
+=> [("2", "3") ("4", "5")]
+
+@ earths
+earths "x=3, y=-2"
+=> [3 -2]
+
+@ spans
+spans "2-4,6-8"
+=> [(2, 4) (6, 8)]
+
+@ waters
+waters "pi is 3.14, e is 2.72"
+=> [3.14 2.72]
+
+@ lines
+lines "a\nb\nc"
+=> ["a" "b" "c"]
+
+@ words
+words "  a  bc d "
+=> ["a" "bc" "d"]
+
+@ carve
+carve ",; " "a, b;c"
+=> ["a" "b" "c"]
+
+@ fires
+fires "abc"
+=> [a b c]
+
+@ spell
+spell ['h' 'i']
+=> hi
+
+@ hex
+hex [64 7 255]
+=> 4007ff
+
+@ blocks
+blocks "1\n2\n\n3"
+=> ["1\n2" "3"]
+
+@ split
+split "->" "a->b->c"
+=> ["a" "b" "c"]
+
+@ join
+join ", " ["a" "b"]
+=> a, b
+
+@ scour
+scour "  hi  "
+=> hi
+
+@ air
+air [1 2]
+=> [1 2]
+
+@ earth
+earth "42"
+=> Held 42
+
+@ water
+water "2.5"
+=> Held 2.5
+
+@ fire
+fire "x"
+=> Held x
+
+@ upper
+upper "abc"
+=> ABC
+
+@ lower
+lower "ABC"
+=> abc
+
+@ padl
+padl 5 '0' "42"
+=> 00042
+
+@ padr
+padr 5 '.' "ab"
+=> ab...
+
+@ starts
+starts "ab" "abc"
+=> Light
+
+@ ends
+ends "bc" "abc"
+=> Light
+
+@ cutstart
+cutstart "Game " "Game 12"
+=> 12
+
+@ cutend
+cutend ".txt" "in.txt"
+=> in
+
+@ replace
+replace "a" "o" "banana"
+=> bonono
+
+@ delve
+delve "#{} @ {},{}: {}x{}" "#1 @ 3,2: 5x4"
+=> Held ["1" "3" "2" "5" "4"]
+
+@ base
+base 2 5
+=> 101
+
+@ unbase
+unbase 16 "ff"
+=> Held 255
+
+@ md5
+md5 "abc"
+=> 900150983cd24fb0d6963f7d28e17f72
+
+@ otherwise
+otherwise 0 (first [])
+=> 0
+
+@ holds
+holds (first [1])
+=> Light
+
+@ woven
+woven (Woven 1)
+=> Light
+
+@ rescue
+rescue 0 (Gentled "oops")
+=> 0
+
+@ snag
+snag "fine" (Gentled "bad")
+=> bad
+
+@ pattern
+pattern "#.\n.#" through shape
+=> (2, 2)
+
+@ weft
+weft 0 [[1 2] [3]] through cells
+=> [1 2 3 0]
+
+@ warp
+warp (k gives add (row k) (col k)) 2 3 through cells
+=> [0 1 2 1 2 3]
+
+@ spin
+spin (pattern "ab\ncd")
+=> ca
+=> db
+
+@ mirror
+mirror (pattern "ab\ncd")
+=> ba
+=> dc
+
+@ cell
+cell (pattern "ab\ncd") (knot 1 0)
+=> Held c
+
+@ place
+place (pattern "ab\ncd") (knot 0 0) 'x'
+=> xb
+=> cd
+
+@ cellwise
+cellwise (c gives pick (eq c 'a') '#' c) (pattern "ab\ncd")
+=> #b
+=> cd
+
+@ knots
+knots (pattern "ab\ncd")
+=> [(knot 0 0) (knot 0 1) (knot 1 0) (knot 1 1)]
+
+@ tallies tallied
+tallied (tallies (weft 0 [[1 2] [3 4]])) (knot 0 0) (knot 1 1)
+=> 10
+
+@ cells
+cells (pattern "ab\ncd")
+=> [a b c d]
+
+@ sited
+sited (pattern "..\n.S") 'S'
+=> Held (knot 1 1)
+
+@ sites
+sites (pattern "#.\n.#") '#'
+=> [(knot 0 0) (knot 1 1)]
+
+@ rows
+rows (pattern "ab\ncd\nef")
+=> 3
+
+@ cols
+cols (pattern "ab\ncd\nef")
+=> 2
+
+@ shape
+shape (pattern "ab\ncd\nef")
+=> (3, 2)
+
+@ inb
+inb (pattern "ab\ncd") (knot 2 0)
+=> Shadow
+
+@ nb4
+nb4 (pattern "abc\ndef\nghi") (knot 1 1)
+=> [b h d f]
+
+@ nb8
+nb8 (pattern "abc\ndef\nghi") (knot 1 1) through len
+=> 8
+
+@ around4
+around4 (pattern "ab\ncd") (knot 0 0)
+=> [(knot 1 0) (knot 0 1)]
+
+@ around8
+around8 (pattern "ab\ncd") (knot 0 0) through len
+=> 3
+
+@ row col
+[row (knot 3 5), col (knot 3 5)]
+=> [3 5]
+
+@ dirs4
+dirs4
+=> [(knot -1 0) (knot 1 0) (knot 0 -1) (knot 0 1)]
+
+@ dirs8
+dirs8 through len
+=> 8
+
+@ mdist
+mdist (knot 0 0) (knot 3 (neg 4))
+=> 7
+
+@ shift
+shift (knot 0 1) (knot 2 2)
+=> knot 2 3
+
+@ kscale
+kscale 3 (knot 0 1)
+=> knot 0 3
+
+@ hexdist
+hexdist (knot 0 0) (knot 2 (neg 1))
+=> 2
+
+@ hexnear
+hexnear (knot 0 0) through len
+=> 6
+
+@ extent
+extent [knot 1 5, knot 3 2]
+=> Held (knot 1 2, knot 3 5)
+
+@ turns
+turns [knot 0 0, knot 0 1] through len
+=> 2
+
+@ spread
+spread (a b gives eq b '.') (pattern "..#\n...") (knot 0 0) through cells
+=> [0 1 -1 1 2 3]
+
+@ cast
+cast (pattern "abc\ndef") (knot 0 0) (knot 0 1)
+=> [(knot 0 1) (knot 0 2)]
+
+@ patches
+patches 2 (pattern "abc\ndef") through cells through len
+=> 2
+
+@ area
+area [knot 0 0, knot 0 4, knot 3 4, knot 3 0]
+=> 12
+
+@ enclose
+enclose [knot 0 0, knot 0 4, knot 3 4, knot 3 0]
+=> 6
+
+@ circle
+circle [3 1 3 2]
+=> {1 2 3}
+
+@ member
+member (circle [1 2]) 2
+=> Light
+
+@ insert
+insert (circle [1 2]) 5
+=> {1 2 5}
+
+@ remove
+remove (circle [1 2]) 1
+=> {2}
+
+@ members
+members (circle [3 1 2])
+=> [1 2 3]
+
+@ union
+union (circle [1 2]) (circle [2 3])
+=> {1 2 3}
+
+@ inter
+inter (circle [1 2]) (circle [2 3])
+=> {2}
+
+@ diff
+diff (circle [1 2]) (circle [2 3])
+=> {1}
+
+@ covers
+covers (circle [1 2 3]) (circle [2 3])
+=> Light
+
+@ taveren push pop
+drain q is ward (pop q) (Held (x, rest) gives weld (drain rest) [x]) (Stilled gives [])
+taveren [5 1 3] through push _ 0 through drain
+=> [0 1 3 5]
+
+@ skim
+skim (n gives pick (lt 3 n) [(1, inc n)] []) 0
+=> {0 : 0  1 : 1  2 : 2  3 : 3}
+
+@ reach
+reach (n gives pick (lt 4 n) [(inc n)] []) 0
+=> {0 1 2 3 4}
+
+@ waygate
+waygate (n gives [(1, inc n), (2, add n 3)]) 0 (eq 6)
+=> Held [0 3 6]
+
+@ foretell
+foretell (n gives [(1, inc n)]) (n gives sub 4 n) 0 (eq 4)
+=> Held (4, [0 1 2 3 4])
+
+@ clumps
+clumps (n gives ward n (1 gives [2]) (2 gives [1]) (11 gives [12]) (12 gives [11]) (_ gives [])) [1 2 11 12 3]
+=> [[1 2] [11 12] [3]]
+
+@ link bind bound
+bound (bind (link [1 2 3]) 1 3) 3 1
+=> Light
+
+@ clumped
+clumped (bind (link [1 2 3]) 1 3)
+=> [[1 3] [2]]
+
+@ unsnarl
+unsnarl (c gives ward c ('a' gives ['c']) ('b' gives ['a']) (_ gives [])) ['a' 'b' 'c']
+=> Held [b a c]
+
+@ add
+add 2 3
+=> 5
+
+@ sub
+sub 10 4
+=> 6
+
+@ mul
+mul 6 7
+=> 42
+
+@ div
+div 7 2
+=> 3
+
+@ mod
+mod (neg 7) 3
+=> 2
+
+@ gcd
+gcd 12 18
+=> 6
+
+@ lcm
+lcm 4 6
+=> 12
+
+@ solve
+solve (weft 0 [[1 1 10] [1 (neg 1) 2]])
+=> Woven [6 4]
+
+@ modpow
+modpow 2 100 1_000_000_007
+=> 976371285
+
+@ mulmod
+mulmod 1_000_000_000_000 1_000_000_000_000 1_000_000_007
+=> 49000000
+
+@ brink
+brink (n gives gt 1000 (mul n n)) 0 100
+=> Held 32
+
+@ minv
+minv 3 7
+=> Held 5
+
+@ crt
+crt [(2, 3) (3, 5) (2, 7)]
+=> Held (23, 105)
+
+@ isprime
+isprime 97
+=> Light
+
+@ primes
+primes through take 5
+=> [2 3 5 7 11]
+
+@ factors
+factors 12
+=> [2 2 3]
+
+@ divisors
+divisors 12
+=> [1 2 3 4 6 12]
+
+@ inc dec
+[inc 5, dec 5]
+=> [6 4]
+
+@ abs neg
+[abs (neg 3), neg 3]
+=> [3 -3]
+
+@ min max
+[min 3 8, max 3 8]
+=> [3 8]
+
+@ even odd
+[even 4, odd 4]
+=> [Light Shadow]
+
+@ divby
+[3 4 6 7 9] through sift (divby 3)
+=> [3 6 9]
+
+@ sign
+sign (neg 8)
+=> -1
+
+@ sqrt
+sqrt 16
+=> 4.0
+
+@ ceil floor round
+[ceil 2.5, floor 2.5, round 2.5]
+=> [3 2 3]
+
+@ clamp
+clamp 0 10 42
+=> 10
+
+@ pow
+pow 2 10
+=> 1024
+
+@ band bor bxor
+[band 12 10, bor 12 10, bxor 12 10]
+=> [8 14 6]
+
+@ shl shr
+[shl 3 1, shr 1 8]
+=> [8 4]
+
+@ popcount
+popcount 7
+=> 3
+
+@ hearten
+hearten 2 through pow _ 100
+=> 1267650600228229401496703205376
+
+@ heartstone
+heartstone "123456789012345678901234567890"
+=> Held 123456789012345678901234567890
+
+@ heartdigits
+heartdigits (hearten 307)
+=> [3 0 7]
+
+@ eq neq
+[eq 1 1, neq 1 1]
+=> [Light Shadow]
+
+@ lt
+[1 5 2 7] through sift (lt 3)
+=> [1 2]
+
+@ gt
+[1 5 2 7] through sift (gt 3)
+=> [5 7]
+
+@ and or not
+[and Light Shadow, or Light Shadow, not Light]
+=> [Shadow Light Shadow]
+
+@ pick
+pick (gt 3 5) "big" "small"
+=> big
+
+@ isdigit isalpha isspace
+[isdigit '7', isalpha '7', isspace ' ']
+=> [Light Shadow Light]
+
+@ ord spark
+[ord 'a', ord (spark 98)]
+=> [97 98]
+
+@ digit
+fires "4x2" through glean digit
+=> [4 2]

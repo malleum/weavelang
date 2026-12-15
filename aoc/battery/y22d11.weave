@@ -1,0 +1,49 @@
+# 2022 day 11: Monkey in the Middle. A monkey is a record, and a round is each
+# monkey in turn throwing everything it holds.
+
+Monkey is
+  Monkey (items Thread Earth) (op Air) (by Earth) (test Earth) (yes Earth) (no Earth) (seen Earth)
+
+monkey block is
+  weave ls is lines block
+  channel line n is nth n ls else ""
+  channel last_number n is earths (line n) through last else 0
+  Monkey (earths (line 1)) (split "= " (line 2) through last else "")
+    (last_number 2 through pick (contains "old * old" (line 2)) 0)
+    (last_number 3)
+    (last_number 4)
+    (last_number 5)
+    0
+
+monkeys is Source through blocks as monkey
+
+# What `op` makes of a worry level: `old * old`, `old * n` or `old + n`.
+worse m old where contains "* old" (op m) is mul old old
+worse m old where contains "*" (op m) is mul old (by m)
+worse m old is add old (by m)
+
+modulus is monkeys as test through prod
+
+# One monkey's turn, given everyone, as everyone after it.
+turn relief all i is
+  weave m is nth i all else Monkey [] "" 0 1 0 0 0
+  channel throw acc old is
+    weave fresh is pick relief (div (worse m old) 3) (mod (worse m old) modulus)
+    weave to is pick (divby (test m) fresh) (yes m) (no m)
+    twist to (twist items (weld [fresh])) acc
+  all
+    through mend
+      i
+      (m through mend items [] through twist seen (add (len (items m))))
+    through braid throw this (items m)
+
+round relief all is under (len all) through braid (turn relief) all
+
+business rounds relief is
+  under rounds
+    through braid (all _ gives round relief all) monkeys
+    as seen
+    through top 2
+    through prod
+
+[business 20 Light, business 10_000 Shadow] as air through join "\n"

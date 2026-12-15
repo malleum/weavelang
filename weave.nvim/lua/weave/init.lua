@@ -4,10 +4,20 @@
 --   :WeaveTraceOff     stop, and clear the ghost text
 --   :WeaveTraceToggle
 --
+--   :WeaveInput        which input is being read; `test` or `in` switches it
+--   :WeaveInputToggle  swap between the real input and the sample
+--   :WeaveDoc [word]   a word's card, or the puzzle cheat sheet
+--   :WeaveDocToggle    show or hide the docs window
+--   :WeaveVerbs        search the built-in verbs by name or by meaning
+--
 --   :AocInput          fetch the puzzle input beside this program
 --   :AocProblem        show the day's problem in a split
 --   :AocSubmit         submit the answer for the part the cursor is in
 --   :AocTime           how long until another answer may be sent
+--   :AocCheck          run the program on the example and compare
+--   :AocDay            open (or start) a day; waits for one not out yet
+--   :AocSample         save the example block under the cursor as the sample
+--   :AocExpect         set the answer an example should give
 --
 -- `weave lsp` provides diagnostics, hover, completion and formatting; this
 -- plugin can start it for you, or you can leave that to your own LSP
@@ -22,6 +32,39 @@ local calls = require("weave.calls")
 M.trace = trace
 M.calls = calls
 M.config = config
+
+--- input_kind is what the current buffer is being traced against — "in",
+--- "test", or a file's name — for a statusline that wants to say so.
+function M.input_kind()
+  return trace.input_kind(vim.fs.dirname(vim.api.nvim_buf_get_name(0)))
+end
+
+--- status is a short line for a statusline in an Advent of Code folder: the
+--- puzzle, its stars, the input being traced, and anything being waited for
+--- (`2025·3 ★☆ test · answer in 42s`, `2025·4 opens in 2h 13m`). Empty
+--- elsewhere, so it can sit in a statusline all year.
+---
+---   vim.o.statusline = "%f %{v:lua.require'weave'.status()}"
+function M.status()
+  local ok, line = pcall(function()
+    return require("weave.aoc").status()
+  end)
+  return ok and line or ""
+end
+
+local keymaps = require("weave.keys")
+
+--- set_keys puts the mappings the `keymaps` setting asks for on a buffer.
+---@param buf integer
+local function set_keys(buf)
+  local keys = keymaps.resolve(config.get().keymaps)
+  if not keys then
+    return
+  end
+  for lhs, command in pairs(keys) do
+    vim.keymap.set("n", lhs, "<cmd>" .. command .. "<cr>", { buffer = buf, desc = keymaps.label(command) })
+  end
+end
 
 --- start_lsp attaches the language server to a buffer.
 ---@param buf integer
@@ -44,6 +87,8 @@ function M.setup(opts)
   -- configuration which loads this module directly still gets the filetype.
   vim.filetype.add({ extension = { weave = "weave" } })
   vim.api.nvim_set_hl(0, "WeaveTrace", { link = "Comment", default = true })
+  vim.api.nvim_set_hl(0, "WeaveTraceOk", { link = "DiagnosticOk", default = true })
+  vim.api.nvim_set_hl(0, "WeaveTraceBad", { link = "DiagnosticError", default = true })
 
   local group = vim.api.nvim_create_augroup("weave.nvim", { clear = true })
 
@@ -66,6 +111,9 @@ function M.setup(opts)
       end
       if cfg.auto and vim.bo[args.buf].filetype == "weave" then
         trace.attach(args.buf)
+      end
+      if vim.bo[args.buf].filetype == "weave" then
+        set_keys(args.buf)
       end
     end,
   })

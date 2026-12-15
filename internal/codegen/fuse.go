@@ -228,6 +228,9 @@ type pipeline struct {
 	producer source
 	stages   []stage
 	consumer consumerKind
+	// whole is the expression the pipeline was recognised from, which is where
+	// the type of what it answers is recorded.
+	whole ast.Expr
 	// elem names the primitive the chain yields, when it is one, so that a
 	// summing consumer can fold with the typed operation.
 	elem string
@@ -245,6 +248,9 @@ type pipeline struct {
 	// bytes to the element rather than sixteen, and the tag written once into
 	// the header. Empty means the ordinary layout. See the note in weave.h.
 	pack string
+	// verbAt is where the terminal verb was written, which is where an Earth
+	// `sum` that overflows points.
+	verbAt token.Pos
 }
 
 // consumers maps a terminal verb to its kind and how many arguments it takes,
@@ -297,6 +303,7 @@ func (g *gen) tryFuse(b *body, e *ast.App, sc *scope) (string, bool) {
 		}
 		return "", false
 	}
+	p.whole = e
 	return g.emitFused(b, p, sc), true
 }
 
@@ -313,6 +320,7 @@ func (g *gen) recognise(e *ast.App, sc *scope) (pipeline, bool) {
 			// Thread. The rest of the consumers name Thread in their own
 			// signatures, so only this one has to be asked.
 			p.consumer = c.kind
+			p.verbAt = e.Fn.Pos()
 			switch c.kind {
 			case conCount, conSeek, conAny, conAll, conSeekIdx, conNone:
 				p.pred = e.Args[0]
@@ -411,11 +419,26 @@ func (g *gen) acceptEndless(e *ast.App, p pipeline) bool {
 	if p.producer.isSieve() {
 		verb = "primes"
 	}
-	g.bag.AddHint(e.Pos(),
-		"end the chain with something that stops: `take n` or `takewhile p`, "+
-			"or one of `seek`, `seekidx`, `first`, `second`, `nth`, `idx`, `has`, "+
-			"`any`, `all`, `none`, `dupe`, `gentle`",
-		"this pipeline would never finish: `%s` is endless", verb)
+	hint := "end the chain with something that stops: `take n` or `takewhile p`, " +
+		"or one of `seek`, `seekidx`, `first`, `second`, `nth`, `idx`, `has`, " +
+		"`any`, `all`, `none`, `dupe`, `gentle`"
+	// When a verb that wants the whole Thread sits between the endless one and
+	// whatever would have stopped it, the chain may well end in a stop — and
+	// the message has to name the verb in the way, or the hint reads as wrong.
+	if g.feeding != "" && g.feeding != verb {
+		if g.feeding == "priors" {
+			hint = "`scan` works through an endless Thread and `priors` cannot; `priors` is `scan` with the start " +
+				"in front, so use `scan` and count one more where it is the start you are counting from"
+		} else {
+			hint = fmt.Sprintf("`%s` needs the whole Thread before it answers; ", g.feeding) +
+				"only `bend`, `sift`, `cull`, `scan`, `take`, `drop`, `takewhile` and `dropwhile` work through an endless one, " +
+				"and the chain has to end in something that stops"
+		}
+		g.bag.AddHint(e.Pos(), hint,
+			"this pipeline would never finish: `%s` is endless, and `%s` waits for its end", verb, g.feeding)
+		return false
+	}
+	g.bag.AddHint(e.Pos(), hint, "this pipeline would never finish: `%s` is endless", verb)
 	return false
 }
 
@@ -693,9 +716,9 @@ func (g *gen) planCall(b *body, fn ast.Expr, argc int, sc *scope) callPlan {
 				// tag-dispatching verb once per element, which on a twenty
 				// million element chain is most of the running time.
 				if typed, ok := g.specialCname(v.Name, g.argumentType(v)); ok {
-					return callPlan{cname: typed}
+					return callPlan{cname: g.sited(typed, v.Name, v.Pos())}
 				}
-				return callPlan{cname: bi.cname}
+				return callPlan{cname: g.sited(bi.cname, v.Name, v.Pos())}
 			}
 		}
 	}
@@ -716,7 +739,7 @@ func (g *gen) planCall(b *body, fn ast.Expr, argc int, sc *scope) callPlan {
 					if typed, ok := g.specialiseCall(v.Name, app.Args); ok {
 						cname = typed
 					}
-					return callPlan{cname: cname, fixed: fixed}
+					return callPlan{cname: g.sited(cname, v.Name, v.Pos()), fixed: fixed}
 				}
 			}
 		}
@@ -745,10 +768,21 @@ func (g *gen) forceBeforeRegion(b *body, p pipeline, braidPlan callPlan, sc *sco
 		}
 	}
 	if braidPlan.lambda != nil {
-		reached = append(reached, g.topValuesReached(braidPlan.lambda.Body, g.bodyScope(braidPlan.lambda, sc))...)
+		// The lambda whole, not its body in the lambda's scope: a parameter
+		// taken apart — `step (path, sizes) line` — binds names the scope does
+		// not know yet, and one of them can be spelled like a top-level value.
+		// 2022 day 7's `sizes` was, and the value forced itself from inside its
+		// own definition until the stack ran out.
+		reached = append(reached, g.topValuesReached(braidPlan.lambda, sc)...)
 	}
 	seen := map[string]bool{}
 	for _, name := range reached {
+		// Nor is the value being defined ever forced from inside itself,
+		// whatever the analysis says reaches it: that is a recursion with no
+		// way out, where leaving it alone costs at most a value kept.
+		if name == g.buildingTop {
+			continue
+		}
 		if !seen[name] {
 			seen[name] = true
 			b.line("(void)%s();", g.cnames[name])
@@ -973,9 +1007,20 @@ func (g *gen) partialLambdaForm(b *body, fn ast.Expr, argc int, sc *scope) (*ast
 		return nil, false
 	}
 	fixed := map[string]string{}
+	body := whole.Body
 	for i, a := range app.Args {
 		switch p := whole.Params[i].(type) {
 		case *ast.PVar:
+			// A verb short of its arguments is said where the parameter is
+			// applied rather than built as a closure here: see substitute.go.
+			// Only when the whole body can take it, decided before anything
+			// is hoisted, so a body that cannot costs nothing.
+			if g.substituteFn(body, p.Name, &ast.App{Fn: &ast.Var{Name: " probe"}}) != nil {
+				if repl, ok := g.partialVerbArg(b, a, sc, fixed); ok {
+					body = g.substituteFn(body, p.Name, repl)
+					continue
+				}
+			}
 			fixed[p.Name] = g.hoist(b, g.expr(b, a, sc))
 		case *ast.PWild:
 			g.hoist(b, g.expr(b, a, sc))
@@ -983,7 +1028,7 @@ func (g *gen) partialLambdaForm(b *body, fn ast.Expr, argc int, sc *scope) (*ast
 			return nil, false
 		}
 	}
-	lam := &ast.Lambda{Params: whole.Params[len(app.Args):], Body: whole.Body, P: whole.P}
+	lam := &ast.Lambda{Params: whole.Params[len(app.Args):], Body: body, P: whole.P}
 	g.markNamed(lam)
 	if g.prebound == nil {
 		g.prebound = map[*ast.Lambda]map[string]string{}
@@ -1146,6 +1191,23 @@ func pairKept(p pipeline, plans, whilePlans []callPlan, braidPlan callPlan) bool
 
 // emitFused writes the loop and returns the C expression holding its result.
 func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
+	var leave flowLeave
+	out := g.emitFusedLoop(b, p, sc, &leave)
+	if leave.evac == "" {
+		return out
+	}
+	// A flow that evacuated has its answer copied out of the staging blocks,
+	// which are then freed. See w_evac_leave in the runtime.
+	return g.hoist(b, fmt.Sprintf("w_evac_leave(&%s, %s, %s)", leave.evac, leave.mark, out))
+}
+
+// flowLeave names the mark and the evacuation of a fused flow that carries its
+// seed out of a region, for emitFused to close once the loop's answer is known.
+type flowLeave struct {
+	mark, evac string
+}
+
+func (g *gen) emitFusedLoop(b *body, p pipeline, sc *scope, leave *flowLeave) string {
 	// Everything that must happen once goes before the loop, in this order:
 	// the stage functions, the consumer's function, then the source itself.
 	plans := make([]callPlan, len(p.stages))
@@ -1192,6 +1254,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	var gridPat, gridRow, gridCol, gridCols string
 	var ci, cj string
 	var flowPlan callPlan
+	// flowOwned is the flow's state when the loop writes through it; see
+	// flowOwnsSeed. flowOwnedAt is the half of a Twine state that is owned.
+	flowOwned, flowOwnedAt := "", -1
 	switch {
 	case p.producer.isGrid():
 		gridPat = g.hoist(b, g.expr(b, p.producer.gridPat, sc))
@@ -1256,6 +1321,14 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		b.line("Value %s = %s;", seed, g.expr(b, p.producer.flowSeed, sc))
 		stepFn = fmt.Sprintf("step%d", g.fresh())
 		b.line("bool %s = false;", stepFn)
+		flowOwned, flowOwnedAt = g.flowOwnsSeed(b, p, flowPlan, seed, sc)
+		if flowOwned != "" {
+			g.owned[seed] = true
+			defer delete(g.owned, seed)
+			if flowOwnedAt >= 0 {
+				defer func() { g.foldOwnedName, g.foldOwnedAt = "", -1 }()
+			}
+		}
 		g.regionForce = nil
 		if g.flowReleasable(p, braidPlan, sc) {
 			// The value a flow is on is the one thing that crosses its turns,
@@ -1267,6 +1340,7 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			b.line("WMark %s = w_mark();", flowMark)
 			b.line("WEvac %s;", flowEvac)
 			b.line("w_evac_init(&%s);", flowEvac)
+			leave.mark, leave.evac = flowMark, flowEvac
 		}
 	case p.producer.isSieve():
 		// The whole sieve is one struct in a local: a block of flags and the
@@ -1427,6 +1501,9 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	// or `Gentled answer` rather than the accumulator bare, and that the
 	// accumulator lives in its own variable because `res` holds the Weaving.
 	foldAcc, inherited, foldAt := "", false, -1
+	// escapes says a `Gentled` answer may be the accumulator itself, so it is
+	// disowned at the end even when an enclosing loop only lent it.
+	escapes := false
 	if p.consumer == conBraid || p.consumer == conGentle {
 		accVar := res
 		if p.consumer == conGentle {
@@ -1439,8 +1516,17 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		if braidPlan.lambda != nil {
 			step = braidPlan.lambda
 		}
+		if braidPlan.lambda == nil {
+			verb := "braid"
+			if p.consumer == conGentle {
+				verb = "gentle"
+			}
+			g.whyClosureStep(verb, p.braidFn, p.braidSeed)
+		}
+		g.foldEscapes = false
 		if name, at, ok := g.foldOwned(step, p.braidSeed); ok {
 			foldAcc = accVar
+			escapes = g.foldEscapes
 			// When the accumulator is a Twine of state, the thing to mark owned
 			// is the half that is a collection, which the step's own pattern
 			// binds. The inliner does the marking, since only it knows the C
@@ -1453,6 +1539,31 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			if v, isVar := p.braidSeed.(*ast.Var); isVar {
 				if cname, bound := sc.lookup(v.Name); bound && g.owned[cname] {
 					inherited = true
+				}
+			}
+			// A Twine of state built for the seed, `(g, 0)`, with an owned
+			// collection in the half the step threads: the Twine is new, so
+			// the collection inside it is still the one reference it was. See
+			// isProjectedFoldOf, which is what lets a consumed parameter get
+			// here.
+			if tw, isTwine := p.braidSeed.(*ast.TwineLit); isTwine && at >= 0 && at < len(tw.Elems) {
+				if v, isVar := tw.Elems[at].(*ast.Var); isVar {
+					if cname, bound := sc.lookup(v.Name); bound && g.owned[cname] {
+						inherited = true
+					}
+				}
+			}
+			// A seed this function was not handed outright is somebody
+			// else's, and so is any mark on it: the caller's loop may own the
+			// very collection this fold is about to update. The mark comes off
+			// before the first step, so that step copies. It is not put back —
+			// a fold has more ways out than a function has returns, and all an
+			// owner loses by it is one copy the next time it writes. See w_lend.
+			if !inherited && !g.yieldsOwned(p.braidSeed, sc) {
+				if at >= 0 {
+					b.line("(void)w_lend(w_twine_at(%s, %d));", accVar, at)
+				} else {
+					b.line("(void)w_lend(%s);", accVar)
 				}
 			}
 			g.owned[accVar] = true
@@ -1499,6 +1610,33 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	if g.turnReleasable(p, braidPlan, sc) {
 		g.forceBeforeRegion(b, p, braidPlan, sc, nil)
 		region = fmt.Sprintf("mk%d", g.fresh())
+	}
+	// An accumulator that is not a Power crosses every turn, so instead of
+	// handing a turn's storage back when it ends, the loop copies the
+	// accumulator out every so often and hands back everything else. See
+	// accReleasable.
+	accMark, accEvac := "", ""
+	if region == "" && flowMark == "" && g.accReleasableFresh(p, braidPlan, sc) {
+		g.forceBeforeRegion(b, p, braidPlan, sc, nil)
+		accMark = fmt.Sprintf("mk%d", g.fresh())
+		accEvac = fmt.Sprintf("ev%d", g.fresh())
+		b.line("WMark %s = w_mark();", accMark)
+		b.line("WEvac %s;", accEvac)
+		b.line("w_evac_init(&%s);", accEvac)
+		leave.mark, leave.evac = accMark, accEvac
+	}
+	evacAcc := func(vars ...string) {
+		if accEvac == "" {
+			return
+		}
+		b.open("if (w_evac_due(&%s)) {", accEvac)
+		b.line("w_evac_begin(&%s, %s);", accEvac, accMark)
+		for _, v := range vars {
+			b.line("%s = w_evac(&%s, %s);", v, accEvac, v)
+		}
+		b.line("w_release(%s);", accMark)
+		b.line("w_evac_end(&%s);", accEvac)
+		b.close("}")
 	}
 
 	i := fmt.Sprintf("i%d", g.fresh())
@@ -1591,6 +1729,12 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			b.open("if (w_evac_due(&%s)) {", flowEvac)
 			b.line("w_evac_begin(&%s, %s);", flowEvac, flowMark)
 			b.line("%s = w_evac(&%s, %s);", seed, flowEvac, seed)
+			if p.consumer == conDupe {
+				// Every state seen so far, which is the other thing that
+				// crosses a turn. Copied in the same pass as the seed, so the
+				// state it shares with the newest entry is copied once.
+				b.line("%s_seen = w_evac(&%s, %s_seen);", res, flowEvac, res)
+			}
 			b.line("w_release(%s);", flowMark)
 			b.line("w_evac_end(&%s);", flowEvac)
 			b.close("}")
@@ -1728,13 +1872,13 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 		}
 		b.line("%s[%s++] = %s;", out, k, elem())
 	case conSum, conProduct:
-		name := "add"
+		name, said := "add", "sum"
 		verb := "wp_add"
 		if p.consumer == conProduct {
-			name, verb = "mul", "wp_mul"
+			name, said, verb = "mul", "prod", "wp_mul"
 		}
 		if typed, ok := g.specialCname(name, p.elem); ok {
-			verb = typed
+			verb = g.sited(typed, said, p.verbAt)
 		}
 		ex := elem()
 		if p.elem == types.Earth {
@@ -1838,6 +1982,7 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			// unreachable the moment the line above has run.
 			b.line("w_release(%s);", region)
 		}
+		evacAcc(res)
 	case conGentle:
 		// A step written in the shapes weaving.go knows assigns the
 		// accumulator and the flag outright. Anything else builds a Weaving,
@@ -1867,6 +2012,7 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 			b.close("}")
 		}
 		b.line("if (%s_done) break;", res)
+		evacAcc(append([]string{res + "_acc"}, gentleParts...)...)
 	case conDupe:
 		ex := g.hoist(b, elem())
 		first := fmt.Sprintf("fd%d", g.fresh())
@@ -1886,6 +2032,16 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	}
 
 	b.close("}")
+
+	if flowOwned != "" {
+		// The state the flow wrote through is the element `nth` answers with,
+		// and whoever gets it is a second reader.
+		if flowOwnedAt >= 0 {
+			b.line("w_disown(w_twine_at(%s, %d));", seed, flowOwnedAt)
+		} else {
+			b.line("w_disown(%s);", seed)
+		}
+	}
 
 	if p.producer.isItems() {
 		// The two arrays w_web_entries filled belong to this loop and to
@@ -1925,7 +2081,7 @@ func (g *gen) emitFused(b *body, p pipeline, sc *scope) string {
 	case conHigh, conLow:
 		return fmt.Sprintf("(%s_started ? w_held(%s_best) : w_stilled())", res, res)
 	default:
-		if foldAcc != "" && !inherited {
+		if foldAcc != "" && (!inherited || escapes) {
 			// The accumulator leaves the loop, so whoever gets it is a second
 			// reader and it must stop being writable.
 			//

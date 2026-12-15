@@ -7,8 +7,8 @@
 //      ward arm's `:`, or the `ward` line itself. Everywhere else a deeper line
 //      *continues* the line above, so an application can span lines.
 //
-//   2. A line opening with `|`, `where`, `as` or `through` continues the line
-//      above too, so a long pipeline can breathe.
+//   2. A line opening with `|`, `as`, `through`, `else` or `failing` continues
+//      the line above too, so a long pipeline can breathe.
 //
 // The compiler's lexer decides (1) by remembering the last token of the
 // previous line. Here the grammar answers it directly: a block can start
@@ -59,26 +59,33 @@ static bool continues_line(TSLexer *lexer) {
   if (lexer->lookahead == '|') {
     return true;
   }
-  if (lexer->lookahead != 'w' && lexer->lookahead != 'a' && lexer->lookahead != 't') {
+  if (lexer->lookahead != 'a' && lexer->lookahead != 't' &&
+      lexer->lookahead != 'e' && lexer->lookahead != 'f') {
     return false;
   }
 
+  // The whole name is read, by the compiler's rule for what a name is made of
+  // — letters, digits, `_`, and anything past ASCII — so `through_all` and
+  // `as2` are names and not the particle. A name too long to be a particle is
+  // not one, and the reading stops there.
   char word[10];
   size_t len = 0;
-  while (len + 1 < sizeof(word) &&
-         ((lexer->lookahead >= 'a' && lexer->lookahead <= 'z') ||
-          (lexer->lookahead >= 'A' && lexer->lookahead <= 'Z') ||
-          (lexer->lookahead >= '0' && lexer->lookahead <= '9'))) {
+  while ((lexer->lookahead >= 'a' && lexer->lookahead <= 'z') ||
+         (lexer->lookahead >= 'A' && lexer->lookahead <= 'Z') ||
+         (lexer->lookahead >= '0' && lexer->lookahead <= '9') ||
+         lexer->lookahead == '_' || lexer->lookahead >= 128) {
+    if (len + 1 >= sizeof(word)) {
+      return false;
+    }
     word[len++] = (char)lexer->lookahead;
     skip(lexer);
   }
   word[len] = '\0';
 
-  // The comparison is against the whole word, so `whereabouts` is a name and
-  // not the particle.
-  return strcmp(word, "where") == 0 || strcmp(word, "as") == 0 ||
-         strcmp(word, "through") == 0 || strcmp(word, "else") == 0 ||
-         strcmp(word, "failing") == 0;
+  // continuationWords in internal/lexer/lexer.go. `where` is not among them:
+  // it is a guard, and a guard never opens a line.
+  return strcmp(word, "as") == 0 || strcmp(word, "through") == 0 ||
+         strcmp(word, "else") == 0 || strcmp(word, "failing") == 0;
 }
 
 bool tree_sitter_weave_external_scanner_scan(void *payload, TSLexer *lexer,
@@ -128,6 +135,25 @@ bool tree_sitter_weave_external_scanner_scan(void *payload, TSLexer *lexer,
     } else {
       break;
     }
+  }
+
+  // A block below a bracketed `:` — `(row :` with its body on the lines
+  // below — is closed by the `)`, in the middle of a line. Its last line ends
+  // there, and the block with it, exactly as the compiler's lexer closes it:
+  // a newline, then dedents, for as long as the grammar is still inside it.
+  // Nowhere else is a newline or a dedent valid in front of a `)`.
+  if (!crossed_newline && lexer->lookahead == ')') {
+    lexer->mark_end(lexer);
+    if (valid_symbols[NEWLINE]) {
+      lexer->result_symbol = NEWLINE;
+      return true;
+    }
+    if (valid_symbols[DEDENT] && s->depth > 1) {
+      s->depth--;
+      lexer->result_symbol = DEDENT;
+      return true;
+    }
+    return false;
   }
 
   if (crossed_newline) {

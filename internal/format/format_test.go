@@ -27,6 +27,12 @@ func TestCanonicalises(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"equals becomes is", "a   =  1\na\n", "a is 1\n\na\n"},
 
+		// Fields given by name print as they were written, in the order they
+		// were written: the order is the reader's, not the declaration's.
+		{"fields given by name keep their names",
+			"Cpu is Cpu (pc Earth) (sent Earth)\n\na is Cpu (sent is 0)   (pc is add 1 2)\n\nf (Cpu (pc is  p)) is p\n\nf a\n",
+			"Cpu is Cpu (pc Earth) (sent Earth)\n\na is Cpu (sent is 0) (pc is add 1 2)\n\nf (Cpu (pc is p)) is p\n\nf a\n"},
+
 		// Digit grouping. The lexer accepts underscores and throws them away,
 		// so the formatter prints them rather than remembering them: two people
 		// who write the same number get the same line. Four digits is where it

@@ -71,6 +71,16 @@ static void hash_value(uint64_t *h, Value v) {
   case W_KNOT:
     hash_word(h, ((uint64_t)(uint32_t)v.knot.row << 32) | (uint32_t)v.knot.col);
     break;
+  case W_HEART: {
+    // One that an Earth could hold hashes as that Earth, since w_equal says
+    // the two are the same number.
+    int64_t n;
+    if (w_heart_fits(v, &n))
+      hash_word(h, (uint64_t)n);
+    else
+      hash_word(h, w_heart_digest(v));
+    break;
+  }
   case W_AIR: {
     // The bytes are hashed once per text and the digest kept, so a Web keyed
     // on names hashes each name once rather than on every lookup. Advent of
@@ -114,7 +124,26 @@ static void hash_value(uint64_t *h, Value v) {
 
 uint64_t w_hash(Value v) {
   uint64_t h = 14695981039346656037ULL;
-  hash_value(&h, v);
+  // The keys a map is most often given are numbers, characters and knots, and
+  // for those the hash is two rounds. They are written out here, the same two
+  // rounds hash_value would do, because hash_value walks structure and is not
+  // inlined, and a counting Web hashes its key on every step.
+  switch (v.tag) {
+  case W_EARTH:
+    hash_word(&h, (uint64_t)v.tag);
+    hash_word(&h, (uint64_t)v.earth);
+    break;
+  case W_FIRE:
+    hash_word(&h, (uint64_t)v.tag);
+    hash_word(&h, (uint64_t)v.fire);
+    break;
+  case W_KNOT:
+    hash_word(&h, (uint64_t)v.tag);
+    hash_word(&h, ((uint64_t)(uint32_t)v.knot.row << 32) | (uint32_t)v.knot.col);
+    break;
+  default:
+    hash_value(&h, v);
+  }
   // MurmurHash3's finaliser: every output bit depends on every input bit.
   h ^= h >> 33;
   h *= 0xff51afd7ed558ccdULL;
@@ -125,6 +154,23 @@ uint64_t w_hash(Value v) {
 }
 
 // --------------------------------------------------------------------- HAMT
+
+// trie_key_eq is w_equal with the immediates the trie is most often keyed on
+// compared where they stand. It answers what w_equal answers for every pair.
+static inline bool trie_key_eq(Value a, Value b) {
+  if (a.tag != b.tag)
+    return false;
+  switch (a.tag) {
+  case W_EARTH:
+    return a.earth == b.earth;
+  case W_FIRE:
+    return a.fire == b.fire;
+  case W_KNOT:
+    return a.knot.row == b.knot.row && a.knot.col == b.knot.col;
+  default:
+    return w_equal(a, b);
+  }
+}
 
 #define HAMT_BITS 5
 #define HAMT_WIDTH 32
@@ -315,7 +361,7 @@ static Hamt *merge_leaves(Value k1, Value v1, uint64_t h1, Value k2, Value v2,
 
 static Hamt *insert_collision(const Hamt *node, Value key, Value val, bool *replaced) {
   for (uint32_t i = 0; i < node->nslots; i++) {
-    if (w_equal(node->slots[i].leaf.key, key)) {
+    if (trie_key_eq(node->slots[i].leaf.key, key)) {
       Hamt *h = hamt_copy(node, node->nslots);
       h->slots[i].leaf.val = val;
       *replaced = true;
@@ -355,7 +401,7 @@ static Hamt *hamt_insert(const Hamt *node, Value key, Value val, uint64_t hash,
     return h;
   }
 
-  if (w_equal(slot.leaf.key, key)) {
+  if (trie_key_eq(slot.leaf.key, key)) {
     Hamt *h = hamt_copy(node, node->nslots);
     h->slots[pos].leaf.val = val;
     *replaced = true;
@@ -396,7 +442,7 @@ static Hamt *hamt_insert_owned(Hamt *node, Value key, Value val, uint64_t hash,
 
   if (node->collision) {
     for (uint32_t i = 0; i < node->nslots; i++) {
-      if (w_equal(node->slots[i].leaf.key, key)) {
+      if (trie_key_eq(node->slots[i].leaf.key, key)) {
         node->slots[i].leaf.val = val;
         *replaced = true;
         return node;
@@ -450,7 +496,7 @@ static Hamt *hamt_insert_owned(Hamt *node, Value key, Value val, uint64_t hash,
     return node;
   }
 
-  if (w_equal(slot.leaf.key, key)) {
+  if (trie_key_eq(slot.leaf.key, key)) {
     node->slots[pos].leaf.val = val;
     *replaced = true;
     return node;
@@ -470,7 +516,7 @@ static bool hamt_lookup(const Hamt *node, Value key, uint64_t hash, int shift,
                         Value *out) {
   if (node->collision) {
     for (uint32_t i = 0; i < node->nslots; i++) {
-      if (w_equal(node->slots[i].leaf.key, key)) {
+      if (trie_key_eq(node->slots[i].leaf.key, key)) {
         *out = node->slots[i].leaf.val;
         return true;
       }
@@ -486,7 +532,7 @@ static bool hamt_lookup(const Hamt *node, Value key, uint64_t hash, int shift,
   Slot slot = node->slots[slot_index(node->bitmap, bit)];
   if (slot.is_node)
     return hamt_lookup(slot.node, key, hash, shift + HAMT_BITS, out);
-  if (w_equal(slot.leaf.key, key)) {
+  if (trie_key_eq(slot.leaf.key, key)) {
     *out = slot.leaf.val;
     return true;
   }
@@ -500,7 +546,7 @@ static Hamt *hamt_remove(const Hamt *node, Value key, uint64_t hash, int shift,
                          bool *removed) {
   if (node->collision) {
     for (uint32_t i = 0; i < node->nslots; i++) {
-      if (w_equal(node->slots[i].leaf.key, key)) {
+      if (trie_key_eq(node->slots[i].leaf.key, key)) {
         Hamt *h = hamt_new(node->nslots - 1);
         h->collision = true;
         uint32_t at = 0;
@@ -533,7 +579,7 @@ static Hamt *hamt_remove(const Hamt *node, Value key, uint64_t hash, int shift,
     return h;
   }
 
-  if (!w_equal(slot.leaf.key, key))
+  if (!trie_key_eq(slot.leaf.key, key))
     return (Hamt *)node;
 
   uint32_t n = popcount32(node->bitmap);
@@ -615,6 +661,9 @@ typedef struct {
   // The tags the packed layout left out, FLAT_FREE until the first entry says
   // what they are.
   uint32_t keyTag, valTag;
+  // Set when the arrays are not the arena's to take back: an evacuation copied
+  // them into its staging blocks, which it frees itself. See flat_release.
+  bool foreign;
 } Flat;
 
 // PACK_FREE marks an empty slot in the packed layout, where there is no tag to
@@ -657,7 +706,21 @@ static bool imm_equal(Value a, Value b) {
 // agree with w_hash — the two representations never share a table — and being
 // three multiplies rather than a byte loop is most of why a flat lookup is
 // quick.
+static uint32_t key_tag(Value v);
+static int64_t pack(Value v);
+
+static uint64_t packed_hash(uint32_t tag, int64_t bits) {
+  uint64_t x = (uint64_t)bits + (uint64_t)tag * 0x9E3779B97F4A7C15ULL;
+  x ^= x >> 30;
+  x *= 0xBF58476D1CE4E5B9ULL;
+  x ^= x >> 27;
+  x *= 0x94D049BB133111EBULL;
+  return x ^ (x >> 31);
+}
+
 static uint64_t imm_hash(Value v) {
+  if (v.tag == W_TWINE)
+    return packed_hash(key_tag(v), pack(v));
   uint64_t x;
   switch (v.tag) {
   case W_EARTH:
@@ -681,16 +744,200 @@ static uint64_t imm_hash(Value v) {
   return x ^ (x >> 31);
 }
 
-// The cell array is malloc'd rather than taken from the arena. A table that
-// grows abandons its old array with no other owner, so its death is certain —
-// but it doubles, and the arena's free lists are exact-size, so a freed array
-// would sit there while the next request asked for twice as much. malloc is
-// built for exactly this shape and reuses it; measured, going through the arena
-// instead cost `mapbuild` a third of its memory for nothing.
+// The arrays come from the arena, like everything else a turn builds. They
+// used to be malloc'd, because a table that doubles leaves its old array on an
+// exact-size free list while the next request asks for twice as much, and
+// malloc reuses that shape better: `mapbuild` paid a third more memory in the
+// arena. But nothing ever gave a malloc'd table back when its map died, so a
+// loop that built a fresh map every turn kept every one of them — Advent of Code
+// 2024 day 6's five thousand guard walks, the moment their sets went flat, held
+// 500 MB where the trie had held 6. In the arena a region's release takes a
+// table back with the rest of the turn, and a third of one map's size is the
+// price.
+// A small Twine of immediates as a flat key.
+//
+// `(position, heading)` is the commonest state in Advent of Code, and a set of
+// them was the one hot set the flat table could not hold: a Twine is on the
+// heap, so the set went through the trie, hashing and path-copying for every
+// state a walk visited. But a Twine of two or three immediates is a handful of
+// small numbers — a Knot is two, an Earth, Fire or Spirit one — and up to four
+// of them fit in one word if each is small enough: 32 bits each for two, 21
+// for three, 16 for four. Grids are thousands of cells across at most.
+//
+// The parts go in highest first, each offset so that its smallest value is
+// all zeros, which makes the word's unsigned order the Twine's order — element
+// by element, a Knot row then column, exactly as w_compare has it — so a set
+// of them lists in ascending order with the same one-word sort an Earth gets.
+// The top bit is then flipped, so that the word for all-zero parts, the
+// likeliest key there is, is 0 rather than PACK_FREE.
+//
+// Such a table is only ever packed: a Twine key does not go in the boxed
+// layout, so a value that is not an immediate, a part too large for its field,
+// or a key of another shape sends the map to the trie instead, as any key the
+// flat table cannot hold always has.
+//
+// The table's keyTag for one is a shape: TWINE_KEY, the element count, and two
+// bits per element for which immediate it is. No real tag is that large.
+#define TWINE_KEY 0x10000u
+
+static int twine_kind(uint32_t tag) {
+  switch (tag) {
+  case W_EARTH:
+    return 0;
+  case W_KNOT:
+    return 1;
+  case W_FIRE:
+    return 2;
+  case W_SPIRIT:
+    return 3;
+  }
+  return -1;
+}
+
+static const uint32_t twine_tags[4] = {W_EARTH, W_KNOT, W_FIRE, W_SPIRIT};
+
+// twine_shape is the keyTag a Twine key would have, or 0 when it is not one a
+// flat table can hold whatever its values: not two or three elements, or an
+// element that is not an immediate, or more than four parts in all.
+static uint32_t twine_shape(Value v) {
+  if (v.tag != W_TWINE)
+    return 0;
+  size_t n = w_twine_len(v);
+  if (n < 2 || n > 3)
+    return 0;
+  uint32_t shape = TWINE_KEY | (uint32_t)(n << 8);
+  int parts = 0;
+  for (size_t i = 0; i < n; i++) {
+    int k = twine_kind(w_twine_at(v, i).tag);
+    if (k < 0)
+      return 0;
+    parts += k == 1 ? 2 : 1;
+    shape |= (uint32_t)k << (2 * i);
+  }
+  return parts <= 4 ? shape : 0;
+}
+
+static int shape_parts(uint32_t shape) {
+  int n = (int)((shape >> 8) & 0xF), parts = 0;
+  for (int i = 0; i < n; i++)
+    parts += ((shape >> (2 * i)) & 3) == 1 ? 2 : 1;
+  return parts;
+}
+
+static Value twine_unpack(uint32_t shape, int64_t x) {
+  int parts = shape_parts(shape), bits = 64 / parts;
+  int64_t lo = -((int64_t)1 << (bits - 1));
+  uint64_t word = (uint64_t)x ^ 0x8000000000000000ULL;
+  uint64_t mask = bits == 64 ? ~0ULL : (((uint64_t)1 << bits) - 1);
+  int64_t vals[4];
+  for (int i = parts - 1; i >= 0; i--) {
+    vals[i] = (int64_t)(word & mask) + lo;
+    word >>= bits;
+  }
+  int n = (int)((shape >> 8) & 0xF), at = 0;
+  Value els[3];
+  for (int i = 0; i < n; i++) {
+    switch (twine_tags[(shape >> (2 * i)) & 3]) {
+    case W_EARTH:
+      els[i] = w_earth(vals[at++]);
+      break;
+    case W_KNOT:
+      els[i] = w_knot_make((int32_t)vals[at], (int32_t)vals[at + 1]);
+      at += 2;
+      break;
+    case W_FIRE:
+      els[i] = w_fire((uint32_t)vals[at++]);
+      break;
+    default:
+      els[i] = w_spirit(vals[at++] != 0);
+      break;
+    }
+  }
+  return w_twine_copy(els, (size_t)n);
+}
+
+// key_tag is what a flat table records for a key: its own tag for an
+// immediate, its shape for a Twine.
+static uint32_t key_tag(Value v) { return v.tag == W_TWINE ? twine_shape(v) : v.tag; }
+
+static int64_t pack_imm(Value v);
+
+// key_bits is a key's tag and packed word in one pass, which is what every
+// operation on a packed table wants first. For a Twine it is twine_shape and
+// the packing together, without walking the elements twice: on a walk that
+// checks and inserts a state every step, deriving the word three times over
+// was most of the program. False for a Twine that does not pack.
+static inline bool key_bits(Value v, uint32_t *tag, int64_t *bits) {
+  if (v.tag != W_TWINE) {
+    *tag = v.tag;
+    *bits = pack_imm(v);
+    return true;
+  }
+  const WTwine *t = (const WTwine *)v.obj;
+  size_t n = t->len;
+  if (n < 2 || n > 3)
+    return false;
+  uint32_t shape = TWINE_KEY | (uint32_t)(n << 8);
+  int64_t vals[4];
+  int parts = 0;
+  for (size_t i = 0; i < n; i++) {
+    Value e = w_twine_at(v, i);
+    switch (e.tag) {
+    case W_EARTH:
+      vals[parts++] = e.earth;
+      break;
+    case W_KNOT:
+      if (parts > 2)
+        return false;
+      vals[parts++] = e.knot.row;
+      vals[parts++] = e.knot.col;
+      shape |= 1u << (2 * i);
+      break;
+    case W_FIRE:
+      vals[parts++] = (int64_t)e.fire;
+      shape |= 2u << (2 * i);
+      break;
+    case W_SPIRIT:
+      vals[parts++] = e.spirit ? 1 : 0;
+      shape |= 3u << (2 * i);
+      break;
+    default:
+      return false;
+    }
+    if (parts > 4)
+      return false;
+  }
+  static const int width[5] = {0, 0, 32, 21, 16};
+  int w = width[parts];
+  int64_t lo = -((int64_t)1 << (w - 1)), hi = ((int64_t)1 << (w - 1)) - 1;
+  uint64_t word = 0;
+  for (int i = 0; i < parts; i++) {
+    if (vals[i] < lo || vals[i] > hi)
+      return false;
+    word = (word << w) | (uint64_t)(vals[i] - lo);
+  }
+  word ^= 0x8000000000000000ULL;
+  if ((int64_t)word == PACK_FREE)
+    return false;
+  *tag = shape;
+  *bits = (int64_t)word;
+  return true;
+}
+
 // pack and unpack move an immediate between a Value and the eight bytes the
 // packed layout keeps. They are exact inverses given the tag, which is why the
-// tag is kept on the table.
+// tag is kept on the table. A Twine key is packed by key_bits, which can
+// refuse; pack is only asked once it has said yes.
 static int64_t pack(Value v) {
+  if (v.tag == W_TWINE) {
+    uint32_t tag;
+    int64_t x;
+    return key_bits(v, &tag, &x) ? x : PACK_FREE;
+  }
+  return pack_imm(v);
+}
+
+static int64_t pack_imm(Value v) {
   switch (v.tag) {
   case W_EARTH:
     return v.earth;
@@ -704,6 +951,8 @@ static int64_t pack(Value v) {
 }
 
 static Value unpack(uint32_t tag, int64_t x) {
+  if (tag & TWINE_KEY)
+    return twine_unpack(tag, x);
   switch (tag) {
   case W_EARTH:
     return w_earth(x);
@@ -716,6 +965,14 @@ static Value unpack(uint32_t tag, int64_t x) {
   }
 }
 
+// flat_release gives an array the table has replaced back to the arena —
+// unless an evacuation put it in its staging blocks, which are not the arena's
+// and which it frees itself.
+static void flat_release(const Flat *f, void *array, size_t bytes) {
+  if (array && !f->foreign)
+    w_free(array, bytes);
+}
+
 static Flat *flat_new(size_t cap) {
   Flat *f = (Flat *)w_alloc(sizeof(Flat));
   f->count = 0;
@@ -723,8 +980,9 @@ static Flat *flat_new(size_t cap) {
   f->limit = cap - cap / 4; // grow at three quarters full
   f->cells = NULL;
   f->keyTag = FLAT_FREE; // nothing has said what this table holds yet
+  f->foreign = false;
   f->valTag = FLAT_FREE;
-  f->pairs = (Pair *)w_raw_alloc(sizeof(Pair) * cap);
+  f->pairs = (Pair *)w_alloc(sizeof(Pair) * cap);
   for (size_t i = 0; i < cap; i++)
     f->pairs[i].key = PACK_FREE;
   return f;
@@ -750,7 +1008,7 @@ static inline Value flat_val(const Flat *f, size_t i) {
 // disagrees with the first about its type, or when a key packs to the marker
 // an empty slot uses.
 static void to_boxed(Flat *f) {
-  Cell *cells = (Cell *)w_raw_alloc(sizeof(Cell) * f->cap);
+  Cell *cells = (Cell *)w_alloc(sizeof(Cell) * f->cap);
   for (size_t i = 0; i < f->cap; i++)
     cells[i].key.tag = FLAT_FREE;
   for (size_t i = 0; i < f->cap; i++) {
@@ -759,9 +1017,10 @@ static void to_boxed(Flat *f) {
     cells[i].key = unpack(f->keyTag, f->pairs[i].key);
     cells[i].val = unpack(f->valTag, f->pairs[i].val);
   }
-  w_raw_free(f->pairs, sizeof(Pair) * f->cap);
+  flat_release(f, f->pairs, sizeof(Pair) * f->cap);
   f->pairs = NULL;
   f->cells = cells;
+  f->foreign = false;
 }
 
 // flat_slot returns where a key lives, or where it would go. Linear probing:
@@ -787,10 +1046,35 @@ static size_t flat_slot(const Flat *f, Value key, uint64_t hash) {
   }
 }
 
+// packed_slot is flat_slot for a packed table, given the key's word.
+static inline size_t packed_slot(const Flat *f, uint32_t tag, int64_t want) {
+  size_t mask = f->cap - 1;
+  size_t i = (size_t)packed_hash(tag, want) & mask;
+  for (;;) {
+    int64_t k = f->pairs[i].key;
+    if (k == PACK_FREE || k == want)
+      return i;
+    i = (i + 1) & mask;
+  }
+}
+
 static bool flat_lookup(const Flat *f, Value key, Value *out) {
-  // A packed table can only hold what its first entry did, so a key of another
-  // type is absent whatever the probe would say.
-  if (f->pairs && f->keyTag != key.tag)
+  if (f->pairs) {
+    // A packed table can only hold what its first entry did, so a key of
+    // another type — or a Twine that does not pack — is absent whatever the
+    // probe would say.
+    uint32_t tag;
+    int64_t bits;
+    if (!key_bits(key, &tag, &bits) || tag != f->keyTag)
+      return false;
+    size_t i = packed_slot(f, tag, bits);
+    if (f->pairs[i].key == PACK_FREE)
+      return false;
+    *out = unpack(f->valTag, f->pairs[i].val);
+    return true;
+  }
+  // A Twine key is only ever in a packed table.
+  if (key.tag == W_TWINE)
     return false;
   size_t i = flat_slot(f, key, imm_hash(key));
   if (flat_vacant(f, i))
@@ -802,21 +1086,22 @@ static bool flat_lookup(const Flat *f, Value key, Value *out) {
 static void flat_grow(Flat *f) {
   size_t cap = f->cap * 2, mask = cap - 1;
   if (f->pairs) {
-    Pair *pairs = (Pair *)w_raw_alloc(sizeof(Pair) * cap);
+    Pair *pairs = (Pair *)w_alloc(sizeof(Pair) * cap);
     for (size_t i = 0; i < cap; i++)
       pairs[i].key = PACK_FREE;
     for (size_t i = 0; i < f->cap; i++) {
       if (f->pairs[i].key == PACK_FREE)
         continue;
-      size_t j = (size_t)imm_hash(unpack(f->keyTag, f->pairs[i].key)) & mask;
+      size_t j = (size_t)packed_hash(f->keyTag, f->pairs[i].key) & mask;
       while (pairs[j].key != PACK_FREE)
         j = (j + 1) & mask;
       pairs[j] = f->pairs[i];
     }
-    w_raw_free(f->pairs, sizeof(Pair) * f->cap);
+    flat_release(f, f->pairs, sizeof(Pair) * f->cap);
     f->pairs = pairs;
+    f->foreign = false; // the new array is the arena's, whatever the old was
   } else {
-    Cell *cells = (Cell *)w_raw_alloc(sizeof(Cell) * cap);
+    Cell *cells = (Cell *)w_alloc(sizeof(Cell) * cap);
     for (size_t i = 0; i < cap; i++)
       cells[i].key.tag = FLAT_FREE;
     for (size_t i = 0; i < f->cap; i++) {
@@ -828,40 +1113,38 @@ static void flat_grow(Flat *f) {
         j = (j + 1) & mask;
       cells[j] = f->cells[i];
     }
-    w_raw_free(f->cells, sizeof(Cell) * f->cap);
+    flat_release(f, f->cells, sizeof(Cell) * f->cap);
     f->cells = cells;
+    f->foreign = false;
   }
   f->cap = cap;
   f->limit = cap - cap / 4;
 }
 
-// packable reports whether an entry can go in the packed layout as it stands,
-// and settles what the table holds when it is the first one in.
-static bool packable(Flat *f, Value key, Value val) {
-  if (f->keyTag == FLAT_FREE) {
-    if (!immediate(key) || !immediate(val))
-      return false;
-    f->keyTag = key.tag;
-    f->valTag = val.tag;
-  }
-  return key.tag == f->keyTag && val.tag == f->valTag && pack(key) != PACK_FREE;
-}
-
 // flat_put writes through the table, which is only ever done to one the
 // compiler has proved unshared.
 static void flat_put(Flat *f, Value key, Value val) {
-  if (f->pairs && !packable(f, key, val))
+  if (f->pairs) {
+    uint32_t tag;
+    int64_t bits;
+    bool packs = key_bits(key, &tag, &bits) && immediate(val);
+    if (packs && f->keyTag == FLAT_FREE) {
+      f->keyTag = tag;
+      f->valTag = val.tag;
+    }
+    if (packs && tag == f->keyTag && val.tag == f->valTag && bits != PACK_FREE) {
+      size_t i = packed_slot(f, tag, bits);
+      bool fresh = f->pairs[i].key == PACK_FREE;
+      f->pairs[i].key = bits;
+      f->pairs[i].val = pack_imm(val);
+      if (fresh && ++f->count >= f->limit)
+        flat_grow(f);
+      return;
+    }
     to_boxed(f);
+  }
 
   size_t i = flat_slot(f, key, imm_hash(key));
-  if (f->pairs) {
-    bool fresh = f->pairs[i].key == PACK_FREE;
-    f->pairs[i].key = pack(key);
-    f->pairs[i].val = pack(val);
-    if (fresh && ++f->count >= f->limit)
-      flat_grow(f);
-    return;
-  }
   if (f->cells[i].key.tag != FLAT_FREE) {
     f->cells[i].val = val;
     return;
@@ -884,9 +1167,18 @@ static void flat_put(Flat *f, Value key, Value val) {
 // rather than by a case.
 static bool flat_remove(Flat *f, Value key) {
   size_t mask = f->cap - 1;
-  if (f->pairs && f->keyTag != key.tag)
-    return false;
-  size_t hole = flat_slot(f, key, imm_hash(key));
+  size_t hole;
+  if (f->pairs) {
+    uint32_t tag;
+    int64_t bits;
+    if (!key_bits(key, &tag, &bits) || tag != f->keyTag)
+      return false;
+    hole = packed_slot(f, tag, bits);
+  } else {
+    if (key.tag == W_TWINE)
+      return false;
+    hole = flat_slot(f, key, imm_hash(key));
+  }
   if (flat_vacant(f, hole))
     return false;
 
@@ -895,7 +1187,7 @@ static bool flat_remove(Flat *f, Value key) {
     i = (i + 1) & mask;
     if (flat_vacant(f, i))
       break;
-    size_t home = (size_t)imm_hash(flat_key(f, i)) & mask;
+    size_t home = (size_t)(f->pairs ? packed_hash(f->keyTag, f->pairs[i].key) : imm_hash(f->cells[i].key)) & mask;
     if (((i - home) & mask) >= ((i - hole) & mask)) {
       if (f->pairs)
         f->pairs[hole] = f->pairs[i];
@@ -913,13 +1205,15 @@ static bool flat_remove(Flat *f, Value key) {
 }
 
 static Flat *flat_copy(const Flat *src) {
+  W_TALLY_COPIED(sizeof(Pair) * src->cap);
   Flat *f = (Flat *)w_alloc(sizeof(Flat));
   *f = *src;
+  f->foreign = false;
   if (src->pairs) {
-    f->pairs = (Pair *)w_raw_alloc(sizeof(Pair) * src->cap);
+    f->pairs = (Pair *)w_alloc(sizeof(Pair) * src->cap);
     memcpy(f->pairs, src->pairs, sizeof(Pair) * src->cap);
   } else {
-    f->cells = (Cell *)w_raw_alloc(sizeof(Cell) * src->cap);
+    f->cells = (Cell *)w_alloc(sizeof(Cell) * src->cap);
     memcpy(f->cells, src->cells, sizeof(Cell) * src->cap);
   }
   return f;
@@ -1060,10 +1354,9 @@ static WMap *map_of(Value v) { return (WMap *)v.obj; }
 // which is invisible: the two representations hold the same entries and answer
 // every verb the same way. It is what every persistent operation on a flat map
 // does first, so the flat table stays confined to the owned path.
-static Hamt *to_trie(WMap *m) {
-  if (m->root)
-    return m->root;
-  Flat *f = m->flat;
+// trie_from_flat builds the trie that holds what a flat table holds, out of
+// fresh nodes nothing else points at.
+static Hamt *trie_from_flat(const Flat *f) {
   Hamt *root = hamt_new_cap(0, HAMT_WIDTH);
   bool replaced = false;
   for (size_t i = 0; i < f->cap; i++) {
@@ -1073,8 +1366,24 @@ static Hamt *to_trie(WMap *m) {
     Value k = flat_key(f, i), v = flat_val(f, i);
     root = hamt_insert_owned(root, k, v, w_hash(k), 0, &replaced);
   }
-  w_raw_free(f->pairs, sizeof(Pair) * f->cap);
-  w_raw_free(f->cells, sizeof(Cell) * f->cap);
+  return root;
+}
+
+// to_trie is for a map its caller *owns*, and only that. It puts the new trie
+// into the map object, and the nodes come from the arena as it stands: for an
+// owned map that is storage as new as the map is. Done to a map somebody else
+// still holds it was a way to leave an old object pointing into a loop's turn
+// — the conversion ran inside the turn, the release took the nodes, and a map
+// made before the loop began read back as whatever the next turn wrote. A
+// persistent update of a flat map now builds its answer from trie_from_flat
+// and leaves the map it was given flat.
+static Hamt *to_trie(WMap *m) {
+  if (m->root)
+    return m->root;
+  Flat *f = m->flat;
+  Hamt *root = trie_from_flat(f);
+  flat_release(f, f->pairs, sizeof(Pair) * f->cap);
+  flat_release(f, f->cells, sizeof(Cell) * f->cap);
   f->pairs = NULL;
   f->cells = NULL;
   m->flat = NULL;
@@ -1087,8 +1396,39 @@ Value w_circle_empty(void) { return map_value(hamt_new(0), NULL, W_CIRCLE); }
 
 Value w_web_put(Value web, Value key, Value val) {
   bool replaced = false;
-  Hamt *root = hamt_insert(to_trie(map_of(web)), key, val, w_hash(key), 0, &replaced);
+  WMap *m = map_of(web);
+  if (m->flat) {
+    // The map is someone else's too, so it stays as it is: the answer is a
+    // trie of its own, built here and written into while nothing else can see
+    // it. See to_trie.
+    Hamt *fresh = trie_from_flat(m->flat);
+    fresh = hamt_insert_owned(fresh, key, val, w_hash(key), 0, &replaced);
+    return map_value(fresh, NULL, web.tag);
+  }
+  Hamt *root = hamt_insert(m->root, key, val, w_hash(key), 0, &replaced);
   return map_value(root, NULL, web.tag);
+}
+
+// flat_holds says whether a key could be in a flat table at all, and
+// flat_takes whether this one can go into this table (or a new one, for f
+// NULL) with this value. An immediate key always can, into the boxed layout if
+// need be. A Twine key only into a packed table, and only when it packs, its
+// value is an immediate, and the table holds Twines of its shape — anything
+// else and the map goes to the trie. See TWINE_KEY.
+static bool flat_holds(Value key) { return immediate(key) || key.tag == W_TWINE; }
+
+static bool flat_takes(const Flat *f, Value key, Value val) {
+  if (immediate(key))
+    return f == NULL || !(f->keyTag & TWINE_KEY) || f->keyTag == FLAT_FREE;
+  uint32_t shape;
+  int64_t bits;
+  if (key.tag != W_TWINE || !immediate(val) || !key_bits(key, &shape, &bits))
+    return false;
+  if (f == NULL)
+    return true;
+  if (!f->pairs)
+    return false;
+  return f->keyTag == FLAT_FREE || (f->keyTag == shape && f->valTag == val.tag);
 }
 
 // w_web_put_owned is `put` for a map the compiler has proved is not shared. It
@@ -1101,7 +1441,7 @@ Value w_web_put_owned(Value web, Value key, Value val) {
 
   if (web.obj->rc == W_OWNED) {
     if (m->flat) {
-      if (immediate(key)) {
+      if (flat_takes(m->flat, key, val)) {
         flat_put(m->flat, key, val);
         return web;
       }
@@ -1114,14 +1454,15 @@ Value w_web_put_owned(Value web, Value key, Value val) {
   // The map arrived shared, so this is the first insert of a loop and it has to
   // copy. A flat map copies flat; an empty one becomes flat if the key allows,
   // which is where a map picks its representation.
-  if (immediate(key) && (m->flat || m->root->count == 0)) {
+  if (flat_takes(m->flat, key, val) && (m->flat || m->root->count == 0)) {
     Flat *f = m->flat ? flat_copy(m->flat) : flat_new(FLAT_MIN);
     flat_put(f, key, val);
     Value out = map_value(NULL, f, web.tag);
     out.obj->rc = W_OWNED;
     return out;
   }
-  Hamt *root = hamt_insert(to_trie(m), key, val, w_hash(key), 0, &replaced);
+  Hamt *root = m->flat ? hamt_insert_owned(trie_from_flat(m->flat), key, val, w_hash(key), 0, &replaced)
+                       : hamt_insert(m->root, key, val, w_hash(key), 0, &replaced);
   Value out = map_value(root, NULL, web.tag);
   out.obj->rc = W_OWNED;
   return out;
@@ -1153,8 +1494,8 @@ Value w_web_forget(Value web, Value key) {
   // would cost the whole map, and would leave every later lookup on the slow
   // side of the two representations.
   if (m->flat) {
-    if (!immediate(key))
-      return web; // a flat table holds only immediates, so it is not in there
+    if (!flat_holds(key))
+      return web; // a flat table holds only immediates and small Twines of them
     Value out;
     if (!flat_lookup(m->flat, key, &out))
       return web;
@@ -1177,7 +1518,7 @@ Value w_web_forget_owned(Value web, Value key) {
 
   if (web.obj->rc == W_OWNED) {
     if (m->flat) {
-      if (immediate(key))
+      if (flat_holds(key))
         flat_remove(m->flat, key);
       return web;
     }
@@ -1205,8 +1546,9 @@ Value w_web_forget_owned(Value web, Value key) {
 static bool map_lookup(Value web, Value key, Value *out) {
   WMap *m = map_of(web);
   if (m->flat)
-    // A flat table holds only immediates, so anything else is absent.
-    return immediate(key) && flat_lookup(m->flat, key, out);
+    // A flat table holds only immediates and small Twines of them, so anything
+    // else is absent.
+    return flat_holds(key) && flat_lookup(m->flat, key, out);
   return hamt_lookup(m->root, key, w_hash(key), 0, out);
 }
 
@@ -1224,6 +1566,46 @@ bool w_web_has(Value web, Value key) {
 
 bool w_web_find(Value web, Value key, Value *out) {
   return map_lookup(web, key, out);
+}
+
+// The searches look one key up in three maps and write it into two, and the
+// key is usually a Twine of state whose hash is a real fraction of each of
+// those. These take the hash worked out once, w_hash(key), and use it where
+// the map is a trie; a flat map hashes immediates its own cheaper way.
+bool w_web_find_hashed(Value web, Value key, uint64_t h, Value *out) {
+  WMap *m = map_of(web);
+  if (m->flat)
+    return flat_holds(key) && flat_lookup(m->flat, key, out);
+  return hamt_lookup(m->root, key, h, 0, out);
+}
+
+// w_web_trie_hash is the key's w_hash when the map is a trie, which is the
+// only representation that reads it, and 0 for a flat map, which hashes its
+// own cheaper way and is never handed this.
+uint64_t w_web_trie_hash(Value web, Value key) {
+  return map_of(web)->flat ? 0 : w_hash(key);
+}
+
+// w_web_put_hashed is `put` on a map someone else may still hold, with the
+// key's w_hash already worked out — which `tend` has, from the lookup it did
+// first.
+Value w_web_put_hashed(Value web, Value key, uint64_t h, Value val) {
+  WMap *m = map_of(web);
+  if (m->flat)
+    return w_web_put(web, key, val);
+  bool replaced = false;
+  Hamt *root = hamt_insert(m->root, key, val, h, 0, &replaced);
+  return map_value(root, NULL, web.tag);
+}
+
+Value w_web_put_owned_hashed(Value web, Value key, uint64_t h, Value val) {
+  WMap *m = map_of(web);
+  if (web.obj->rc == W_OWNED && !m->flat && !immediate(key)) {
+    bool replaced = false;
+    m->root = hamt_insert_owned(m->root, key, val, h, 0, &replaced);
+    return web;
+  }
+  return w_web_put_owned(web, key, val);
 }
 
 size_t w_web_size(Value web) {
@@ -1402,7 +1784,11 @@ static Entries web_entries_of(Value web) {
     for (size_t i = 0; i < m->flat->cap; i++) {
       if (flat_vacant(m->flat, i))
         continue;
-      e.ranks[j].key = sort_key(flat_key(m->flat, i));
+      // A Twine key's word is already its order (see TWINE_KEY), and reading
+      // it back as a Twine to ask would build one per entry.
+      e.ranks[j].key = (m->flat->keyTag & TWINE_KEY) && m->flat->pairs
+                           ? (uint64_t)m->flat->pairs[i].key ^ 0x8000000000000000ULL
+                           : sort_key(flat_key(m->flat, i));
       e.ranks[j].at = (uint32_t)i;
       j++;
     }
@@ -1429,6 +1815,38 @@ static Entries web_entries_of(Value web) {
       e.ranks[i].at = (uint32_t)i;
     }
     e.order = ranks_sort(e.ranks, n, &e.ranks_spare);
+  } else if (e.cells_owned[0].key.tag == W_AIR && n > 1) {
+    // Text keys — node names, words, a whole puzzle's worth of labels — sort
+    // by their first eight bytes read as one big-endian word, which the radix
+    // sort does without a comparison. Most keys differ there; the few that
+    // tie are put in order by the full comparison afterwards.
+    e.ranks = (Rank *)w_alloc(sizeof(Rank) * n);
+    for (size_t i = 0; i < n; i++) {
+      const WAir *a = (const WAir *)e.cells_owned[i].key.obj;
+      uint64_t k = 0;
+      for (size_t b = 0; b < 8; b++)
+        k = (k << 8) | (b < a->len ? (unsigned char)a->bytes[b] : 0);
+      e.ranks[i].key = k;
+      e.ranks[i].at = (uint32_t)i;
+    }
+    Rank *ord = ranks_sort(e.ranks, n, &e.ranks_spare);
+    for (size_t lo = 0; lo < n;) {
+      size_t hi = lo + 1;
+      while (hi < n && ord[hi].key == ord[lo].key)
+        hi++;
+      for (size_t i = lo + 1; i < hi; i++) {
+        Rank held = ord[i];
+        size_t j = i;
+        while (j > lo && w_compare(e.cells_owned[held.at].key,
+                                   e.cells_owned[ord[j - 1].at].key) < 0) {
+          ord[j] = ord[j - 1];
+          j--;
+        }
+        ord[j] = held;
+      }
+      lo = hi;
+    }
+    e.order = ord;
   } else if (n > 1) {
     qsort(e.cells_owned, n, sizeof(Cell), cell_cmp);
   }
@@ -1645,38 +2063,479 @@ static Heap *heap_merge_owned(Heap *a, Heap *b) {
 // with no wrapper allocated per push, and settling a node writes through the
 // map instead of path-copying it. Over a 600x600 grid graph — 360,000 nodes —
 // that is 263 MB against the 2.2 GB it took when both were persistent.
-Value wp_skim(Value step, Value start) {
-  Value dist = w_web_empty();
-  dist.obj->rc = W_OWNED;
+// ------------------------------------------------------- search frontier
 
-  Value first[2] = {w_earth(0), start};
-  Heap *frontier = heap_single(w_twine_copy(first, 2));
+static bool pq_less(const WPQItem *a, const WPQItem *b) {
+  if (a->pri != b->pri)
+    return a->pri < b->pri;
+  if (a->cost != b->cost)
+    return a->cost < b->cost;
+  return a->seq < b->seq;
+}
 
-  while (frontier) {
-    Value entry = frontier->item;
-    frontier = heap_merge_owned(frontier->left, frontier->right);
+static void heap_insert(WPQ *q, WPQItem it) {
+  if (q->len == q->cap) {
+    q->cap = q->cap ? q->cap * 2 : 256;
+    q->items = (WPQItem *)realloc(q->items, sizeof(WPQItem) * q->cap);
+    if (!q->items)
+      w_fail("out of memory in a search's frontier");
+  }
+  size_t i = q->len++;
+  while (i > 0) {
+    size_t up = (i - 1) / 2;
+    if (!pq_less(&it, &q->items[up]))
+      break;
+    q->items[i] = q->items[up];
+    i = up;
+  }
+  q->items[i] = it;
+}
 
-    int64_t cost = w_twine_at(entry, 0).earth;
-    Value node = w_twine_at(entry, 1);
-    if (w_web_has(dist, node))
+// The ring may span this many costs at most before the frontier gives up on it.
+#define PQ_RING_MAX ((size_t)1 << 16)
+
+static void bucket_put(WPQBucket *b, WPQItem it) {
+  if (b->len == b->cap) {
+    if (b->head > 0) {
+      memmove(b->v, b->v + b->head, sizeof(WPQItem) * (b->len - b->head));
+      b->len -= b->head;
+      b->head = 0;
+    }
+    if (b->len == b->cap) {
+      b->cap = b->cap ? b->cap * 2 : 16;
+      b->v = (WPQItem *)realloc(b->v, sizeof(WPQItem) * b->cap);
+      if (!b->v)
+        w_fail("out of memory in a search's frontier");
+    }
+  }
+  b->v[b->len++] = it;
+}
+
+static void buckets_free(WPQ *q) {
+  for (size_t i = 0; i < q->nb; i++)
+    free(q->buckets[i].v);
+  free(q->buckets);
+  q->buckets = NULL;
+  q->nb = 0;
+  q->queued = 0;
+}
+
+// to_heap moves everything queued in the buckets to the heap, in cost then age
+// order, which keeps the order the pops come out in.
+static void to_heap(WPQ *q) {
+  q->heap = true;
+  for (size_t n = 0, c = 0; n < q->queued; c++) {
+    WPQBucket *b = &q->buckets[(size_t)(q->base + (int64_t)c) & (q->nb - 1)];
+    for (size_t i = b->head; i < b->len; i++, n++)
+      heap_insert(q, b->v[i]);
+  }
+  buckets_free(q);
+}
+
+// ring_fit makes the ring wide enough for cost, or answers false when it would
+// be too wide.
+static bool ring_fit(WPQ *q, int64_t cost) {
+  size_t span = (size_t)(cost - q->base) + 1;
+  if (span <= q->nb)
+    return true;
+  if (span > PQ_RING_MAX)
+    return false;
+  size_t nb = q->nb ? q->nb : 64;
+  while (nb < span)
+    nb *= 2;
+  WPQBucket *fresh = (WPQBucket *)calloc(nb, sizeof(WPQBucket));
+  if (!fresh)
+    return false;
+  // A bucket holds one cost, so it moves whole to where that cost goes now.
+  for (size_t n = 0, c = 0; n < q->queued; c++) {
+    int64_t at = q->base + (int64_t)c;
+    WPQBucket *b = &q->buckets[(size_t)at & (q->nb - 1)];
+    n += b->len - b->head;
+    fresh[(size_t)at & (nb - 1)] = *b;
+    *b = (WPQBucket){0};
+  }
+  for (size_t i = 0; i < q->nb; i++)
+    free(q->buckets[i].v);
+  free(q->buckets);
+  q->buckets = fresh;
+  q->nb = nb;
+  return true;
+}
+
+void w_pq_push(WPQ *q, int64_t pri, int64_t cost, size_t at) {
+  WPQItem it = {pri, cost, q->seq++, at};
+  if (!q->heap) {
+    // An empty ring can start anywhere: whatever comes next pops next.
+    if (q->queued == 0)
+      q->base = cost;
+    if (pri == cost && cost >= q->base && ring_fit(q, cost)) {
+      bucket_put(&q->buckets[(size_t)cost & (q->nb - 1)], it);
+      q->queued++;
+      return;
+    }
+    to_heap(q);
+  }
+  heap_insert(q, it);
+}
+
+bool w_pq_pop(WPQ *q, WPQItem *out) {
+  if (!q->heap) {
+    if (q->queued == 0)
+      return false;
+    for (;;) {
+      WPQBucket *b = &q->buckets[(size_t)q->base & (q->nb - 1)];
+      if (b->head < b->len) {
+        *out = b->v[b->head++];
+        if (b->head == b->len)
+          b->head = b->len = 0;
+        q->queued--;
+        return true;
+      }
+      q->base++;
+    }
+  }
+  if (q->len == 0)
+    return false;
+  *out = q->items[0];
+  WPQItem last = q->items[--q->len];
+  size_t i = 0;
+  for (;;) {
+    size_t l = 2 * i + 1;
+    if (l >= q->len)
+      break;
+    size_t m = l;
+    if (l + 1 < q->len && pq_less(&q->items[l + 1], &q->items[l]))
+      m = l + 1;
+    if (!pq_less(&q->items[m], &last))
+      break;
+    q->items[i] = q->items[m];
+    i = m;
+  }
+  if (q->len > 0)
+    q->items[i] = last;
+  return true;
+}
+
+void w_pq_free(WPQ *q) {
+  buckets_free(q);
+  free(q->items);
+  q->items = NULL;
+  q->len = q->cap = 0;
+}
+
+// ------------------------------------------------------- search seen-table
+//
+// See WSeen in weave.h. Both arrays are malloc'd rather than taken from the
+// arena, which is what lets a search write to the table while a step call's
+// region is open: nothing here is released with it.
+
+#define SEEN_TAG 0xffffffff00000000ULL
+
+// The kinds of coordinate the dense index knows. A key's shape decides which
+// numbers it is read as; two keys of different shapes are never equal.
+enum { SEEN_NONE, SEEN_KNOT, SEEN_PAIR, SEEN_TRIPLE, SEEN_EARTH };
+
+// The dense box may hold this many points at most — 128 MB of indexes — and
+// no more than this many times the entries it indexes, past a floor, so that a
+// search over a few far-apart points falls back to hashing rather than
+// allocating the empty space between them.
+#define SEEN_DENSE_MAX ((int64_t)1 << 25)
+#define SEEN_DENSE_SPARSE 16
+#define SEEN_DENSE_FLOOR ((int64_t)1 << 16)
+
+// seen_coord reads a key as a coordinate, answering its shape and filling c,
+// or SEEN_NONE when it is not one.
+static inline int seen_coord(Value v, int64_t c[3]) {
+  switch (v.tag) {
+  case W_KNOT:
+    c[0] = v.knot.row;
+    c[1] = v.knot.col;
+    return SEEN_KNOT;
+  case W_EARTH:
+    c[0] = v.earth;
+    return SEEN_EARTH;
+  case W_TWINE: {
+    size_t n = w_twine_len(v);
+    if (n != 2 && n != 3)
+      return SEEN_NONE;
+    for (size_t i = 0; i < n; i++) {
+      Value x = w_twine_at(v, i);
+      if (x.tag != W_EARTH)
+        return SEEN_NONE;
+      c[i] = x.earth;
+    }
+    return n == 2 ? SEEN_PAIR : SEEN_TRIPLE;
+  }
+  default:
+    return SEEN_NONE;
+  }
+}
+
+static inline int seen_dims(int shape) {
+  return shape == SEEN_EARTH ? 1 : shape == SEEN_TRIPLE ? 3 : 2;
+}
+
+// seen_cell is where a coordinate's index lives in the box, or -1 outside it.
+static inline int64_t seen_cell(const WSeen *s, const int64_t c[3]) {
+  int64_t at = 0;
+  for (int d = 0; d < s->dims; d++) {
+    int64_t off = c[d] - s->lo[d];
+    if (off < 0 || off >= s->side[d])
+      return -1;
+    at = at * s->side[d] + off;
+  }
+  return at;
+}
+
+static void seen_slot(uint64_t *slots, size_t mask, uint64_t h, size_t at);
+
+// seen_hashed gives the dense index up and builds the hashed one from the
+// entries, which carry their hashes for exactly this.
+static void seen_hashed(WSeen *s) {
+  free(s->cells);
+  s->cells = NULL;
+  s->dense = -1;
+  size_t cap = 1024;
+  while (cap < 2 * (s->len + 1))
+    cap *= 2;
+  s->slots = (uint64_t *)calloc(cap, sizeof(uint64_t));
+  if (!s->slots)
+    w_fail("out of memory in a search");
+  s->mask = cap - 1;
+  for (size_t k = 0; k < s->len; k++)
+    seen_slot(s->slots, s->mask, s->e[k].hash, k);
+}
+
+// seen_grow makes the box take in c, at least doubling each side it has to
+// stretch, and moves the indexes across. False when the box would be too big
+// or too empty, and then nothing has changed.
+static bool seen_grow(WSeen *s, const int64_t c[3]) {
+  int64_t lo[3], side[3], total = 1;
+  for (int d = 0; d < s->dims; d++) {
+    lo[d] = s->lo[d];
+    side[d] = s->side[d];
+    int64_t hi = lo[d] + side[d]; // one past
+    if (c[d] < lo[d] || c[d] >= hi) {
+      int64_t grow = side[d] < 16 ? 16 : side[d];
+      if (c[d] < lo[d]) {
+        int64_t need = lo[d] - c[d];
+        lo[d] -= need > grow ? need + grow / 2 : grow;
+      } else {
+        int64_t need = c[d] - hi + 1;
+        hi += need > grow ? need + grow / 2 : grow;
+      }
+      side[d] = hi - lo[d];
+    }
+    if (side[d] <= 0 || side[d] > SEEN_DENSE_MAX)
+      return false;
+    total *= side[d];
+    if (total > SEEN_DENSE_MAX)
+      return false;
+  }
+  int64_t room = SEEN_DENSE_FLOOR + SEEN_DENSE_SPARSE * (int64_t)s->len;
+  if (total > room)
+    return false;
+  uint32_t *cells = (uint32_t *)calloc((size_t)total, sizeof(uint32_t));
+  if (!cells)
+    return false;
+  WSeen next = *s;
+  memcpy(next.lo, lo, sizeof lo);
+  memcpy(next.side, side, sizeof side);
+  for (size_t k = 0; k < s->len; k++) {
+    int64_t kc[3];
+    seen_coord(s->e[k].key, kc);
+    cells[seen_cell(&next, kc)] = (uint32_t)(k + 1);
+  }
+  free(s->cells);
+  s->cells = cells;
+  memcpy(s->lo, lo, sizeof lo);
+  memcpy(s->side, side, sizeof side);
+  return true;
+}
+
+// Two keys of a search are of one type, so an immediate one is equal to
+// another exactly when their bits are; only a boxed key needs w_equal.
+static inline bool seen_equal(Value a, Value b) {
+  if (a.tag == W_KNOT || a.tag == W_EARTH)
+    return a.tag == b.tag && a.earth == b.earth;
+  return w_equal(a, b);
+}
+
+size_t w_seen_find(const WSeen *s, Value key, uint64_t h) {
+  if (s->dense == 1) {
+    int64_t c[3];
+    if (seen_coord(key, c) != s->shape)
+      return W_SEEN_NONE; // a key of another shape is not among them
+    int64_t at = seen_cell(s, c);
+    if (at < 0 || !s->cells[at])
+      return W_SEEN_NONE;
+    return (size_t)s->cells[at] - 1;
+  }
+  if (!s->slots)
+    return W_SEEN_NONE;
+  uint64_t tag = h & SEEN_TAG;
+  for (size_t i = (size_t)h & s->mask;; i = (i + 1) & s->mask) {
+    uint64_t slot = s->slots[i];
+    if (slot == 0)
+      return W_SEEN_NONE;
+    if ((slot & SEEN_TAG) == tag) {
+      size_t at = (size_t)(uint32_t)slot - 1;
+      if (s->e[at].hash == h && seen_equal(s->e[at].key, key))
+        return at;
+    }
+  }
+}
+
+static void seen_slot(uint64_t *slots, size_t mask, uint64_t h, size_t at) {
+  size_t i = (size_t)h & mask;
+  while (slots[i])
+    i = (i + 1) & mask;
+  slots[i] = (h & SEEN_TAG) | (uint64_t)(at + 1);
+}
+
+// w_seen_add appends a key the caller has just failed to find, and answers
+// its index. The index is kept under half the slots, so a probe ends soon.
+size_t w_seen_add(WSeen *s, Value key, uint64_t h) {
+  if (s->len == s->cap) {
+    // An index has to fit beside the hash's top half in a slot.
+    if (s->len >= (size_t)UINT32_MAX - 1)
+      w_fail("too many states in a search");
+    s->cap = s->cap ? s->cap * 2 : 256;
+    s->e = (WSeenEntry *)realloc(s->e, sizeof(WSeenEntry) * s->cap);
+    if (!s->e)
+      w_fail("out of memory in a search");
+  }
+  if (s->dense >= 0) {
+    int64_t c[3];
+    int shape = seen_coord(key, c);
+    if (s->dense == 0 && shape != SEEN_NONE && getenv("WEAVE_SEEN_HASHED") == NULL) {
+      // The first key decides. The box starts small, around it.
+      s->dense = 1;
+      s->shape = (uint8_t)shape;
+      s->dims = (uint8_t)seen_dims(shape);
+      for (int d = 0; d < s->dims; d++) {
+        s->lo[d] = c[d] - 8;
+        s->side[d] = 16;
+      }
+      int64_t total = 1;
+      for (int d = 0; d < s->dims; d++)
+        total *= s->side[d];
+      s->cells = (uint32_t *)calloc((size_t)total, sizeof(uint32_t));
+      if (!s->cells)
+        w_fail("out of memory in a search");
+    }
+    if (s->dense == 1) {
+      int64_t at = shape == s->shape ? seen_cell(s, c) : -1;
+      if (at < 0 && shape == s->shape && seen_grow(s, c))
+        at = seen_cell(s, c);
+      if (at >= 0) {
+        size_t k = s->len++;
+        s->cells[at] = (uint32_t)(k + 1);
+        s->e[k] = (WSeenEntry){h, key, 0, W_SEEN_NONE, false};
+        return k;
+      }
+      seen_hashed(s);
+    } else {
+      s->dense = -1;
+    }
+  }
+  if (!s->slots || 2 * (s->len + 1) > s->mask + 1) {
+    size_t cap = s->slots ? 2 * (s->mask + 1) : 1024;
+    uint64_t *slots = (uint64_t *)calloc(cap, sizeof(uint64_t));
+    if (!slots)
+      w_fail("out of memory in a search");
+    for (size_t k = 0; k < s->len; k++)
+      seen_slot(slots, cap - 1, s->e[k].hash, k);
+    free(s->slots);
+    s->slots = slots;
+    s->mask = cap - 1;
+  }
+  size_t at = s->len++;
+  seen_slot(s->slots, s->mask, h, at);
+  s->e[at] = (WSeenEntry){h, key, 0, W_SEEN_NONE, false};
+  return at;
+}
+
+void w_seen_free(WSeen *s) {
+  free(s->e);
+  free(s->slots);
+  free(s->cells);
+  *s = (WSeen){0};
+}
+
+static Value skim(Value step, Value start, bool region) {
+  WStep calls;
+  w_step_init(&calls, region);
+  WSeen seen = {0};
+  // The order nodes were settled in, which is the order the answer is built in:
+  // the map comes out the same shape as when it was written as the search went.
+  size_t *order = NULL, norder = 0, ordercap = 0;
+
+  WPQ frontier = {0};
+  w_pq_push(&frontier, 0, 0, w_seen_add(&seen, start, w_hash(start)));
+  WPQItem top;
+  while (w_pq_pop(&frontier, &top)) {
+    int64_t cost = top.cost;
+    if (seen.e[top.at].settled)
       continue;
-    dist = w_web_put_owned(dist, node, w_earth(cost));
+    seen.e[top.at].settled = true;
+    seen.e[top.at].best = cost;
+    if (norder == ordercap) {
+      ordercap = ordercap ? ordercap * 2 : 256;
+      order = (size_t *)realloc(order, sizeof(size_t) * ordercap);
+      if (!order)
+        w_fail("out of memory in a search");
+    }
+    order[norder++] = top.at;
+    Value node = seen.e[top.at].key;
 
+    // The table and the frontier are malloc'd, so both are written while the
+    // step's storage is still there; a state new to the table is copied out
+    // first. See WStep.
+    WMark m = w_step_open(&calls);
     Value out = w_call(step, &node, 1);
+    w_step_called(&calls, m);
     size_t n = w_thread_len(out);
     for (size_t i = 0; i < n; i++) {
       Value edge = w_thread_at(out, i);
       Value next = w_twine_at(edge, 1);
-      if (w_web_has(dist, next))
-        continue;
-      Value ahead[2] = {w_earth(cost + w_twine_at(edge, 0).earth), next};
-      frontier = heap_merge_owned(frontier, heap_single(w_twine_copy(ahead, 2)));
+      uint64_t h = w_hash(next);
+      size_t at = w_seen_find(&seen, next, h);
+      int64_t ahead = cost + w_twine_at(edge, 0).earth;
+      if (at == W_SEEN_NONE) {
+        at = w_seen_add(&seen, w_step_keep(&calls, next), h);
+      } else {
+        // A road no cheaper than one already on the frontier would pop after
+        // it — the frontier breaks a tie by cost, then by age — and find the
+        // node settled, so it is never pushed. That is exact for any costs,
+        // negative ones included, since only the order of pops decides.
+        if (seen.e[at].settled || seen.e[at].best <= ahead)
+          continue;
+      }
+      seen.e[at].best = ahead;
+      w_pq_push(&frontier, ahead, ahead, at);
     }
+    w_step_close(&calls, m);
   }
+  w_pq_free(&frontier);
+
+  // The answer holds no state the search staged: see w_step_settle.
+  w_step_settle(&calls);
+  Value dist = w_web_empty();
+  dist.obj->rc = W_OWNED;
+  for (size_t i = 0; i < norder; i++) {
+    WSeenEntry *e = &seen.e[order[i]];
+    dist = w_web_put_owned_hashed(dist, w_step_out(&calls, e->key), e->hash, w_earth(e->best));
+  }
+  w_step_end(&calls);
+  free(order);
+  w_seen_free(&seen);
   // It belongs to the caller now, who may keep it alongside anything they
   // build from it.
   return w_disown(dist);
 }
+Value wp_skim(Value step, Value start) { return skim(step, start, false); }
+Value wp_skim_r(Value step, Value start) { return skim(step, start, true); }
 
 // ------------------------------------------------------------ evacuation
 //
@@ -1686,9 +2545,16 @@ Value wp_skim(Value step, Value start) {
 // turns since the last copy built: for a map updated each turn, the path each
 // update made, not the map.
 
+static void evac_hamt_through(WEvac *e, Hamt *h);
+
 static Hamt *evac_hamt(WEvac *e, Hamt *h) {
-  if (!h || !w_evac_moves(e, h))
+  if (!h)
     return h;
+  if (!w_evac_moves(e, h)) {
+    if (h->owned)
+      evac_hamt_through(e, h);
+    return h;
+  }
   Hamt *seen = (Hamt *)w_evac_seen(e, h);
   if (seen)
     return seen;
@@ -1709,21 +2575,74 @@ static Hamt *evac_hamt(WEvac *e, Hamt *h) {
   return n;
 }
 
-// A flat table's arrays are taken from the system rather than the arena, so no
-// region ever reclaims them, and a packed one is only numbers. A boxed one can
-// hold pointers the turn made, so when its table is moving it is copied along
-// with them.
+// A node older than the region that is still owned was written through during
+// the turn, so its slots can name storage younger than itself: a new child, or
+// a key or value the turn built. Those are copied out where they stand. The
+// node then stops being owned, so the next write through it copies the path,
+// into the region, where the next evacuation finds it, and this node is
+// walked once rather than on every evacuation.
+static void evac_hamt_through(WEvac *e, Hamt *h) {
+  h->owned = false;
+  for (uint32_t i = 0; i < h->nslots; i++) {
+    if (h->slots[i].is_node) {
+      h->slots[i].node = evac_hamt(e, h->slots[i].node);
+    } else {
+      h->slots[i].leaf.key = w_evac(e, h->slots[i].leaf.key);
+      h->slots[i].leaf.val = w_evac(e, h->slots[i].leaf.val);
+    }
+  }
+}
+
+// A flat table's arrays are in the arena like its header, so whichever of them
+// is moving is copied — a packed array as the numbers it is, a boxed one with
+// the values in it carried along. The copies are in the evacuation's staging
+// blocks, which the arena must never be handed back, so the table is marked
+// foreign. See flat_release.
+//
+// The header and its arrays need not be the same age: a map written in place
+// during a turn may have grown into a new array inside the region while its
+// header is older. Then the header stays where it is and is pointed at the
+// copy, which is safe for the reason the in-place write was — nothing else can
+// see the map.
 static Flat *evac_flat(WEvac *e, Flat *f) {
-  if (!f || !w_evac_moves(e, f))
+  if (!f)
     return f;
+  if (!w_evac_moves(e, f)) {
+    if (f->pairs && w_evac_moves(e, f->pairs)) {
+      Pair *pairs = (Pair *)w_evac_alloc(e, sizeof(Pair) * f->cap);
+      memcpy(pairs, f->pairs, sizeof(Pair) * f->cap);
+      f->pairs = pairs;
+      f->foreign = true;
+    } else if (f->cells && w_evac_moves(e, f->cells)) {
+      Cell *cells = (Cell *)w_evac_alloc(e, sizeof(Cell) * f->cap);
+      for (size_t i = 0; i < f->cap; i++) {
+        cells[i] = f->cells[i];
+        if (f->cells[i].key.tag != FLAT_FREE) {
+          cells[i].key = w_evac(e, f->cells[i].key);
+          cells[i].val = w_evac(e, f->cells[i].val);
+        }
+      }
+      f->cells = cells;
+      f->foreign = true;
+    }
+    return f;
+  }
   Flat *seen = (Flat *)w_evac_seen(e, f);
   if (seen)
     return seen;
   Flat *n = (Flat *)w_evac_alloc(e, sizeof(Flat));
   w_evac_note(e, f, n);
   *n = *f;
+  if (f->pairs && w_evac_moves(e, f->pairs)) {
+    n->pairs = (Pair *)w_evac_alloc(e, sizeof(Pair) * f->cap);
+    memcpy(n->pairs, f->pairs, sizeof(Pair) * f->cap);
+    n->foreign = true;
+  }
   if (f->cells) {
+    // Copied whether or not the array is moving, since the values in it can
+    // be younger than it. The copy is staging, like the rest.
     n->cells = (Cell *)w_evac_alloc(e, sizeof(Cell) * f->cap);
+    n->foreign = true;
     for (size_t i = 0; i < f->cap; i++) {
       if (f->cells[i].key.tag == FLAT_FREE) {
         n->cells[i] = f->cells[i];
@@ -1734,6 +2653,18 @@ static Flat *evac_flat(WEvac *e, Flat *f) {
     }
   }
   return n;
+}
+
+// w_evac_map_inside is for a map whose header is not moving. A loop that owns a
+// map from before its mark writes through that header, and a turn can hang new
+// storage off it: `w_web_reserve` makes a flat table before the loop, and the
+// first key the table cannot hold turns it into a trie whose root is in the
+// region. The header is pointed at the copies. That is safe for the reason
+// the write was: whatever made the header point into the region owned it.
+void w_evac_map_inside(WEvac *e, Value v) {
+  WMap *m = map_of(v);
+  m->root = evac_hamt(e, m->root);
+  m->flat = evac_flat(e, m->flat);
 }
 
 Value w_evac_map(WEvac *e, Value v) {

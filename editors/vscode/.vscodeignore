@@ -1,0 +1,7 @@
+.vscode-test/**
+test/**
+node_modules/.bin/**
+**/*.map
+**/*.ts
+.gitignore
+*.vsix

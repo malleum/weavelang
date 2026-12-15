@@ -97,7 +97,7 @@ func TestChainsFuse(t *testing.T) {
 // fused chain should become straight-line code, with no closure built and no
 // indirect call.
 func TestLambdaStagesAreInlined(t *testing.T) {
-	c := generate(t, "span 1 10 | bend (x : mul x x) | sum")
+	c := unsite(generate(t, "span 1 10 | bend (x : mul x x) | sum"))
 	if strings.Contains(c, "w_closure(") {
 		t.Errorf("the lambda should have been inlined, not turned into a closure:\n%s", c)
 	}

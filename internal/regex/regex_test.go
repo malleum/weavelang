@@ -87,7 +87,7 @@ func TestOrdinaryPatternsCompile(t *testing.T) {
 // that could go wrong quietly.
 func TestJumpsLandOnInstructions(t *testing.T) {
 	for _, pattern := range []string{
-		`a|b`, `a*`, `a+`, `a?`, `(a|b)*c`, `a{2,4}`, `(a*)*b`, `[a-z]*|\d+`,
+		`a|b`, `a*`, `a+`, `a?`, `(a|b)*c`, `a{2,4}`, `(a*)*b`, `[a-z]*|\d+`, `[^,]+x`, `\w+é`, `[é-ü]*`,
 	} {
 		prog, err := Compile(pattern)
 		if err != nil {
@@ -128,6 +128,8 @@ func width(code []int64, pc int) int {
 		return 2
 	case opClass:
 		return 3 + 2*int(code[pc+2])
+	case opAscii:
+		return 4
 	default:
 		return 1
 	}

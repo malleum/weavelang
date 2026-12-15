@@ -1,0 +1,66 @@
+# 2024 day 9: Disk Fragmenter. Blocks moved from the back into the gaps at the
+# front, first one at a time and then a whole file at a time.
+
+sizes is Source through fires through glean digit
+
+# Every block of the disk: a file's id, or -1 for a free one.
+disk is
+  sizes
+    through enum
+    through spill ((i, n) gives copies n (pick (even i) (div i 2) (neg 1)))
+
+# Two fingers: the first free block takes the last used one.
+packed i j total where gt j i is total
+packed i j total is
+  weave front is nth i disk else 0
+  weave back is nth j disk else 0
+  pick (gte 0 front) (packed (inc i) j (add total (mul i front)))
+    (pick (lt 0 back) (packed i (dec j) total)
+      (packed (inc i) (dec j) (add total (mul i back))))
+
+# Where each region offsets.
+offsets is sizes through priors add 0
+
+files is
+  sizes
+    through enum
+    through sift ((i, _) gives even i)
+    as (div former 2, nth former offsets else 0, latter)
+
+# One queue of gap positions for each gap size.
+gaps is
+  sizes
+    through enum
+    through sift ((i, n) gives and (odd i) (gt 0 n))
+    through braid
+      (qs (i, n) gives twist n (push this (nth i offsets else 0)) qs)
+      (copies 10 (taveren []))
+
+# The leftmost gap that holds `size` and sits before `before`, as (position, size).
+leftmost qs size before is
+  span size 9
+    through glean
+      (s gives
+        (ward (pop (nth s qs else taveren []))
+          (Held (p, _) gives Held (p, s))
+          (Stilled     gives Stilled)))
+    through sift ((p, _) gives gt p before)
+    through low
+
+moved (qs, total) (id, at, size) is
+  ward leftmost qs size at
+    Held (p, s) gives
+      weave popped is
+        twist s
+          (q gives ward (pop q) (Held (_, rest) gives rest) (Stilled gives q))
+          qs
+      weave left is
+        pick (gt size s) (twist (sub s size) (push this (add p size)) popped)
+          popped
+      (left, add total (mul id (sum (span p (add p (dec size))))))
+    Stilled     gives
+      (qs, add total (mul id (sum (span at (add at (dec size))))))
+
+compacted is files through unwind through braid moved (gaps, 0) through latter
+
+[packed 0 (dec (len disk)) 0, compacted] as air through join "\n"

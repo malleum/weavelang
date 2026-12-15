@@ -50,6 +50,7 @@ uint64_t w_frees;
 // call, w_alloc was 30% of Advent of Code 2024 day 2, nearly all of it the call
 // itself around a handful of instructions.
 void *w_small[W_SMALL_CLASSES];
+int w_fresh_only;
 char *w_bump, *w_bump_end;
 
 // Bigger ones live in an open-addressed table keyed by that same size/16, so a
@@ -94,12 +95,16 @@ static bool g_is_dirty_large[LARGE_BINS];
 // comparison per megabyte is not a cost worth measuring.
 static size_t g_mem_cap;
 static size_t g_mem_taken;
+// Set by WEAVE_EVAC_EAGER; see w_evac_due.
+static bool g_evac_eager;
 
 void w_init(void) {
   const char *cap = getenv("WEAVE_MEM_CAP");
   if (cap && *cap) {
     g_mem_cap = (size_t)strtoull(cap, NULL, 10);
   }
+  const char *eager = getenv("WEAVE_EVAC_EAGER");
+  g_evac_eager = eager && *eager && *eager != '0';
 #ifdef WEAVE_TALLY
   w_tally_start();
 #endif
@@ -180,7 +185,7 @@ void *w_alloc_slow(size_t bytes) {
     // A block this size has no direct-indexed list, so the inline path did not
     // look at the bins or at the bump pointer. Both are still worth trying.
     LargeBin *b = large_bin(words, false);
-    if (b && b->head) {
+    if (b && b->head && !w_fresh_only) {
       void *p = b->head;
       b->head = *(void **)p;
       return p;
@@ -212,6 +217,11 @@ void w_free_impl(void *p, size_t bytes) {
   if (!p)
     return;
   w_frees++;
+#ifdef WEAVE_POISON
+  // A freed block is filled too, past the word the free list links through.
+  if ((bytes & ~(size_t)15) > 8)
+    memset((char *)p + 8, 0xDD, (bytes & ~(size_t)15) - 8);
+#endif
   bytes = (bytes + 15) & ~(size_t)15;
   if (bytes == 0)
     return;
@@ -254,12 +264,31 @@ void w_free_impl(void *p, size_t bytes) {
 // may be reachable after it — and that is a question about the loop, not about
 // the arena. See regions.go in the compiler for what it takes to answer yes.
 
+// forget_free_lists empties every size class, so that the next allocation of
+// any size comes off the bump pointer. The blocks are not lost to anything but
+// reuse: they stay where they are in the arena.
+static void forget_free_lists(void) {
+  for (size_t i = 0; i < g_ndirty_small; i++) {
+    w_small[g_dirty_small[i]] = NULL;
+    g_is_dirty_small[g_dirty_small[i]] = false;
+  }
+  g_ndirty_small = 0;
+  for (size_t i = 0; i < g_ndirty_large; i++) {
+    g_large[g_dirty_large[i]].head = NULL;
+    g_is_dirty_large[g_dirty_large[i]] = false;
+  }
+  g_ndirty_large = 0;
+}
+
 void w_release_slow(WMark m) {
   // Every chunk taken since the mark goes back, wherever it sits in the list:
   // a block too big for a chunk gets one of its own spliced in behind the
   // current one, so position says nothing about age and the serial does.
+  // When no chunk was taken there is nothing to look for, and the walk is
+  // skipped: a search's step call that freed something lands here every time,
+  // and on a heap of hundreds of chunks the walk was most of its release.
   Chunk **link = &w_chunk;
-  while (*link) {
+  while (w_serial != m.serial && *link) {
     Chunk *c = *link;
     if (c->serial > m.serial) {
       *link = c->prev;
@@ -279,19 +308,28 @@ void w_release_slow(WMark m) {
   // has just been forgotten, and hand it out twice. Only worth emptying when
   // something was actually freed while the region was open.
   if (w_frees != m.frees) {
-    for (size_t i = 0; i < g_ndirty_small; i++) {
-      w_small[g_dirty_small[i]] = NULL;
-      g_is_dirty_small[g_dirty_small[i]] = false;
-    }
-    g_ndirty_small = 0;
-    for (size_t i = 0; i < g_ndirty_large; i++) {
-      g_large[g_dirty_large[i]].head = NULL;
-      g_is_dirty_large[g_dirty_large[i]] = false;
-    }
-    g_ndirty_large = 0;
+    forget_free_lists();
     w_frees = m.frees;
   }
 }
+
+#ifdef WEAVE_POISON
+// See w_release in weave.h. Everything the region took is filled before it is
+// let go: the part of the mark's own chunk used since, and every chunk taken
+// after it.
+void w_release_poisoned(WMark m) {
+  for (Chunk *c = w_chunk; c; c = c->prev) {
+    if (c->serial > m.serial)
+      memset(c->data, 0xDD, c->cap);
+  }
+  if (m.chunk) {
+    char *end = w_chunk == m.chunk ? w_bump : m.bump_end;
+    if (end > m.bump)
+      memset(m.bump, 0xDD, (size_t)(end - m.bump));
+  }
+  w_release_slow(m);
+}
+#endif
 
 // ------------------------------------------------------------ evacuation
 //
@@ -303,15 +341,39 @@ void w_release_slow(WMark m) {
 // sound for the same reason a region is: nothing built during a turn is written
 // into older storage, which is the condition regions.go already proves.
 
+// An evacuation tells what its region made by address: what lies in storage
+// taken since the mark is the region's, and anything else is older and is kept
+// where it is, unread. A block on a free list when the region opens breaks
+// that. It was allocated before the mark, so a value a turn builds in it looks
+// old: it is not copied, and its children, which are in the region, go with
+// the release. Two loops that each carry a growing map, run one after the
+// other, did exactly this — the first leaves the trie nodes its owned inserts
+// replaced on the lists, and the second built its own map out of them and
+// crashed at its first evacuation.
+//
+// So the lists are emptied as the region opens, which is where this is called
+// from: straight after the mark. From there on, everything a turn can free is
+// something a turn built (see the note on loopReleasable in regions.go), so
+// whatever comes back onto a list while the region is open lies inside it.
 void w_evac_init(WEvac *e) {
   memset(e, 0, sizeof(*e));
   e->base = g_mem_taken;
+  forget_free_lists();
 }
 
 // Due once the region has grown to twice what the last copy came to, and never
 // for less than a few megabytes: a loop that allocates little would otherwise
 // copy its whole state every turn to give back almost nothing.
+//
+// WEAVE_EVAC_EAGER=1 makes it due at every jump. That is for the tests: a
+// mistake in what an evacuation copies only shows once one has run, and with
+// the floor where it is a small program never runs one. Run eagerly, every
+// loop that carries a collection copies it out and releases its region on
+// every turn, so anything left pointing into the region is read back wrong at
+// once rather than after four megabytes.
 bool w_evac_due(WEvac *e) {
+  if (g_evac_eager)
+    return true;
   size_t grown = g_mem_taken > e->base ? g_mem_taken - e->base : 0;
   size_t floor = (size_t)4 << 20;
   size_t want = 2 * e->copied > floor ? 2 * e->copied : floor;
@@ -333,11 +395,13 @@ static void evac_span(WEvac *e, char *lo, char *hi) {
   e->nspans++;
 }
 
-void w_evac_begin(WEvac *e, WMark m) {
+static void evac_region(WEvac *e, WMark m) {
   // The region: every chunk taken since the mark, and the part of the mark's
   // own chunk the bump pointer has covered since.
   e->nspans = 0;
-  for (Chunk *c = w_chunk; c; c = c->prev) {
+  // Only a chunk with a serial past the mark's can be one, so when the serial
+  // has not moved there is no list to walk; see w_release_slow.
+  for (Chunk *c = w_serial != m.serial ? w_chunk : NULL; c; c = c->prev) {
     if (c->serial > m.serial)
       evac_span(e, c->data, c->data + c->cap);
   }
@@ -354,12 +418,92 @@ void w_evac_begin(WEvac *e, WMark m) {
     e->lo[j] = lo;
     e->hi[j] = hi;
   }
+  // Forget the last evacuation's forwarding by clearing just the slots it
+  // filled. The table never shrinks, and a search evacuates once per step call
+  // to copy out two or three states: clearing all of it each time was 45% of
+  // the instructions of 2023 day 17. Every non-empty slot is one fwdused names
+  // (w_evac_note keeps that true across a rehash), so the table is left exactly
+  // as empty as a memset would leave it.
+  for (size_t i = 0; i < e->fwdlen; i++)
+    e->from[e->fwdused[i]] = NULL;
+  e->fwdlen = 0;
+}
+
+void w_evac_begin(WEvac *e, WMark m) {
+  evac_region(e, m);
   e->old = e->gen;
   e->gen = NULL;
   e->staged = 0;
-  e->fwdlen = 0;
-  if (e->fwdcap)
-    memset(e->from, 0, sizeof(void *) * e->fwdcap);
+}
+
+// w_evac_keep is w_evac_begin for a caller that keeps every copy it makes: a
+// search, whose step function builds a little garbage and a few states on
+// every call, and holds on to the states for as long as it runs. The copies go
+// on the end of the same staging blocks, nothing is moved out of a previous
+// copy, and nothing is freed — the search owns all of it until it returns.
+void w_evac_keep(WEvac *e, WMark m) {
+  evac_region(e, m);
+  e->old = NULL;
+}
+
+static void evac_out_begin(WEvac *e);
+static void evac_free_old(WEvac *e);
+static void evac_free_tables(WEvac *e);
+
+void w_step_init(WStep *s, bool on) {
+  s->on = on;
+  if (on)
+    w_evac_init(&s->e);
+}
+
+WMark w_step_open(WStep *s) {
+  WMark m = w_mark();
+  if (s->on)
+    w_fresh_only++;
+  return m;
+}
+
+void w_step_called(WStep *s, WMark m) {
+  if (!s->on)
+    return;
+  w_fresh_only--;
+  w_evac_keep(&s->e, m);
+}
+
+Value w_step_keep(WStep *s, Value v) { return s->on ? w_evac(&s->e, v) : v; }
+
+// The three calls that end a search's staging, in the order a search makes
+// them: w_step_settle once it will keep no more states, w_step_out on each
+// state that goes into its answer, w_step_end when the answer is built. See
+// evac_out_begin for why the answer may not point at a staged state.
+void w_step_settle(WStep *s) {
+  if (!s->on)
+    return;
+  s->e.nspans = 0; // no region is open: only the staging blocks are moving
+  evac_out_begin(&s->e);
+}
+
+Value w_step_out(WStep *s, Value v) { return s->on ? w_evac(&s->e, v) : v; }
+
+void w_step_end(WStep *s) {
+  if (!s->on)
+    return;
+  evac_free_old(&s->e);
+  evac_free_tables(&s->e);
+}
+
+void w_step_close(WStep *s, WMark m) {
+  if (s->on)
+    w_release(m);
+}
+
+Value w_step_scalar(WStep *s, Value fn, Value arg) {
+  if (!s->on)
+    return w_call(fn, &arg, 1);
+  WMark m = w_mark();
+  Value out = w_call(fn, &arg, 1);
+  w_release(m);
+  return out;
 }
 
 bool w_evac_moves(WEvac *e, const void *p) {
@@ -382,6 +526,16 @@ bool w_evac_moves(WEvac *e, const void *p) {
 }
 
 void *w_evac_alloc(WEvac *e, size_t bytes) {
+  if (e->into_arena) {
+    // The copy out of the staging blocks as a loop or a search ends: see
+    // w_evac_leave. Fresh storage only, for the reason w_fresh_only gives —
+    // whatever encloses this tells its region by address, and a recycled
+    // block's address says it is older than it is.
+    w_fresh_only++;
+    void *p = w_alloc(bytes);
+    w_fresh_only--;
+    return p;
+  }
   bytes = (bytes + 15) & ~(size_t)15;
   if (bytes == 0)
     bytes = 16;
@@ -429,8 +583,11 @@ void w_evac_note(WEvac *e, const void *from, void *to) {
     size_t cap = e->fwdcap ? e->fwdcap * 2 : 1024;
     const void **nf = (const void **)calloc(cap, sizeof(void *));
     void **nt = (void **)calloc(cap, sizeof(void *));
-    if (!nf || !nt)
+    // Never more than half full, so half the slots is all fwdused can name.
+    size_t *nu = (size_t *)malloc(sizeof(size_t) * (cap / 2));
+    if (!nf || !nt || !nu)
       w_fail("out of memory");
+    size_t k = 0;
     for (size_t i = 0; i < e->fwdcap; i++) {
       if (!e->from[i])
         continue;
@@ -439,11 +596,14 @@ void w_evac_note(WEvac *e, const void *from, void *to) {
         j = (j + 1) & (cap - 1);
       nf[j] = e->from[i];
       nt[j] = e->to[i];
+      nu[k++] = j;
     }
     free(e->from);
     free(e->to);
+    free(e->fwdused);
     e->from = nf;
     e->to = nt;
+    e->fwdused = nu;
     e->fwdcap = cap;
   }
   size_t i = evac_hash(from, e->fwdcap);
@@ -451,7 +611,7 @@ void w_evac_note(WEvac *e, const void *from, void *to) {
     i = (i + 1) & (e->fwdcap - 1);
   e->from[i] = from;
   e->to[i] = to;
-  e->fwdlen++;
+  e->fwdused[e->fwdlen++] = i;
 }
 
 // evac_values copies an array of Values that is itself moving.
@@ -480,20 +640,38 @@ Value w_evac(WEvac *e, Value v) {
   case W_KNOT:
     return v;
   case W_HOLD:
-    if (v.aux != W_HOLD_BOXED)
-      return v; // Stilled, or an immediate held in the Value itself
+    if (v.aux == W_HOLD_NONE)
+      return v; // Stilled
+    if (v.aux != W_HOLD_BOXED) {
+      // A Held of anything but another Hold is that value where it stands,
+      // with its own tag moved aside (see w_held). That is an immediate as
+      // often as not — but it is a Thread, some text or a Web just as readily,
+      // and then the pointer is the held value's own and has to be followed
+      // like any other. Taking every unboxed Hold for an immediate left a
+      // `Held xs` carried across a turn pointing at storage the turn released.
+      return w_held(w_evac(e, w_hold_inner(v)));
+    }
     break;
   default:
     break;
   }
-  if (!v.obj || !w_evac_moves(e, v.obj))
+  if (!v.obj)
     return v;
+  if (!w_evac_moves(e, v.obj)) {
+    // A map older than the region can still point into it, if the loop owns
+    // it and wrote through it. See w_evac_map_inside.
+    if (v.tag == W_WEB || v.tag == W_CIRCLE)
+      w_evac_map_inside(e, v);
+    return v;
+  }
   void *seen = w_evac_seen(e, v.obj);
   if (seen) {
     v.obj = (WObj *)seen;
     return v;
   }
   switch (v.tag) {
+  case W_HEART:
+    return w_heart_evac(e, v);
   case W_AIR: {
     WAir *a = (WAir *)v.obj;
     WAir *n = (WAir *)w_evac_alloc(e, sizeof(WAir));
@@ -516,14 +694,22 @@ Value w_evac(WEvac *e, Value v) {
     *n = *t;
     n->obj.rc = W_SHARED;
     if (t->elems) {
-      if (w_evac_moves(e, t->elems))
+      // Storage a `weld` has written into since it was allocated can hold an
+      // element younger than itself, so its age says nothing about what is in
+      // it: the elements are read through and copied whether or not the
+      // storage is moving. The copy is this Thread's alone, and exactly its
+      // size. See W_THR_ROOMY.
+      if (thr_shares(t) || w_evac_moves(e, t->elems)) {
         n->elems = evac_values(e, t->elems, t->len);
+        n->obj.kind = W_THREAD;
+      }
     } else if (t->raw && w_evac_moves(e, t->raw)) {
       // A window on another Thread's payloads is copied as its own: the rest
-      // of that storage is not being carried.
+      // of that storage is not being carried. Payloads hold no pointers, so
+      // ones that are not moving stay where they are, room and all.
       n->raw = (int64_t *)w_evac_alloc(e, sizeof(int64_t) * (t->len ? t->len : 1));
       memcpy(n->raw, t->raw, sizeof(int64_t) * t->len);
-      n->obj.kind &= ~W_THR_BORROWED;
+      n->obj.kind &= W_THR_TAG;
     }
     v.obj = &n->obj;
     return v;
@@ -619,22 +805,109 @@ Value w_evac(WEvac *e, Value v) {
   }
 }
 
-void w_evac_end(WEvac *e) {
+static void evac_free_old(WEvac *e) {
   WEvacBlock *b = e->old;
   while (b) {
     WEvacBlock *next = b->next;
     g_mem_taken -= b->cap;
+#ifdef WEAVE_POISON
+    memset(b->data, 0xDD, b->cap);
+#endif
     free(b->data);
     free(b);
     b = next;
   }
   e->old = NULL;
+}
+
+void w_evac_end(WEvac *e) {
+  evac_free_old(e);
   e->copied = e->staged;
   e->base = g_mem_taken;
 }
 
+// Everything an evacuation keeps outside the arena, given back: the tables it
+// finds its way by. The staging blocks are evac_free_old's.
+static void evac_free_tables(WEvac *e) {
+  free(e->lo);
+  free(e->hi);
+  free((void *)e->from);
+  free(e->to);
+  free(e->fwdused);
+  e->lo = e->hi = NULL;
+  e->nspans = e->capspans = 0;
+  e->from = NULL;
+  e->to = NULL;
+  e->fwdused = NULL;
+  e->fwdcap = e->fwdlen = 0;
+}
+
+// evac_out_begin turns an evacuation round: what it has staged becomes what is
+// moving, and the copies go into the arena. This is how staging ends.
+//
+// A staging block is malloc'd, so it is outside every region — and it may
+// point *into* one: a state a search kept shares the parts of it that were
+// built before the step, and a loop's carried value shares whatever is older
+// than the loop. If the loop or the search was itself called from inside a
+// turn of another evacuating loop, those older parts are in that loop's
+// region. Its evacuation tells what to copy by address, finds the staged value
+// outside its region, and keeps it unread; the release then takes the storage
+// the staged value points to. Two nested loops that each carried a growing
+// collection crashed exactly so.
+//
+// So nothing staged outlives the loop or search that staged it. Whatever it
+// answers with is copied out of the staging blocks into fresh arena storage,
+// which lies in the enclosing region like anything else the turn built, and
+// the blocks are freed — which they never were, so this ends a leak as well.
+static void evac_out_begin(WEvac *e) {
+  for (size_t i = 0; i < e->fwdlen; i++)
+    e->from[e->fwdused[i]] = NULL;
+  e->fwdlen = 0;
+  e->old = e->gen;
+  e->gen = NULL;
+  e->into_arena = true;
+}
+
+// w_evac_leave is the way out of a loop that evacuates: v is what the loop
+// answers with, and it comes back holding no pointer into the loop's staging
+// blocks, which are freed.
+//
+// A loop that never evacuated has staged nothing and this does nothing, which
+// is every loop that stays small. One that did pays one more copy of its
+// answer. The region is moving here as well as the staging blocks: the answer
+// is built in the last turn out of the carried value — `items w`, `Held seen`
+// — so it is region storage pointing into staging, and the only way to turn
+// those pointers round is to copy what holds them.
+Value w_evac_leave(WEvac *e, WMark m, Value v) {
+  if (e->gen) {
+    evac_region(e, m);
+    evac_out_begin(e);
+    v = w_evac(e, v);
+    evac_free_old(e);
+  }
+  evac_free_tables(e);
+  return v;
+}
+
 _Noreturn void w_fail(const char *msg) {
   fprintf(stderr, "weave: %s\n", msg);
+  exit(1);
+}
+
+// w_overflow reports an Earth overflow where it was written, laid out the way
+// the compiler lays out an error: the place, the line, a caret under the verb,
+// and what to do about it.
+_Noreturn void w_overflow(const WSite *s, const char *why) {
+  if (s->line == 0) {
+    fprintf(stderr, "weave: `%s` overflowed: %s\n", s->verb, why);
+  } else {
+    fprintf(stderr, "%s:%d:%d: `%s` overflowed: %s\n", s->file, s->line, s->col, s->verb, why);
+    fprintf(stderr, " %d | %s\n", s->line, s->text);
+    int pad = snprintf(NULL, 0, "%d", s->line);
+    fprintf(stderr, " %*s | %*s^\n", pad, "", s->col - 1, "");
+  }
+  fprintf(stderr, " hint: a Heartstone holds a whole number of any size — `hearten` turns an Earth into "
+                  "one, and the arithmetic verbs work on it the same\n");
   exit(1);
 }
 
@@ -674,7 +947,41 @@ Value w_source(void) {
     if (n == 0)
       break;
   }
-  return w_air(buf, len);
+  // Windows line endings become Unix ones. An input saved by an editor that
+  // writes \r\n would otherwise put a \r on the end of every line, where
+  // `earth` refuses it, `pattern` makes it a column and `eq` stops matching —
+  // and none of that looks like a line ending when it is printed.
+  //
+  // And a byte-order mark, which the same editors put at the front of a file,
+  // goes: it is invisible, and it would make the first number of the input
+  // something `earth` cannot read.
+  size_t start = 0;
+  if (len >= 3 && (unsigned char)buf[0] == 0xEF && (unsigned char)buf[1] == 0xBB &&
+      (unsigned char)buf[2] == 0xBF)
+    start = 3;
+  size_t out = 0;
+  for (size_t i = start; i < len; i++) {
+    if (buf[i] == '\r' && i + 1 < len && buf[i + 1] == '\n')
+      continue;
+    buf[out++] = buf[i];
+  }
+  // The input is read once and kept for the rest of the run, and the first
+  // read can happen anywhere — inside a loop whose turn is a region, say, if
+  // the loop names `Source` itself. So none of it may come from the arena: the
+  // bytes already do not, and the header that holds them goes to malloc too,
+  // or the end of that turn would take it back from under the program.
+  WAir *a = (WAir *)w_raw_alloc(sizeof(WAir));
+  if (!a)
+    w_fail("out of memory reading Source");
+  a->obj.rc = W_SHARED;
+  a->obj.kind = W_AIR;
+  a->len = out;
+  a->bytes = buf;
+  a->hash = 0;
+  Value v;
+  v.tag = W_AIR;
+  v.obj = &a->obj;
+  return v;
 }
 
 // ------------------------------------------------------------------ threads
@@ -757,8 +1064,14 @@ Value *thr_boxed(WThread *t) {
 }
 
 Value thr_window(WThread *t, size_t at, size_t len) {
-  if (t->elems != NULL)
-    return w_thread(t->elems + at, len);
+  if (t->elems != NULL) {
+    Value v = w_thread(t->elems + at, len);
+    // A window on storage `weld` adds to is over that storage too, and has to
+    // say so: it starts wherever it starts, so there is no WRoom to find.
+    if (thr_shares(t))
+      v.obj->kind |= W_THR_LOOSE;
+    return v;
+  }
   return w_thread_packed(t->raw + at, len, (t->obj.kind & W_THR_TAG) | W_THR_BORROWED);
 }
 
@@ -818,6 +1131,12 @@ void w_thread_release(Value t) {
   if (t.tag != W_THREAD || !t.obj || t.obj == &g_empty.obj)
     return;
   WThread *th = (WThread *)t.obj;
+  if (thr_shares(th)) {
+    // Its elements are in storage other Threads are over as well — the one it
+    // was welded onto, at the least. Only the header is this Thread's.
+    w_free(th, sizeof(WThread));
+    return;
+  }
   if (th->elems)
     w_free(th->elems, sizeof(Value) * th->len);
   else if (th->raw && th->len && !(th->obj.kind & W_THR_BORROWED))
@@ -841,16 +1160,7 @@ Value w_held_boxed(Value inner) {
   return v;
 }
 
-Value w_hold_inner(Value v) {
-  if (v.aux == W_HOLD_NONE)
-    w_fail("tried to read a Stilled value");
-  if (v.aux == W_HOLD_BOXED)
-    return ((WHold *)v.obj)->inner;
-  Value inner = v;
-  inner.tag = v.aux;
-  inner.aux = 0;
-  return inner;
-}
+// w_hold_inner is inline, in weave.h.
 
 // -------------------------------------------------------------------- tuple
 
@@ -1045,9 +1355,16 @@ Value w_call(Value f, Value *args, int n) {
 // digests are already known to differ. Comparing keys was a quarter of Advent
 // of Code 2015 day 13, whose Web is keyed on pairs of names.
 bool w_equal(Value a, Value b) {
-  if (a.tag != b.tag)
+  if (a.tag != b.tag) {
+    // An Earth the runtime supplied where a Heartstone was meant — `sum` of
+    // nothing — is still the number it is.
+    if ((a.tag == W_HEART && b.tag == W_EARTH) || (a.tag == W_EARTH && b.tag == W_HEART))
+      return w_heart_compare(a, b) == 0;
     return false;
+  }
   switch (a.tag) {
+  case W_HEART:
+    return w_heart_compare(a, b) == 0;
   case W_EARTH:
     return a.earth == b.earth;
   case W_FIRE:
@@ -1101,9 +1418,14 @@ bool w_equal(Value a, Value b) {
 static int cmp_i64(int64_t x, int64_t y) { return x < y ? -1 : (x > y ? 1 : 0); }
 
 int w_compare(Value a, Value b) {
-  if (a.tag != b.tag)
+  if (a.tag != b.tag) {
+    if ((a.tag == W_HEART && b.tag == W_EARTH) || (a.tag == W_EARTH && b.tag == W_HEART))
+      return w_heart_compare(a, b);
     return cmp_i64(a.tag, b.tag);
+  }
   switch (a.tag) {
+  case W_HEART:
+    return w_heart_compare(a, b);
   case W_EARTH:
     return cmp_i64(a.earth, b.earth);
   case W_WATER:
@@ -1382,11 +1704,35 @@ static size_t water_text(char *out, size_t cap, double d) {
   return n;
 }
 
+// w_earth_text writes an Earth in decimal, as "%lld" would, and answers how many
+// bytes that was. `air n` is this and nothing else, and a program that builds a
+// key out of a counter — every puzzle that mines a hash — asks for it once a
+// turn: through snprintf it was a sixth of that program, most of it spent
+// reading the format string. `out` needs twenty bytes, the length of the
+// smallest Earth there is.
+size_t w_earth_text(char *out, int64_t n) {
+  char digits[20];
+  size_t k = 0;
+  // Negated as an unsigned number, so that the smallest Earth, which has no
+  // positive twin, comes out as its own magnitude.
+  uint64_t u = n < 0 ? 0 - (uint64_t)n : (uint64_t)n;
+  do {
+    digits[k++] = (char)('0' + u % 10);
+    u /= 10;
+  } while (u);
+  size_t len = 0;
+  if (n < 0)
+    out[len++] = '-';
+  while (k)
+    out[len++] = digits[--k];
+  return len;
+}
+
 static void render(SBuf *b, Value v) {
   char tmp[64];
   switch (v.tag) {
   case W_EARTH:
-    sb_put(b, tmp, (size_t)snprintf(tmp, sizeof tmp, "%lld", (long long)v.earth));
+    sb_put(b, tmp, w_earth_text(tmp, v.earth));
     break;
   case W_WATER:
     sb_put(b, tmp, water_text(tmp, sizeof tmp, v.water));
@@ -1400,6 +1746,14 @@ static void render(SBuf *b, Value v) {
   case W_AIR:
     sb_put(b, air_of(v)->bytes, air_of(v)->len);
     break;
+  case W_HEART: {
+    size_t room = w_heart_room(v);
+    char *buf = room <= sizeof tmp ? tmp : (char *)malloc(room);
+    sb_put(b, buf, w_heart_text(v, buf));
+    if (buf != tmp)
+      free(buf);
+    break;
+  }
   case W_KNOT:
     sb_put(b, tmp,
            (size_t)snprintf(tmp, sizeof tmp, "knot %d %d", v.knot.row, v.knot.col));

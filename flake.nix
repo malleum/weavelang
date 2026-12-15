@@ -117,6 +117,20 @@
               prefix = "  = ",
               highlight = "WeaveTrace",
               max_width = 120,
+              -- The <localleader> set, moved off the letters mvim already
+              -- gives <leader> (the two are both space there): d deletes to
+              -- the black hole, t and p open the picker.
+              keymaps = {
+                ["<localleader>s"] = "AocSubmit",
+                ["<localleader>c"] = "AocCheck",
+                ["<localleader>o"] = "AocProblem",
+                ["<localleader>i"] = "WeaveInputToggle",
+                ["<localleader>n"] = "AocDay next",
+                ["<localleader>N"] = "AocDay prev",
+                ["<localleader>w"] = "AocTime",
+                ["<localleader>v"] = "WeaveCalls",
+                ["<localleader>k"] = "WeaveDocToggle",
+              },
             })
             EOF
           '';

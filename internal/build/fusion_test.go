@@ -1002,6 +1002,12 @@ var corpus = []struct {
 	{"order of Knot keys", "[(knot 2 1), (knot 0 5), (knot 2 0), (knot (neg 1) 3)] | braid (w k : put w k 1) (web []) | keys", ""},
 	{"order of Fire keys", `"the quick brown fox" | fires | braid (w c : put w c 1) (web []) | keys`, ""},
 	{"order of Air keys", `["pear", "apple", "fig"] | braid (w t : put w t (len t)) (web []) | items`, ""},
+	// A map reserved before the loop has its header outside the region, and the
+	// first Air key turns its flat table into a trie whose root is inside it.
+	// The evacuation skipped any value whose header was not moving, so the
+	// release took the root back: a crash under WEAVE_POISON and
+	// WEAVE_EVAC_EAGER. See w_evac_map_inside.
+	{"a reserved map of Air keys over many turns", "names is span 1 20000 | bend (n : air (mul n 7919))\n\nnames | braid (w t : put w t (len t)) (web []) | items | take 3", ""},
 	{"order of Twine keys", "[(2, 1), (1, 9), (2, 0)] | braid (w k : put w k 1) (web []) | keys", ""},
 	{"order of Circle members", "span 1 50 | braid (c x : insert c (mod (mul x 31) 17)) (circle []) | members", ""},
 	{"order of a one-entry map", `web [(42, "x")] | items`, ""},
@@ -1432,6 +1438,48 @@ a is place sheet (knot 0 0) '#'
 b is place sheet (knot 1 1) '#'
 (cells a | count (eq '#'), cells b | count (eq '#'), cells sheet | count (eq '#'))
 `, gridInput,
+	},
+	{
+		// The typed reads and their defaults, every way a read can miss: a
+		// negative position, one past the end, the largest and smallest
+		// Earths, an empty Thread, text (which keeps the general verbs), a
+		// Thread of Threads and one of Holds. Then `mend` and `place` written
+		// through on a loop's own collection, off the end as well as on it.
+		"reads of a Thread and a grid that miss", `
+look xs i is (nth i xs else 99, first xs else 98, last xs else 97, len xs)
+
+looks xs is [neg 1, 0, 1, 2, 3, 9223372036854775807, neg 9223372036854775807] | bend (i : look xs i)
+
+text :: Air -> Earth -> (Fire, Fire, Fire, Earth)
+text t i is (nth i t else 'z', first t else 'y', last t else 'x', len t)
+
+nested xs i is nth i xs else []
+
+hd xs i is nth i xs else Stilled
+
+step 0 t is t
+step n t is step (sub n 1) (t through mend (mod n 7) n through mend (sub n 5) 0)
+
+grid g n is
+  ward n
+    0 : g
+    _ : grid (place g (knot (sub n 3) (sub n 2)) n) (sub n 1)
+
+reads g n acc is
+  ward n
+    0 : acc
+    _ : reads g (sub n 1) (add acc (cell g (knot (sub n 3) (sub 4 n)) else 1000))
+
+[air (looks [10 20 30]), air (looks []), air (looks [7]),
+ air (text "héllo" 1, text "" 0, text "héllo" 4, text "héllo" 5, text "héllo" (neg 1)),
+ air (nested [[1 2] [3]] 1, nested [[1 2] [3]] 2),
+ air (hd [Held 1, Stilled, Held 3] 1 through holds, hd [Held 1, Stilled, Held 3] 2 else 0, hd [(Held 1)] 5 through holds),
+ air (step 20 (span 1 6)),
+ air (step 20 []),
+ air (cells (grid (span 1 3 | bend (r : span 1 4 | bend (c : mul r c)) | weft 0) 8)),
+ air (reads (span 1 3 | bend (r : span 1 4 | bend (c : mul r c)) | weft 0) 9 0)]
+  through join "\n"
+`, "",
 	},
 }
 

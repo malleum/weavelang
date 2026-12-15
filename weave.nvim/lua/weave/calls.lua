@@ -14,6 +14,8 @@
 -- inside the body, so it is paid for one function at a time and only when it is
 -- asked for.
 
+require("weave.compat")
+
 local M = {}
 
 local config = require("weave.config")

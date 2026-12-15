@@ -325,3 +325,68 @@ play 30 step draw 0
       arguments: (identifier)
       arguments: (identifier)
       arguments: (integer))))
+
+================================================================================
+A guard with a chain in brackets, and the body on the line below
+================================================================================
+
+step (x, y) (a, b) where and (eq b y) (a through gt x) is
+  step (x, y) (dec a, b) through weld [(a, b)]
+step _ _ is []
+
+step (0, 0) (2, 0)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    parameters: (twine_pattern
+      (identifier)
+      (identifier))
+    parameters: (twine_pattern
+      (identifier)
+      (identifier))
+    (guard
+      condition: (application
+        function: (identifier)
+        arguments: (application
+          function: (identifier)
+          arguments: (identifier)
+          arguments: (identifier))
+        arguments: (pipeline
+          (identifier)
+          (application
+            function: (identifier)
+            arguments: (identifier)))))
+    body: (pipeline
+      (application
+        function: (identifier)
+        arguments: (twine
+          (identifier)
+          (identifier))
+        arguments: (twine
+          (application
+            function: (identifier)
+            arguments: (identifier))
+          (identifier)))
+      (application
+        function: (identifier)
+        arguments: (thread
+          (twine
+            (identifier)
+            (identifier))))))
+  (definition
+    name: (identifier)
+    parameters: (wildcard)
+    parameters: (wildcard)
+    body: (thread))
+  (output
+    (application
+      function: (identifier)
+      arguments: (twine
+        (integer)
+        (integer))
+      arguments: (twine
+        (integer)
+        (integer)))))

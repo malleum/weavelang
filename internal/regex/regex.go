@@ -42,6 +42,11 @@ const (
 	// without having moved.
 	opMark  = 10 // [op, slot]
 	opGuard = 11 // [op, slot]
+
+	// A class whose ranges are all ASCII, as a 128-bit set: one test where the
+	// ranges took a loop. `\w`, `\d` and `[^,]` are all this kind, and they
+	// are what an input-parsing pattern spends its time in.
+	opAscii = 12 // [op, negated, bits 0-63, bits 64-127]
 )
 
 // Header is how many int64s sit before the first instruction. Slot 0 holds the
@@ -497,6 +502,14 @@ func (c *compiler) node(n node) {
 	case nAny:
 		c.emit(opAny)
 	case nClass:
+		if ascii := asciiSet(n.pairs); ascii != nil {
+			words := []int64{opAscii, 0, int64(ascii[0]), int64(ascii[1])}
+			if n.neg {
+				words[1] = 1
+			}
+			c.emit(words...)
+			return
+		}
 		words := []int64{opClass, 0, int64(len(n.pairs) / 2)}
 		if n.neg {
 			words[1] = 1
@@ -559,6 +572,21 @@ func (c *compiler) repeat(n nRep) {
 			c.patch(at, len(c.code))
 		}
 	}
+}
+
+// asciiSet answers the ranges as a 128-bit set when every one of them lies in
+// ASCII, and nil when any reaches past it.
+func asciiSet(pairs []rune) *[2]uint64 {
+	var set [2]uint64
+	for i := 0; i+1 < len(pairs); i += 2 {
+		if pairs[i+1] >= 0x80 {
+			return nil
+		}
+		for r := pairs[i]; r <= pairs[i+1]; r++ {
+			set[r/64] |= 1 << (r % 64)
+		}
+	}
+	return &set
 }
 
 // star is the unbounded tail. A body that can match nothing gets a mark and a

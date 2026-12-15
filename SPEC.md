@@ -58,7 +58,7 @@ mutation — no collector and no reference counting (§13.4).
   carrying a verb of their own (§14).
 
 ```weave
-[1 2 3] | bend (x gives mul x x) | sum
+[1 2 3] as (mul this this) through sum
 ```
 - **Keywords:** `weave channel ward into where as through else failing
   remember` + the word spellings `is gives this that former latter fore mid aft`, and
@@ -95,6 +95,7 @@ nums is
 | Type | Literal | Examples |
 |---|---|---|
 | Earth (Int) | digits, `_` groups | `42`, `1_000_000` |
+| Heartstone | the same digits, any number of them | `123456789012345678901234567890` |
 | Water (Float) | decimal | `3.14`, `1.0`, `0.5` |
 | Fire (Char) | single-quoted | `'#'`, `'a'`, `'\n'` |
 | Air (Text) | double-quoted | `"hello"`, `""` |
@@ -163,6 +164,37 @@ value not equal to itself, so `eq` cannot ask.
 
 All are **unboxed** (raw `i64`/`f64`/`i32`/pointer/`i1`) — never heap-allocated.
 `Light` and `Shadow` are the two `Spirit` values (no `true`/`false`).
+
+### 4.1 `Heartstone` — the whole number of any size
+
+An Earth is sixty-four bits, and an answer too large for one stops the program
+(§12.1). A `Heartstone` is the whole number that does not stop: any size, at
+the cost of a box on the heap. It is a type of its own, not a wider Earth, so
+an Earth is still one machine word added with one instruction and nothing in an
+Earth loop pays for a number that might one day grow.
+
+Every `Reckon` verb takes one — `add`, `sub`, `mul`, `div`, `abs`, `neg`, `inc`,
+`dec`, `pow`, `sum`, `prod`, `min`, `max`, `sort` — and so does every `Whole`
+verb: `mod`, `gcd`, `lcm`, `even`, `odd`, `divby`. A number literal is a
+Heartstone wherever the types say so, as it is a Water wherever they say that,
+and a literal too long for an Earth can only be a Heartstone:
+
+```weave
+fact 0 is hearten 1
+fact n is mul (hearten n) (fact (sub n 1))
+
+[fact 25, add 99999999999999999999 1, pow (hearten 2) 100] | bend air | join " "
+```
+```text
+15511210043330985984000000 100000000000000000000 1267650600228229401496703205376
+```
+
+The two are kept apart, and the way across is a verb in each direction:
+`hearten :: Earth -> Heartstone`, and `earthen :: Heartstone -> Hold Earth`,
+which is `Stilled` when the number will not fit. `heartstone` reads one out of
+text of any length, and `heartdigits` and `heartbits` take one apart into its
+decimal or binary digits. Division rounds down and the remainder takes the
+divisor's sign, as an Earth's do, and dividing by zero answers zero.
 
 ## 5. Built-in types
 
@@ -299,7 +331,33 @@ A Thread is a strict array, so position is a load: `nth i xs` answers with a
 tests membership. `idx x xs` is the position of the first match.
 
 `weld ys xs` is xs with ys on the end, which is also how you append one
-(`weld [x] xs`) and prepend one (`weld xs [x]`). `mend i x xs` replaces a
+(`weld [x] xs`) and prepend one (`weld xs [x]`). The two do not cost the same.
+Appending is what a loop collecting its answers does, so it is the one that is
+cheap: the list is given room to grow into and the next element goes after the
+last, without the list being copied, wherever the `weld` is written. Text grows
+the same way. Prepending
+copies the list every time — collect on the end and `unwind` once if the order
+has to be the other way round.
+
+A ring that is inserted into and taken from at a moving cursor — the marbles of
+2018 day 9, the cups of 2020 day 23, any linked list a puzzle describes — is
+two Threads of links rather than a structure of its own: `next` and `prev` say,
+for each item, which item sits after and before it. Placing an item after `a`
+is four `mend`s, taking one out is two, and walking is an `nth`:
+
+```weave-part
+place a m next prev is
+  weave b is nth a next else 0
+  ( next through mend a m through mend m b
+  , prev through mend m a through mend b m
+  )
+```
+
+A loop that hands both Threads straight back to itself writes them in place
+(§13), so each step costs what it would in C: the full marble game, seven
+million marbles, runs in 0.15 s, where Python's `collections.deque` takes 1.5 s.
+`aoc/battery/y18d09.weave` is the whole program. Marking the loop `inplace`
+(§13) makes a change that would make it copy a compile error. `mend i x xs` replaces a
 position, leaving the Thread alone when there is no such position, the way `place`
 does for a grid, and `twist i f xs` is `mend` when the new value is worked out
 from the old one. `sever n xs` cuts in two and hands back both halves. None of
@@ -317,7 +375,11 @@ accepts. It is what an input made of records with a header line wants, where
 `chunk` (fixed size) and `blocks` (blank lines) do not fit:
 
 ```weave
-["a", "1", "2", "b", "3"] | cleave (l : like "[a-z]" l) | bend len | bend air | join " "
+["a" "1" "2" "b" "3"]
+  through cleave (like "[a-z]" this)
+  as len
+  as air
+  through join " "
 ```
 ```
 3 2
@@ -341,15 +403,15 @@ chain that ends any other way is refused where it is written rather than run —
 the diagnostic prints this same list.
 
 ```weave-part
-flow (mul 2) 1 | seek (gt 1000)          # Held 1024
-wheel [1 2 3] | take 7 | sum             # 13, the wrap-around for free
-wheel [1 2 3] | scan add 0 | dupe        # the first running total seen twice
-flow next 27 | takewhile (neq 1) | len   # the Collatz chain from 27
-primes | takewhile (lt 1000) | len       # 168, the primes below a thousand
-primes | nth 999                         # Held 7919, the thousandth
-flow ((a, b) : (b, add a b)) (0, 1)
-  | bend ((a, _) : a)
-  | take 10                              # the first ten Fibonacci numbers
+flow (mul 2) 1 through seek (gt 1_000)             # Held 1024
+wheel [1 2 3] through take 7 through sum           # 13, the wrap-around for free
+wheel [1 2 3] through scan add 0 through dupe      # the first running total seen twice
+flow collatz 27 through takewhile (neq 1) through len  # the Collatz chain from 27
+primes through takewhile (lt 1_000) through len    # 168, the primes below a thousand
+primes through nth 999                             # Held 7919, the thousandth
+flow (latter, add former latter) (0, 1)
+  as ((a, _) gives a)
+  through take 10                                  # the first ten Fibonacci numbers
 ```
 
 Binding one of the three to a name, or ending a chain with something that must
@@ -393,13 +455,13 @@ be given either way round, and a box running off the grid is clipped rather than
 wrong.
 
 ```weave
-g is [[1, 2, 3], [4, 5, 6], [7, 8, 9]] | weft 0
+g is [[1 2 3] [4 5 6] [7 8 9]] through weft 0
 
 t is tallies g
 
 [tallied t (knot 1 1) (knot 2 2), tallied t (knot 0 0) (knot 2 2)]
-  | bend air
-  | join " "
+  as air
+  through join " "
 ```
 ```
 28 45
@@ -411,7 +473,7 @@ a **sparse** shape — a `Thread Knot` rather than a `Pattern` — and hands bac
 every distinct one:
 
 ```weave
-[(knot 0 0), (knot 0 1), (knot 1 0)] | turns | len | air
+[knot 0 0, knot 0 1, knot 1 0] through turns through len through air
 ```
 ```
 4
@@ -466,12 +528,12 @@ a finished graph. A Link is asked *while* the joining happens — which is what
 Kruskal's algorithm needs, and every minimum-spanning-tree puzzle with it.
 
 ```weave
-l is link [1, 2, 3, 4, 5]
+l is link [1 2 3 4 5]
 
 joined is bind (bind l 1 2) 4 5
 
-[air (bound joined 1 2), air (bound joined 1 3), air (clumped joined | bend len)]
-  | join " "
+[air (bound joined 1 2), air (bound joined 1 3), air (clumped joined as len)]
+  through join " "
 ```
 ```
 Light Shadow [2 1 2]
@@ -486,6 +548,11 @@ bound only to itself.
 
 ### 5.6 `Knot` — a grid coordinate
 `knot row col`; accessors `row` and `col`, and `mdist` for the distance between two.
+A hex grid uses the same Knot, read as axial coordinates: `hexnear k` is its six
+neighbours — the steps (-1, 0), (1, 0), (0, -1), (0, 1), (-1, 1) and (1, -1) —
+and `hexdist a b` the steps between two cells. A puzzle's compass names map onto
+those six once; for 2017 day 11's `n ne se s sw nw` they are (-1, 0), (-1, 1),
+(0, 1), (1, 0), (1, -1), (0, -1).
 
 ### 5.7 `Hold a` — Option, `Held a | Stilled`
 Replaces null. `Held` = holding a value; `Stilled` = severed, nothing here.
@@ -515,8 +582,9 @@ as a particle.
 divide _ 0 is Gentled "divide by zero"
 divide a b is Woven (div a b)
 
-divide 10 0 | rescue 0        # 0
-divide 10 0 failing "fine"    # "divide by zero"
+divide 10 0 through rescue 0  # 0
+
+divide 10 0 failing "fine"  # "divide by zero"
 ```
 
 That is a program's own decision to treat zero as a failure, not the
@@ -533,7 +601,9 @@ deltas is [1, neg 2, 3, 1]
 deltas
   through wheel
   through scan add 0
-  through gentle (s n gives pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0])
+  through gentle
+    (s n gives pick (member s n) (Gentled n) (Woven (insert s n)))
+    (circle [0])
   failing 0
 ```
 ```
@@ -553,7 +623,7 @@ total [x ..rest] is add x (total rest)
 pair [a b] is add a b
 pair _ is 0
 
-[total [1 2 3 4], pair [3 4], pair [1 2 3]] | bend air | join " "
+[total [1 2 3 4], pair [3 4], pair [1 2 3]] as air through join " "
 ```
 ```
 10 7 0
@@ -580,10 +650,10 @@ initial t is
 runes :: Air -> Earth
 runes t is
   ward t
-    [] gives 0
+    []         gives 0
     [_ ..rest] gives inc (runes rest)
 
-[initial "hello", air (runes "naïve")] | join " "
+[initial "hello", air (runes "naïve")] through join " "
 ```
 ```
 h 5
@@ -610,7 +680,9 @@ head from the alternatives, and `|` reads as "or":
 
 ```weave
 Direction is North | South | East | West
+
 Move is Step Direction Earth | Rest
+
 Tree a is Leaf | Node (Tree a) a (Tree a)
 ```
 
@@ -632,7 +704,12 @@ Tree a is Leaf | Node (Tree a) a (Tree a)
   written `(name Type)` — `State is State (me Earth) (mana Earth)`. A name
   then reads its field (`me s`), and `mend` and `twist` change one, with the
   name where a Thread's position would go: `s | mend mana 250 | twist me (sub
-  _ 8)`. Construction and patterns stay positional. A local that shares the
+  _ 8)`, and a nested record is changed by nesting them: `twist cpu (twist pc
+  inc) game`. Construction and patterns may be positional or by name, never
+  both at once: `State (mana is 500) (me is 50)` gives every field, once, in
+  any order, and `State (mana is m)` matches the fields it names and leaves the
+  others unmatched, as `_`. Both are rewritten into the positional forms
+  before anything else reads the file. A local that shares the
   name is the local, and `mend` beside it the ordinary verb. Only one
   constructor is allowed, so that every read is total; the three are
   generated as ordinary definitions before checking, so nothing past the
@@ -657,8 +734,9 @@ carries nothing is built once and shared, so `North` costs nothing to mention.
 ### 6.1 Top level — bare, no keyword
 The presence of parameters distinguishes a value from a function:
 ```weave
-answer is 42                  # value
-square n is mul n n           # function of one arg
+answer is 42  # value
+
+square n is mul n n  # function of one arg
 ```
 
 ### 6.2 Multi-clause heads + destructuring (recommended over Clojure-style)
@@ -669,8 +747,7 @@ fib 0 is 0
 fib 1 is 1
 fib n is add (fib (sub n 1)) (fib (sub n 2))
 
-dist (knot r1 c1) (knot r2 c2) is
-  add (abs (sub r1 r2)) (abs (sub c1 c2))
+dist (knot r1 c1) (knot r2 c2) is add (abs (sub r1 r2)) (abs (sub c1 c2))
 ```
 A clause may also carry a `where` condition, which narrows it beyond what its
 patterns can say — see §9.1, and in particular why a guarded clause does not
@@ -684,13 +761,13 @@ now that top level is bare.)
 busy g k is
   weave here is at g k
   ward here
-    Held '#' : gte 2 (count (eq '#') (nb8 g k))
-    _        : Shadow
+    Held '#' gives gte 2 (count (eq '#') (nb8 g k))
+    _        gives Shadow
 
 solve is
-  weave nums is Source | lines | glean earth
+  weave nums is Source through lines through glean earth
   channel big n is gt 100 n
-  nums | sift big | sum
+  nums through sift big through sum
 ```
 **A binding may take its value apart**, the way a parameter already could:
 
@@ -707,8 +784,12 @@ f p is
 A bare name is still a name — `weave x is 1` binds and does not match — so the
 shapes that count are the bracketed ones and `_`, which is what anyone reaches
 for. One pattern and no alternative means it has to cover everything the value
-could be, so a refutable one is the same soft diagnostic a one-armed `ward`
-gets: it compiles, and traps if the value does not match.
+could be, so a refutable one — `weave [a b] is words line`, which a line of
+three words would not match — gets the same soft diagnostic a one-armed `ward`
+gets: an error in a program, and in the REPL a note, since a definition being
+written a line at a time is incomplete in between (where it compiles to a trap
+on the case it misses). Taking a value of unknown length apart is a `ward`,
+which has room for the other case: `ward words line ([a b] : …) (_ : …)`.
 
 The top-level form expands, between parsing and checking, into a hidden
 definition holding the whole value and one projection per name. A top-level
@@ -723,8 +804,8 @@ lifted to the top level:
 total xs is
   channel go acc ys is
     ward ys
-      [] : acc
-      [x ..rest] : go (add acc x) rest
+      []         gives acc
+      [x ..rest] gives go (add acc x) rest
   go 0 xs
 
 total [1 2 3 4]
@@ -741,8 +822,10 @@ signature:
 ```weave
 walk w h is
   weave limit is mul w h
-  channel down d is ward (lt limit d) (Light gives across (add d w)) (Shadow gives d)
-  channel across d is ward (lt limit d) (Light gives down (add d h)) (Shadow gives d)
+  channel down d is
+    ward (lt limit d) (Light gives across (add d w)) (Shadow gives d)
+  channel across d is
+    ward (lt limit d) (Light gives down (add d h)) (Shadow gives d)
   down 0
 
 walk 3 4
@@ -836,7 +919,7 @@ it, which no pattern can ask:
 grade n is
   ward n
     x where gt 100 x gives "big"
-    x where gt 10 x gives "middling"
+    x where gt 10 x  gives "middling"
     _ gives "small"
 
 grade 500
@@ -993,6 +1076,23 @@ Source | lines | bend (line : len line)
 xs | braid (acc x : add acc x) 0
 ```
 
+A lambda whose line **ends at its `:`** has a block body below it, exactly as a
+definition's does after `is`: `weave` and `channel` bindings, wards with their
+arms indented, then the result. The block is indented past the line the lambda
+starts on, and the `)` closes it — on the last line of the body or on a line of
+its own. A bracketed ward arm takes a block the same way.
+```weave-part
+grid | bend (row :
+  weave cells is row | fires
+  ward cells | count (eq '#')
+    0 : "empty"
+    n : air n)
+```
+Brackets inside the block suspend layout as they do anywhere. A body begun on
+the `:` line may still run on to the next line as a continuation, but a block
+may not start partway through it; that is reported once, with the way to
+write it.
+
 ### 10.1a The hole words — the arguments you did not name
 
 A one-off function needs no parameter names. Seven words stand for what the
@@ -1073,7 +1173,7 @@ got. Both groups are claiming components of different values. Name the parts
 instead, which at this width is what a pattern is for:
 
 ```weave-part
-triples | bend ((a, b, c) : add a (mul b c))
+triples as ((a, b, c) gives add a (mul b c))
 ```
 
 The pairs case does not show this, because `add former latter` needs no inner
@@ -1097,10 +1197,11 @@ each puzzle uses that differently. So the answer is a `Weaving`, and which side
 it comes back on is the question *was this pinned down*:
 
 ```weave
-one is weft 0 [[2, 3, 13], [1, 1, 5]] | solve
-many is weft 0 [[1, 1, 1, 6]] | solve
+one is weft 0 [[2 3 13] [1 1 5]] through solve
 
-[air one, air many] | join "\n"
+many is weft 0 [[1 1 1 6]] through solve
+
+[air one, air many] through join "\n"
 ```
 ```
 Woven [2 3]
@@ -1123,8 +1224,8 @@ pass through the place where every free unknown is zero. The first two have
 nothing loose either, so all three Threads come back empty.
 
 ```weave
-[air (weft 0 [[2, 3]] | solve), air (weft 0 [[1, 1, 2], [1, 1, 5]] | solve)]
-  | join " "
+[air (weft 0 [[2 3]] through solve), air (weft 0 [[1 1 2] [1 1 5]] through solve)]
+  through join " "
 ```
 ```
 Gentled ([], [], []) Gentled ([], [], [])
@@ -1135,6 +1236,31 @@ their gcd leaves behind and divided by their content afterwards, which is what
 keeps the entries from growing the way plain elimination makes them. A system
 that would need numbers larger than an Earth stops the program rather than
 wrapping, and says so.
+
+### 10.1.2 `brink` — the least answer that is enough
+
+Many constraint days are not a system at all but a threshold: the least fuel
+that lasts, the first second the line fails, the smallest button press that
+gets past a mark. When a guess can only be told *too small* or *big enough*,
+`brink test lo hi` finds the boundary by halving — the smallest `n` from `lo`
+to `hi` that `test` answers Light to, as a `Hold`.
+
+```weave
+# The fewest seconds after which a boat held for t seconds beats 940200 mm.
+far t is mul t (sub 71_530 t)
+
+brink (t gives gt 940_200 (far t)) 0 35_765
+```
+```
+Held 14
+```
+
+`test` must answer Shadow up to some point and Light from there on. It is asked
+about sixty-four times whatever the width of the range, the whole span of an
+Earth included. When `test hi` is Shadow nothing in range is enough and the
+answer is `Stilled`; an empty range answers the same. A test that turns back to
+Shadow after turning Light answers *some* boundary, not necessarily the first —
+that is a property of halving, and the reason the rule is stated.
 
 ### 10.2 `ward` as expression
 Every `ward` yields a value (all arms same type).
@@ -1170,7 +1296,7 @@ xs` — `and` is an ordinary function of two evaluated arguments.
 
 ## 11. Talents (minimal typeclasses)
 
-Five built-in Talents cover AoC ergonomics. User-defined Talents are not a
+Seven built-in Talents cover AoC ergonomics. User-defined Talents are not a
 thing: nothing in an Advent of Code program has wanted one, and adding them
 would mean dictionary passing or specialisation for every constrained call.
 
@@ -1179,7 +1305,8 @@ would mean dictionary passing or specialisation for every constrained call.
 | `Eq` | `eq`, `neq` | all Powers, Twine, Knot |
 | `Ord` | `lt`, `lte`, `gt`, `gte`, `sort`, `Taveren` order | Earth, Water, Fire, Air |
 | `Show` | display / output rendering | all built-ins |
-| `Reckon` | `add`, `sub`, `mul`, `div`, `abs`, `neg`, `sum` | Earth, Water |
+| `Reckon` | `add`, `sub`, `mul`, `div`, `abs`, `neg`, `sum` | Earth, Water, Heartstone |
+| `Whole` | `mod`, `gcd`, `lcm`, `even`, `odd`, `divby` | Earth, Heartstone |
 | `Bulk` | `len` | Air, Thread, Web, Circle, Taveren, Pattern |
 | `Ply` | `take`, `drop`, `sever`, `unwind`, `turn`, `weld`, `repeat` | Air, Thread |
 
@@ -1219,8 +1346,12 @@ first is, `marks` says every place it is, and `allmarks` says the same counting
 the ones that overlap:
 
 ```weave
-[air (contains "ab" "xxabxxab"), air (mark "ab" "xxabxxab"), air (marks "ab" "xxabxxab"),
- air (marks "aa" "aaaa"), air (allmarks "aa" "aaaa")] | join " | "
+[ air (contains "ab" "xxabxxab")
+, air (mark "ab" "xxabxxab")
+, air (marks "ab" "xxabxxab")
+, air (marks "aa" "aaaa")
+, air (allmarks "aa" "aaaa")
+] through join " | "
 ```
 ```
 Light | Held 2 | [2 6] | [0 2] | [0 1 2]
@@ -1242,7 +1373,7 @@ point still counts, since this reads input rather than source:
 point, `delve` says it:
 
 ```weave
-"Game 11: 3 blue, 4 red" | delve "Game {}: {}"
+"Game 11: 3 blue, 4 red" through delve "Game {}: {}"
 ```
 ```weave
 Held ["11" "3 blue, 4 red"]
@@ -1255,9 +1386,9 @@ not have the shape you said is `Stilled` rather than a guess, which is what
 makes `glean` the natural way to read a whole file:
 
 ```weave
-["3-5", "not a range", "8-1"]
-  | glean (l : delve "{}-{}" l)
-  | bend (p : p | harvest earth | rescue [] | sum)
+["3-5" "not a range" "8-1"]
+  through glean (delve "{}-{}" this)
+  as (this through harvest earth through rescue [] through sum)
 ```
 ```weave
 [8 9]
@@ -1277,8 +1408,8 @@ and `snares` gives every one:
 line is "why mul(11,8) then mul(3,7)"
 
 snares "mul\\((\\d+),(\\d+)\\)" line
-  | bend ((a, b) gives mul (earth a | otherwise 0) (earth b | otherwise 0))
-  | sum
+  as ((a, b) gives mul (earth a else 0) (earth b else 0))
+  through sum
 ```
 ```
 109
@@ -1301,7 +1432,8 @@ pattern that is only known once the program runs:
 
 ```weave-part
 p is "(\\d+)"
-snare p line          # refused: `snare` needs its pattern written out as text
+
+snare p line  # refused: `snare` needs its pattern written out as text
 ```
 
 Having read the pattern anyway, the compiler says what is wrong with it. A bad
@@ -1309,7 +1441,7 @@ pattern is a **compile error at the character it is on**, not something a run
 discovers:
 
 ```weave-part
-snare "a{3,1}" line   # refused: the counts are the wrong way round
+snare "a{3,1}" line  # refused: the counts are the wrong way round
 ```
 
 This is the part that differs from every other language's regex, and it is the
@@ -1340,7 +1472,9 @@ anything else: `lines Source | glean (snare "=(\\d+)")`.
 ## 12. Source & output
 
 - `Source : Air` — the raw program input. Shape it with `lines`, `fires`,
-  `words`, `pattern`, `earth`, `delve`.
+  `words`, `pattern`, `earth`, `delve`. Input saved with Windows line endings
+  reads as if it had not been: a `\r\n` is a line break, and no line or row
+  ends in a stray `\r`.
 - **Output** is every bare top-level expression, in the order it was written,
   rendered via `Show`: Earth/Water/Air print bare; `Thread` prints one element
   per line; a `Hold` prints as `Held x` or `Stilled`, so an answer that might
@@ -1355,6 +1489,7 @@ anything else: `lines Source | glean (snare "=(\\d+)")`.
   digits is [3 1 4 1 5]
 
   digits through sum
+
   digits through prod
   ```
   ```
@@ -1417,8 +1552,20 @@ that is not equal to itself, so `eq` cannot ask. `sqrt` and `log` of a negative
 answer NaN for the same reason.
 
 With that, a checked Weave program has almost nothing left that can stop it
-part-way. What remains is the opt-in overflow check (`weave build -overflow`),
-`solve` on numbers too large for an Earth, and running out of memory.
+part-way, and each of what remains stops it with a message rather than a wrong
+answer or silence:
+
+- **An Earth too large for an `int64`.** `add`, `sub`, `mul`, `neg`, `abs`,
+  `inc`, `dec`, `pow`, `sum` and `prod` are checked, and the program stops the
+  way a compile error does: the file, line and column, the verb as it was
+  written there — `sum` for a `sum`, not the `add` inside it — the line with a
+  caret under it, and a hint pointing at `Heartstone`.
+  `weave build -wrap` compiles C's wrapping instead.
+- **A recursion deeper than the stack.** A program gets a 1 GB stack, reserved
+  rather than taken, so a recursion that is not a tail call can go a million
+  levels deep; one with no bottom stops with `ran out of stack` and exit status
+  10. `WEAVE_STACK` sets another size.
+- **`solve` on numbers too large for an Earth**, and running out of memory.
 
 ## 12.2 `rask`, `crust`, `domain` — handing a program to another language
 
@@ -1469,7 +1616,7 @@ recursion costs what a loop costs and the C stack does not grow.
 total 0 acc is acc
 total n acc is total (sub n 1) (add acc n)
 
-total 100000000 0
+total 100_000_000 0
 ```
 
 runs in about a third of a second and uses one stack frame. The arguments are
@@ -1490,7 +1637,7 @@ iseven n is isodd (sub n 1)
 isodd 0 is Shadow
 isodd n is iseven (sub n 1)
 
-iseven 50000000
+iseven 50_000_000
 ```
 
 runs in one frame. Every member keeps its own entry point, so an ordinary call
@@ -1521,9 +1668,9 @@ new grid," but the runtime checks `sheet`'s refcount:
 
 ```weave-part
 twice g k1 v1 k2 v2 is
-  weave g2 is place g k1 v1    # g unused below -> in-place
-  weave g3 is place g2 k2 v2   # g2 dead        -> in-place
-  g3                         # a chain of O(1) updates, as Go's g[k]=v is
+  weave g2 is place g k1 v1  # g unused below -> in-place
+  weave g3 is place g2 k2 v2  # g2 dead        -> in-place
+  g3  # a chain of O(1) updates, as Go's g[k]=v is
 ```
 Proving it takes two halves, because neither alone is enough.
 
@@ -1591,6 +1738,24 @@ nothing about the program, a loop that never updates its collection says nothing
 analyses lost it. `weave run -why` says the same thing. Where `weave build
 -tally` answers *where the memory went*, this answers *why*.
 
+**`inplace` before a definition makes it a demand.** A report waits to be asked
+for; a simulation that has to run in place should not depend on someone
+remembering to ask. Written before the name — `inplace play m cur next prev is
+…` — it says that every collection the loop updates in its own tail call is to
+be written through, and the program does not compile if one would be copied.
+The error is the report's, at the same mention, with the same hint:
+
+```text
+ring.weave:1:69: `go` is marked `inplace`, but it copies `xs` on every turn
+ hint: this argument reads `xs` after the update beside it has already written through, …
+```
+
+A parameter the loop only reads is not held to anything, and the generated code
+is the code the unmarked loop gets: the marker changes nothing but whether a
+copy is allowed. It marks a loop, so a definition that never calls itself in
+tail position, or one that is also `remember`ed, is refused. Builds that turn
+in-place updates off on purpose (`-no-in-place`) skip the check.
+
 Two shapes carry an update: a **self-tail-recursive parameter**, and a **fold's
 accumulator** — `braid` or `gentle`. `gentle` is `braid` that may stop and
 threads its accumulator identically; its step answers `Woven acc` to carry on,
@@ -1608,7 +1773,7 @@ The default is the whole of the condition, and it is not a tidiness rule.
 has already changed the accumulator's storage — so
 
 ```weave-part
-gentle step t xs | rescue t
+gentle step t xs through rescue t
 ```
 
 must be refused, and is. It reads as "if this item fails, keep what we had",
@@ -1744,7 +1909,7 @@ worth that.
 
 The authoritative catalogue is `internal/prelude/prelude.go`, which the
 compiler parses at start-up — the signatures there *are* these signatures, and
-there are 279 of them. **[docs/verbs.md](docs/verbs.md) lists every one, with
+there are 294 of them. **[docs/verbs.md](docs/verbs.md) lists every one, with
 its type and what it does**, generated from that same table by `make docs`; a
 test fails if it falls out of date, so no verb can exist without appearing
 there. `weave docs` serves the same vocabulary as a page with search over every
@@ -1891,13 +2056,18 @@ rescue    : a -> Weaving a e -> a
 snag      : e -> Weaving a e -> e                      # `failing d` as a particle
 
 # Numbers / logic (no operators — these are the verbs)
-add sub mul div mod  : a -> a -> a                     # needs Reckon
+add sub mul div      : a -> a -> a                     # needs Reckon
+mod gcd lcm          : a -> a -> a                     # needs Whole
 abs neg              : a -> a
 min max              : a -> a -> a                     # needs Ord
 eq neq               : a -> a -> Spirit                # needs Eq
 lt lte gt gte        : a -> a -> Spirit                # needs Ord
-even odd             : Earth -> Spirit
-divby                : Earth -> Earth -> Spirit        # divby d n  ==  n mod d == 0
+even odd             : a -> Spirit                     # needs Whole
+divby                : a -> a -> Spirit                # divby d n  ==  n mod d == 0
+hearten              : Earth -> Heartstone             # room to grow without end
+earthen              : Heartstone -> Hold Earth        # Stilled when it will not fit
+heartstone           : Air -> Hold Heartstone          # any number of digits
+heartdigits heartbits : Heartstone -> Thread Earth     # most significant first
 sqrt cbrt            : a -> Water                      # needs Reckon
 log log2 log10       : a -> Water                      # natural, bits, digits
 pi e inf nan         : Water                           # the four constants
@@ -1976,24 +2146,22 @@ folding, and common subexpressions within one expression. Those need no table.
 
 ```weave
 # input: one Earth per line. part1: two entries summing to 2020, multiplied.
-#        part2: three entries summing to 2020, multiplied.
+# part2: three entries summing to 2020, multiplied.
 
-nums is Source | lines | bend earth | bend (otherwise 0)
+nums is Source through lines as earth as otherwise 0
 
 part1 is
   weave pair is
-    nums | seek (a :
-      nums | any (b : eq 2020 (add a b)))
+    nums through seek (a gives nums through any (b gives eq 2_020 (add a b)))
   ward pair
-    Held a  : mul a (sub 2020 a)
-    Stilled : 0
+    Held a  gives mul a (sub 2_020 a)
+    Stilled gives 0
 
 part2 is
-  weave hit is
-    combos 3 nums | seek (t : eq 2020 (sum t))
+  weave hit is combos 3 nums through seek (t gives eq 2_020 (sum t))
   ward hit
-    Held t  : prod t
-    Stilled : 0
+    Held t  gives prod t
+    Stilled gives 0
 
-[part1, part2] | bend air | join "\n"
+[part1 part2] as air through join "\n"
 ```

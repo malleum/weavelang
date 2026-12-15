@@ -177,6 +177,22 @@ func TestSignatureMismatchIsCaught(t *testing.T) {
 	fails(t, "twice :: Air -> Air\ntwice n is mul 2 n\ntwice \"x\"", "Air has no Reckon Talent")
 }
 
+// A signature decides what a parameter is before the body is read, not after.
+// `first name` answers a Fire out of text and an element out of a Thread, and
+// the stage of a chain with a hole in it is settled before its clause is
+// finished — so this was told it took a Thread of Fire, and the hint was to
+// give it the signature it already had.
+func TestASignatureSaysAParameterIsTextBeforeTheBodyIsRead(t *testing.T) {
+	src := "reg :: Air -> Earth\nreg name is ord (first name else 'a') through sub _ 97\n\nreg \"c\"\n"
+	info := ok(t, src)
+	if got := declType(t, info, "reg"); got != "Air -> Earth" {
+		t.Errorf("reg :: %s", got)
+	}
+	// Disagreeing with the signature is still found, in the same words.
+	fails(t, "reg :: Air -> Earth\nreg name is name through sum\n\nreg \"c\"\n", "")
+	fails(t, "twice :: Air -> Air\ntwice n is mul 2 n\ntwice \"x\"", "Air has no Reckon Talent")
+}
+
 func TestUnknownTypeInSignature(t *testing.T) {
 	fails(t, "f :: Threed a -> Earth\nf xs is 1\nf [1]", "unknown type `Threed`")
 }
@@ -536,11 +552,13 @@ func TestAPipelineBlamesTheStageThatFailed(t *testing.T) {
 		line, col int
 	}{
 		{
-			// `pairs` yields tuples, so `sift` — expecting a Thread of
-			// Threads — is where this goes wrong, at column 26.
+			// `pairs` yields tuples, so `first p` inside the `sift` — which
+			// reads an element out of a Thread or text, not a pair — is
+			// where this goes wrong, at column 40: the failing stage, and
+			// the call in it that failed.
 			name: "the failing stage, not the first one",
-			src:  "Source | fires | pairs | sift (p : eq (head p) (last p)) | len\n",
-			line: 1, col: 26,
+			src:  "Source | fires | pairs | sift (p : eq (first p) (last p)) | len\n",
+			line: 1, col: 40,
 		},
 		{
 			// A stage written as a bare name has no position of its own, so
@@ -551,8 +569,8 @@ func TestAPipelineBlamesTheStageThatFailed(t *testing.T) {
 		},
 		{
 			name: "through reads the same way",
-			src:  "Source\n  through fires\n  through pairs\n  through sift (p : eq (head p) (last p))\n",
-			line: 4, col: 11,
+			src:  "Source\n  through fires\n  through pairs\n  through sift (p : eq (first p) (last p))\n",
+			line: 4, col: 25,
 		},
 	}
 	for _, c := range cases {
@@ -680,8 +698,8 @@ func TestTheElementVerbsReadTextToo(t *testing.T) {
 	ok(t, "air (nth 0 [[1 2] [3]] else [])\n")
 	ok(t, "f xs is first xs else 0\n\nair (f [7 8])\n")
 	// A container that is neither is a mistake, reported at the verb.
-	fails(t, "air (first (web [(1, 2)]) else 0)\n", "`first`: expected Web a b, found Thread a")
-	fails(t, "air (nth 0 5 else 0)\n", "`nth`: Thread a has no Reckon Talent")
+	fails(t, "air (first (web [(1, 2)]) else 0)\n", "`first` takes a Thread or some text, and this is Web Earth Earth")
+	fails(t, "air (nth 0 5 else 0)\n", "`nth` takes a Thread or some text, and this is Earth")
 }
 
 // The container has to be known where the verb is written. Anywhere it is not,
@@ -865,6 +883,24 @@ func TestMistakesSayWhatWentWrong(t *testing.T) {
 		// to arrive as an unknown name with nothing said about the binder.
 		{"a misspelt binder", "total si 5\n\ntotal\n", "did you mean `is`?"},
 
+		// The right word in the wrong language. `map` is two letters from
+		// `max`, and somebody who typed it was not reaching for `max`.
+		{"another language's name for a verb",
+			"[1 2 3] | map inc | sum\n", "Weave's `map` is `bend`"},
+		{"another language's name, with what the verb does",
+			"[1 2 3] | filter even | sum\n", "sift test xs"},
+		{"a name from the long tail", "[1 2 3] | foldl add 0\n", "Weave's `foldl` is `braid`"},
+		{"a name that leads to a keyword", "memoize 5\n", "Weave's `memoize` is `remember`"},
+		// `int` is one letter from `into`. Both are said, the likelier first.
+		{"a name one letter from a punctuation word",
+			"int \"5\"\n", "Weave's `int` is `earth`"},
+		{"and the punctuation word is still offered",
+			"int \"5\"\n", "or did you mean `into`?"},
+		// A name the program binds further down is that name, whatever another
+		// language uses the word for.
+		{"a name bound below is not another language's",
+			"part is\n  weave a is head\n  weave head is 1\n  a\n\npart\n", "is bound on line 3"},
+
 		// A call left short of its arguments is a function, and "a function has
 		// no Show Talent" names the symptom rather than the mistake.
 		{"a call left short", "add 1\n", "still waiting for Earth"},
@@ -903,6 +939,25 @@ func TestAThreadOfFunctionsWrittenOutIsNotLectured(t *testing.T) {
 	}
 }
 
+// A local with a field's name is the local, and `mend pc 7 regs` with a local
+// `pc` is the Thread `mend` writing position pc — which type-checks whenever the
+// local is an Earth, so nothing else would say so. It is warned about; the
+// field's own use, with no local in the way, is not.
+func TestALocalHidingAFieldIsAWarning(t *testing.T) {
+	src := "Cpu is Cpu (pc Earth) (regs (Thread Earth))\n\n" +
+		"step cpu is mend pc (inc (pc cpu)) cpu\n\n" +
+		"poke regs pc is mend pc 7 regs\n\n" +
+		"[pc (step (Cpu 0 [1 2])), poke [1 2 3] 1 through sum]\n"
+	bag := checkSource(t, src)
+	if !bag.Empty() {
+		t.Fatalf("hiding a field must not stop the compilation:\n%s", bag)
+	}
+	warned := bag.Warnings()
+	if len(warned) != 1 || !strings.Contains(warned[0].Msg, "the local `pc` hides the field") || warned[0].Pos.Line != 5 {
+		t.Fatalf("want one warning about the local `pc` on line 5, got %v", warned)
+	}
+}
+
 // A definition that takes a verb's name is allowed, and warned about: the
 // program compiles, and says which definition hid which verb. A module's verbs
 // count only once the file asks for the module.
@@ -930,4 +985,52 @@ func TestACallWrittenAsAtomsSaysSo(t *testing.T) {
 	fails(t, "next n is [add n 1]\nnext 3\n", "`[(add n 1)]`")
 	ok(t, "fs is [inc dec]\nlen fs\n")
 	ok(t, "next n is [add n 1, 5]\nnext 3\n")
+}
+
+// ------------------------------------------- text read inside a lambda or clause
+
+// `nth`, `first` and `last` read text as readily as a Thread, and what decides
+// which is what the container turns out to be. It used to be decided at the
+// call, before anything else had a say: a lambda mapped over lines is inferred
+// before the lines are, and one clause of a function settled on its own before
+// the clauses were put together.
+func TestTextIsReadInsideALambdaAndAcrossClauses(t *testing.T) {
+	ok(t, "Source | lines | bend (l : nth 3 l else ' ') | spell\n")
+	ok(t, "Source | lines | sift (l : eq '#' (first l else '.')) | len\n")
+	ok(t, `spring s n where lt n (len s) is 0
+spring s n where contains "." (take n s) is 0
+spring s n where eq '#' (nth n s else '.') is 0
+spring s n is 1
+
+spring "??#" 2
+`)
+	// A Thread is still a Thread when nothing says otherwise.
+	ok(t, "f xs is first xs else 0\n\nf [1 2]\n")
+}
+
+// ------------------------------------------------------- hints that say what to do
+
+func TestABuiltInGivenTextWhereItWantsAThreadSaysFires(t *testing.T) {
+	fails(t, "cross [1 2] \"ab\"\n", "`fires text` is the text as a Thread of its characters")
+}
+
+func TestAPatternLambdaThatAnswersAHoldSaysSo(t *testing.T) {
+	fails(t, "[[1 2 3]] | seek ([a b c] : eq a 1) | holds\n", "this lambda answers a Hold")
+}
+
+func TestAThreadOfAtomsHintNamesTheCallItCannotSpell(t *testing.T) {
+	fails(t, "P is N Earth | L (Thread P)\n\nx is L [L [(N 2)]]\n\nair x\n", "`[(L …)]`")
+}
+
+// A value cannot refer to itself, so inside one its name still means what it
+// meant outside: a local named after a verb can be the verb's answer. Only a
+// `channel`, which is a function, sees its own name.
+func TestALocalNamedAfterAVerbCanUseIt(t *testing.T) {
+	ok(t, "f xs is\n  weave first is xs through first else 0\n  add first 1\n\nf [4 5]\n")
+	ok(t, "f n is\n  channel down k is pick (eq 0 k) 0 (down (dec k))\n  down n\n\nf 3\n")
+}
+
+// A Hold handed on to a verb that maps or filters says how to reach inside it.
+func TestAHoldWhereAThreadWasWantedSaysHowToOpenIt(t *testing.T) {
+	fails(t, "x is [1 2] | seek (gt 1) | bend inc\nx\n", "a Hold is not a Thread")
 }

@@ -228,3 +228,43 @@ sums is pairs | bend (add fore aft)
             arguments: (hole)
             arguments: (hole))
           arguments: (integer))))))
+
+================================================================================
+Fields given by name
+================================================================================
+
+start is Cpu (pc is 0) (sent is add 1 2)
+f (Cpu (pc is p)) is weave (Cpu (sent is s)) is p into s
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    body: (application
+      function: (constructor)
+      arguments: (named_argument
+        field: (identifier)
+        value: (integer))
+      arguments: (named_argument
+        field: (identifier)
+        value: (application
+          function: (identifier)
+          arguments: (integer)
+          arguments: (integer)))))
+  (definition
+    name: (identifier)
+    parameters: (constructor_pattern
+      name: (constructor)
+      fields: (named_pattern
+        field: (identifier)
+        pattern: (identifier)))
+    body: (inline_let
+      (inline_binding
+        pattern: (constructor_pattern
+          name: (constructor)
+          fields: (named_pattern
+            field: (identifier)
+            pattern: (identifier)))
+        value: (identifier))
+      (identifier))))

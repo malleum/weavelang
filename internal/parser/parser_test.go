@@ -584,3 +584,69 @@ func TestABlockWardEndsTheApplicationAroundIt(t *testing.T) {
 		})
 	}
 }
+
+// A `ward` with nothing after it is nearly always `xs through ward` with the
+// arms below, and the message says what is missing rather than reporting the
+// arms one by one as something unexpected.
+func TestAWardWithNoSubjectSaysSoOnce(t *testing.T) {
+	src := "f m is\n  m\n    through ward\n      Held x gives x\n      _ gives 0\n\nf (Held 3)\n"
+	bag := diag.New("t.weave", src)
+	Parse(src, bag)
+	if bag.Len() != 1 || !strings.Contains(bag.String(), "`ward` needs a subject") {
+		t.Errorf("want one error naming the missing subject, got:\n%s", bag)
+	}
+}
+
+// A lambda whose line ends at its `:` has a block below it: bindings, wards
+// with their arms indented, then the result, closed by the `)`.
+func TestALambdaMayHaveABlockBody(t *testing.T) {
+	src := "f xs is\n  xs\n    through bend\n      (x gives\n        weave y is mul x 2\n        ward y\n          2 gives 10\n          _ gives 0)\n\nf [1 2]\n"
+	bag := diag.New("t.weave", src)
+	Parse(src, bag)
+	if !bag.Empty() {
+		t.Errorf("a block body was refused:\n%s", bag)
+	}
+	// A block begun after some of the body is on the `:` line still cannot
+	// be read, and says how to write it, once.
+	src = "f xs is\n  xs\n    through bend\n      (x gives weave y is mul x 2\n        ward y\n          2 gives 10\n          _ gives 0)\n\nf [1 2]\n"
+	bag = diag.New("t.weave", src)
+	Parse(src, bag)
+	if bag.Len() != 1 || !strings.Contains(bag.String(), "end the line at the `:`") {
+		t.Errorf("want one error saying how to write it, got:\n%s", bag)
+	}
+	ok := "f xs is\n  xs through bend (x :\n    add x 1)\n\nf [1]\n"
+	bag = diag.New("t.weave", ok)
+	Parse(ok, bag)
+	if !bag.Empty() {
+		t.Errorf("a body that only runs on was refused:\n%s", bag)
+	}
+}
+
+// A bracketed ward ends its binding's value where the `into` or the next
+// binding begins, not only at the end of the line.
+func TestAWardInsideAOneLineWeaveFindsItsArms(t *testing.T) {
+	parseOK(t, "weave y is ward 3 (3 : 1) (_ : 0) into y\n")
+	parseOK(t, "weave y is ward 3 (3 : 1) (_ : 0), z is 2 into add y z\n")
+	parseOK(t, "xs is [ward 3 (3 : 1) (_ : 0), 4]\nxs\n")
+}
+
+// A lambda takes something.
+func TestALambdaWithNoParametersIsRefused(t *testing.T) {
+	src := "f is ( : 1)\nf 2\n"
+	bag := diag.New("test.weave", src)
+	Parse(src, bag)
+	if !strings.Contains(bag.String(), "a lambda needs at least one parameter") {
+		t.Errorf("got %s", bag)
+	}
+}
+
+// A chain written straight into an atom-form Thread says what is wrong with it,
+// once, rather than that the bracket was never closed.
+func TestAChainInsideAThreadSaysToBracketIt(t *testing.T) {
+	src := "f is bend (n : pick (gt n 2) [mul n 7 | mod _ 5] [])\n\nf [1]\n"
+	bag := diag.New("t.weave", src)
+	Parse(src, bag)
+	if bag.Len() != 1 || !strings.Contains(bag.String(), "cannot stand between the elements") {
+		t.Errorf("want one error saying to bracket the chain, got:\n%s", bag)
+	}
+}

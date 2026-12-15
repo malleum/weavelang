@@ -1,0 +1,528 @@
+{
+  "name": "weave",
+  "displayName": "Weave",
+  "description": "Weave for VS Code: diagnostics, every line's value as you type, run and test, the whole vocabulary, and Advent of Code from inside the editor.",
+  "version": "0.1.0",
+  "publisher": "weave-local",
+  "private": true,
+  "license": "UNLICENSED",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/malleum/weave"
+  },
+  "icon": "media/icon.png",
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Linters",
+    "Formatters",
+    "Snippets"
+  ],
+  "keywords": [
+    "weave",
+    "advent of code",
+    "aoc",
+    "functional"
+  ],
+  "main": "./src/extension.js",
+  "activationEvents": [
+    "onLanguage:weave",
+    "onLanguage:markdown",
+    "workspaceContains:**/*.weave"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "weave",
+        "aliases": [
+          "Weave",
+          "weave"
+        ],
+        "extensions": [
+          ".weave"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./media/file.svg",
+          "dark": "./media/file.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "weave",
+        "scopeName": "source.weave",
+        "path": "./syntaxes/weave.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.weave.codeblock",
+        "path": "./syntaxes/weave-markdown.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.weave": "weave"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "weave",
+        "path": "./snippets/weave.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "weave.run",
+        "title": "Run",
+        "category": "Weave",
+        "icon": "$(play)"
+      },
+      {
+        "command": "weave.runInTerminal",
+        "title": "Run in Terminal",
+        "category": "Weave",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "weave.runWithInput",
+        "title": "Run with Input File…",
+        "category": "Weave"
+      },
+      {
+        "command": "weave.toggleInput",
+        "title": "Switch Between the Real Input and the Sample",
+        "category": "Weave",
+        "icon": "$(arrow-swap)"
+      },
+      {
+        "command": "weave.chooseInput",
+        "title": "Choose the Input File…",
+        "category": "Weave"
+      },
+      {
+        "command": "weave.test",
+        "title": "Test Against the .in/.out Files",
+        "category": "Weave",
+        "icon": "$(beaker)"
+      },
+      {
+        "command": "weave.trace",
+        "title": "Show Every Line's Value Now",
+        "category": "Weave"
+      },
+      {
+        "command": "weave.toggleTrace",
+        "title": "Toggle Values Beside Lines",
+        "category": "Weave",
+        "icon": "$(eye)"
+      },
+      {
+        "command": "weave.calls",
+        "title": "Watch Each Call of This Function",
+        "category": "Weave",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "weave.vocabulary",
+        "title": "Find a Verb, Type or Keyword…",
+        "category": "Weave",
+        "icon": "$(search)"
+      },
+      {
+        "command": "weave.whichVerb",
+        "title": "Which Verb Does This Puzzle Need?",
+        "category": "Weave"
+      },
+      {
+        "command": "weave.card",
+        "title": "Explain the Word Under the Cursor",
+        "category": "Weave"
+      },
+      {
+        "command": "weave.openDocs",
+        "title": "Open the Docs Site (Live Examples)",
+        "category": "Weave",
+        "icon": "$(book)"
+      },
+      {
+        "command": "weave.restartServer",
+        "title": "Restart the Language Server",
+        "category": "Weave"
+      },
+      {
+        "command": "weave.aoc.day",
+        "title": "Open a Day…",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.nextDay",
+        "title": "Next Day",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.prevDay",
+        "title": "Previous Day",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.input",
+        "title": "Fetch the Input",
+        "category": "Advent of Code",
+        "icon": "$(cloud-download)"
+      },
+      {
+        "command": "weave.aoc.problem",
+        "title": "Show the Problem",
+        "category": "Advent of Code",
+        "icon": "$(book)"
+      },
+      {
+        "command": "weave.aoc.refetchProblem",
+        "title": "Fetch the Problem Again",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.check",
+        "title": "Check Against the Example",
+        "category": "Advent of Code",
+        "icon": "$(check)"
+      },
+      {
+        "command": "weave.aoc.submit",
+        "title": "Submit This Part",
+        "category": "Advent of Code",
+        "icon": "$(rocket)"
+      },
+      {
+        "command": "weave.aoc.submitAnyway",
+        "title": "Submit This Part Without the Checks",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.status",
+        "title": "What Has Been Sent, and the Wait",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.sample",
+        "title": "Use the Selection as the Example Input",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.expect",
+        "title": "Set the Example's Answer…",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.setSession",
+        "title": "Set the Session Cookie…",
+        "category": "Advent of Code"
+      },
+      {
+        "command": "weave.aoc.clearSession",
+        "title": "Forget the Session Cookie",
+        "category": "Advent of Code"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "weave.run",
+          "when": "editorLangId == weave",
+          "group": "navigation@1"
+        },
+        {
+          "command": "weave.aoc.problem",
+          "when": "editorLangId == weave && weave.inPuzzle",
+          "group": "navigation@2"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "weave.card",
+          "when": "editorLangId == weave",
+          "group": "navigation@9"
+        },
+        {
+          "command": "weave.calls",
+          "when": "editorLangId == weave",
+          "group": "navigation@9"
+        },
+        {
+          "command": "weave.aoc.sample",
+          "when": "editorHasSelection && weave.inPuzzle",
+          "group": "9_cutcopypaste@9"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "weave.aoc.sample",
+          "when": "editorHasSelection"
+        }
+      ]
+    },
+    "keybindings": [
+      {
+        "command": "weave.run",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter",
+        "when": "editorLangId == weave"
+      },
+      {
+        "command": "weave.toggleInput",
+        "key": "ctrl+alt+i",
+        "mac": "cmd+alt+i",
+        "when": "editorLangId == weave"
+      },
+      {
+        "command": "weave.calls",
+        "key": "ctrl+alt+w",
+        "mac": "cmd+alt+w",
+        "when": "editorLangId == weave"
+      },
+      {
+        "command": "weave.vocabulary",
+        "key": "ctrl+alt+v",
+        "mac": "cmd+alt+v",
+        "when": "editorLangId == weave"
+      },
+      {
+        "command": "weave.card",
+        "key": "ctrl+alt+k",
+        "mac": "cmd+alt+k",
+        "when": "editorLangId == weave"
+      },
+      {
+        "command": "weave.aoc.check",
+        "key": "ctrl+alt+c",
+        "mac": "cmd+alt+c",
+        "when": "editorLangId == weave && weave.inPuzzle"
+      },
+      {
+        "command": "weave.aoc.submit",
+        "key": "ctrl+alt+s",
+        "mac": "cmd+alt+s",
+        "when": "editorLangId == weave && weave.inPuzzle"
+      },
+      {
+        "command": "weave.aoc.problem",
+        "key": "ctrl+alt+p",
+        "mac": "cmd+alt+p",
+        "when": "editorLangId == weave && weave.inPuzzle"
+      }
+    ],
+    "configuration": {
+      "title": "Weave",
+      "properties": {
+        "weave.path": {
+          "type": "string",
+          "default": "weave",
+          "markdownDescription": "The `weave` compiler. A bare name is looked up on `PATH`; give a full path if it is somewhere else, e.g. `~/weave/bin/weave`."
+        },
+        "weave.languageServer.enable": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run `weave lsp` for errors as you type, hovers, completion, go to definition, rename, the outline and formatting."
+        },
+        "weave.languageServer.markdown": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Check the ` ```weave ` blocks in Markdown files too."
+        },
+        "weave.trace.enable": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show what each definition holds at the end of its line."
+        },
+        "weave.trace.when": {
+          "type": "string",
+          "enum": [
+            "type",
+            "save"
+          ],
+          "enumDescriptions": [
+            "Shortly after you stop typing, from the unsaved text.",
+            "When the file is saved."
+          ],
+          "default": "type",
+          "markdownDescription": "When the values are worked out again."
+        },
+        "weave.trace.delayMs": {
+          "type": "number",
+          "default": 600,
+          "minimum": 100,
+          "markdownDescription": "With `#weave.trace.when#` set to `type`: how long to wait after the last keystroke."
+        },
+        "weave.trace.timeoutMs": {
+          "type": "number",
+          "default": 5000,
+          "markdownDescription": "Give up on a definition that runs longer than this; it shows `⧖` and the rest of the file is traced without it."
+        },
+        "weave.trace.memoryMb": {
+          "type": "number",
+          "default": 4096,
+          "markdownDescription": "Stop a definition that asks for more memory than this; it shows `⊘`."
+        },
+        "weave.trace.maxWidth": {
+          "type": "number",
+          "default": 100,
+          "markdownDescription": "Cut a value shown beside a line to this many characters. Hover it for the whole value."
+        },
+        "weave.input": {
+          "type": "string",
+          "default": "in",
+          "markdownDescription": "The input file, in the program's own folder, fed to `Source`. Without one, the largest file there matching `#weave.inputPatterns#` is used."
+        },
+        "weave.testInputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "test",
+            "test.txt",
+            "example",
+            "example.txt",
+            "small",
+            "small.txt"
+          ],
+          "markdownDescription": "The sample input: the first of these names in the program's folder. **Weave: Switch Between the Real Input and the Sample** swaps to it."
+        },
+        "weave.inputPatterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "*.txt",
+            "*.in",
+            "*.input",
+            "input*"
+          ],
+          "markdownDescription": "Only when there is no `#weave.input#`: the largest file matching one of these is the input."
+        },
+        "weave.run.timeoutMs": {
+          "type": "number",
+          "default": 0,
+          "markdownDescription": "Stop **Weave: Run** after this long; 0 means never."
+        },
+        "weave.codeLens": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show *Run*, *Check* and *Submit* above the answers."
+        },
+        "weave.aoc.enable": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Advent of Code commands for programs in a `…/YEAR/DAY/` folder."
+        },
+        "weave.aoc.autoInput": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Fetch the input when a puzzle's program is opened and the input is not there yet. It is fetched once; the input never changes."
+        },
+        "weave.aoc.sessionFile": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "A file holding the adventofcode.com session cookie. Empty means the one set with **Advent of Code: Set the Session Cookie**, then `advent_of_code/.session` at the top of the repository."
+        },
+        "weave.aoc.contact": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Your contact (an email or a repository URL), sent in the user agent, because the site asks automated tools to name someone."
+        },
+        "weave.aoc.checkBeforeSubmit": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run the program on the example before submitting, and hold the answer back if the example comes out wrong."
+        },
+        "weave.aoc.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Run the examples whenever the values are worked out, and show each part's verdict beside its answer."
+        },
+        "weave.aoc.root": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Where **Advent of Code: Open a Day** puts new days. Empty means the folder the years are in, or `advent_of_code` at the top of the repository, or the workspace."
+        },
+        "weave.aoc.layout": {
+          "type": "string",
+          "default": "{year}/{day}",
+          "markdownDescription": "How a day's folder is named under the root: `{year}`, `{day}`, and `{day2}` for the day with a leading zero."
+        },
+        "weave.aoc.fileName": {
+          "type": "string",
+          "default": "w.weave",
+          "markdownDescription": "What a new day's program is called."
+        },
+        "weave.aoc.template": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [
+            "# {year} day {day}",
+            "",
+            "input is Source through lines",
+            "",
+            "input through len",
+            "",
+            "input through len"
+          ],
+          "markdownDescription": "The program a new day starts with, a line per item. The first bare chain is part one and the second part two."
+        }
+      }
+    },
+    "colors": [
+      {
+        "id": "weave.traceForeground",
+        "description": "The values shown at the end of each line.",
+        "defaults": {
+          "dark": "#8b949e",
+          "light": "#6e7781",
+          "highContrast": "#bbbbbb",
+          "highContrastLight": "#555555"
+        }
+      },
+      {
+        "id": "weave.traceOk",
+        "description": "A check that came out right: ✓ and ★.",
+        "defaults": {
+          "dark": "#3fb950",
+          "light": "#1a7f37",
+          "highContrast": "#3fb950",
+          "highContrastLight": "#1a7f37"
+        }
+      },
+      {
+        "id": "weave.traceBad",
+        "description": "A check that came out wrong: ✗, ⧖, ⊘ and ⊠.",
+        "defaults": {
+          "dark": "#f85149",
+          "light": "#cf222e",
+          "highContrast": "#f85149",
+          "highContrastLight": "#cf222e"
+        }
+      }
+    ]
+  },
+  "scripts": {
+    "test": "node --test test/unit/*.test.js",
+    "test:grammar": "node --test test/grammar/*.test.js",
+    "test:vscode": "node test/vscode/run.js",
+    "package": "vsce package --skip-license --allow-missing-repository -o weave.vsix"
+  },
+  "dependencies": {
+    "vscode-languageclient": "9.0.1"
+  },
+  "devDependencies": {
+    "@vscode/test-electron": "2.4.1",
+    "@vscode/vsce": "3.2.1",
+    "vscode-oniguruma": "2.0.1",
+    "vscode-textmate": "9.1.0"
+  }
+}

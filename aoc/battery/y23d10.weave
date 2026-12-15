@@ -1,0 +1,50 @@
+# 2023 day 10: Pipe Maze. Follow the loop from S, and count what it encloses.
+
+g is Source through pattern
+
+start is sited g 'S' else knot 0 0
+
+north is knot (neg 1) 0
+
+south is knot 1 0
+
+west is knot 0 (neg 1)
+
+east is knot 0 1
+
+joins '|' is [north south]
+joins '-' is [west east]
+joins 'L' is [north east]
+joins 'J' is [north west]
+joins '7' is [south west]
+joins 'F' is [south east]
+joins _ is []
+
+back d is knot (neg (row d)) (neg (col d))
+
+# S joins the neighbours whose pipes point back at it.
+opening is
+  [north south west east]
+    through seek
+      (d gives
+        cell g (shift d start) else '.' through joins through any (eq (back d)))
+    else north
+    through shift this start
+
+advance (prev, cur) is
+  ( cur
+  , cell g cur
+    else '.'
+    through joins
+    as (shift this cur)
+    through seek (neq prev)
+    else cur
+  )
+
+loop is
+  flow advance (start, opening)
+    through takewhile ((_, cur) gives neq start cur)
+    as (latter)
+    through weld this [start]
+
+[div (len loop) 2, enclose loop] as air through join "\n"

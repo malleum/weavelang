@@ -60,7 +60,9 @@ func (p *printer) freshHoleSpelling(e *ast.Lambda) string {
 // shape has a spelling in them. The renaming is done in place, so it also
 // returns the way to put it back for a candidate that turns out not to read.
 func holeCandidate(e *ast.Lambda) (*ast.Lambda, func()) {
-	if len(e.Params) == 0 || len(e.Params) > 2 || isHoleLambda(e) {
+	if len(e.Params) == 0 || len(e.Params) > 2 || isHoleLambda(e) || blockBody(e.Body) {
+		// A block body is written under a head that names its parameter, and
+		// the hole words have no head to write it under.
 		return nil, nil
 	}
 	// The first parameter is either one name or a pair of them; the second, if
@@ -167,6 +169,8 @@ func renameVars(e ast.Expr, names map[string]string) {
 		renameAll(e.Elems, names)
 	case *ast.TwineLit:
 		renameAll(e.Elems, names)
+	case *ast.NamedArg:
+		renameVars(e.Value, names)
 	case *ast.WebLit:
 		for i := range e.Pairs {
 			renameVars(e.Pairs[i].Key, names)
@@ -238,6 +242,8 @@ func patternNames(pat ast.Pattern, out map[string]bool) {
 		for _, el := range pat.Elems {
 			patternNames(el, out)
 		}
+	case *ast.PNamed:
+		patternNames(pat.Pat, out)
 	case *ast.PThread:
 		for _, el := range pat.Elems {
 			patternNames(el, out)
@@ -283,6 +289,8 @@ func walkNames(e ast.Expr, see func(string)) {
 		for _, el := range e.Elems {
 			walkNames(el, see)
 		}
+	case *ast.NamedArg:
+		walkNames(e.Value, see)
 	case *ast.WebLit:
 		for _, pair := range e.Pairs {
 			walkNames(pair.Key, see)
@@ -332,6 +340,8 @@ func walkLambdas(f *ast.File, see func(*ast.Lambda)) {
 			for _, el := range e.Elems {
 				expr(el)
 			}
+		case *ast.NamedArg:
+			expr(e.Value)
 		case *ast.WebLit:
 			for _, pair := range e.Pairs {
 				expr(pair.Key)

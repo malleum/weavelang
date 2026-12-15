@@ -1,6 +1,11 @@
 package check
 
-import "github.com/malleum/weave/internal/ast"
+import (
+	"fmt"
+	"sort"
+
+	"github.com/malleum/weave/internal/ast"
+)
 
 // Named fields.
 //
@@ -70,8 +75,22 @@ func (c *checker) expandFields(f *ast.File) {
 		return
 	}
 
-	for name, fi := range fields {
-		f.Decls = append(f.Decls, fieldDecls(name, fi)...)
+	// In the order the fields were declared, not the map's: a map's order
+	// changes from run to run, and with it the generated program.
+	names := make([]string, 0, len(fields))
+	for name := range fields {
+		names = append(names, name)
+	}
+	sort.Slice(names, func(i, j int) bool {
+		a, b := fields[names[i]], fields[names[j]]
+		pa, pb := a.ctor.FieldPos[a.index], b.ctor.FieldPos[b.index]
+		if pa.Line != pb.Line {
+			return pa.Line < pb.Line
+		}
+		return pa.Col < pb.Col
+	})
+	for _, name := range names {
+		f.Decls = append(f.Decls, fieldDecls(name, fields[name])...)
 	}
 	for _, d := range f.Decls {
 		for _, cl := range d.Clauses {
@@ -80,13 +99,13 @@ func (c *checker) expandFields(f *ast.File) {
 				ast.BindPatternVars(p, bound)
 			}
 			if cl.Guard != nil {
-				cl.Guard = rewriteFieldVerbs(cl.Guard, fields, own, bound)
+				cl.Guard = c.rewriteFieldVerbs(cl.Guard, fields, own, bound)
 			}
-			cl.Body = rewriteFieldVerbs(cl.Body, fields, own, bound)
+			cl.Body = c.rewriteFieldVerbs(cl.Body, fields, own, bound)
 		}
 	}
 	for i, out := range f.Outputs {
-		f.Outputs[i] = rewriteFieldVerbs(out, fields, own, map[string]bool{})
+		f.Outputs[i] = c.rewriteFieldVerbs(out, fields, own, map[string]bool{})
 	}
 }
 
@@ -142,7 +161,13 @@ func fieldVar(j int) string { return " f" + string(rune('0'+j%10)) + string(rune
 // rewriteFieldVerbs turns `mend shield …` and `twist shield …` into calls of
 // the definitions a field stands for, wherever `shield` means the field — not
 // a local of the same name — and the verb means the verb.
-func rewriteFieldVerbs(e ast.Expr, fields map[string]fieldInfo, own, bound map[string]bool) ast.Expr {
+//
+// Where it is a local of the same name, the program means the local, and that
+// is the one place a field name changes meaning without a type error to say
+// so: `mend pc 3 regs` with a local `pc` is the Thread `mend`, writing
+// position pc. So that case is warned about, as a definition that hides a
+// verb is.
+func (c *checker) rewriteFieldVerbs(e ast.Expr, fields map[string]fieldInfo, own, bound map[string]bool) ast.Expr {
 	with := func(names map[string]bool) map[string]bool {
 		next := make(map[string]bool, len(bound)+len(names))
 		for n := range bound {
@@ -153,11 +178,19 @@ func rewriteFieldVerbs(e ast.Expr, fields map[string]fieldInfo, own, bound map[s
 		}
 		return next
 	}
-	rw := func(x ast.Expr, b map[string]bool) ast.Expr { return rewriteFieldVerbs(x, fields, own, b) }
+	rw := func(x ast.Expr, b map[string]bool) ast.Expr { return c.rewriteFieldVerbs(x, fields, own, b) }
 
 	switch e := e.(type) {
 	case *ast.App:
 		if fn, ok := e.Fn.(*ast.Var); ok && isFieldVerb(fn.Name) && !own[fn.Name] && !bound[fn.Name] && len(e.Args) > 0 {
+			if field, ok := e.Args[0].(*ast.Var); ok && bound[field.Name] {
+				if _, isField := fields[field.Name]; isField {
+					c.bag.AddWarning(field.P,
+						fmt.Sprintf("rename the local to reach the field: `%s %s` here is %s with `%s` as a position, not the field",
+							fn.Name, field.Name, "`"+fn.Name+"`", field.Name),
+						"the local `%s` hides the field of the same name", field.Name)
+				}
+			}
 			if field, ok := e.Args[0].(*ast.Var); ok && !bound[field.Name] {
 				if _, isField := fields[field.Name]; isField {
 					named := &ast.Var{Name: fn.Name + " " + field.Name, P: fn.P}
@@ -204,7 +237,7 @@ func rewriteFieldVerbs(e ast.Expr, fields map[string]fieldInfo, own, bound map[s
 			for n := range inner {
 				params[n] = true
 			}
-			b.Value = rewriteFieldVerbs(b.Value, fields, own, params)
+			b.Value = c.rewriteFieldVerbs(b.Value, fields, own, params)
 		}
 		e.Body = rw(e.Body, inner)
 		return e

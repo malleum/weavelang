@@ -71,8 +71,11 @@ var builtins = map[string]builtin{
 
 	"lines": {"wp_lines", 1}, "words": {"wp_words", 1}, "fires": {"wp_fires", 1},
 	"split": {"wp_split", 2}, "scour": {"wp_scour", 1}, "join": {"wp_join", 2},
-	"air": {"wp_air", 1}, "earth": {"wp_earth", 1},
+	"air": {"wp_air", 1}, "peek": {"wp_peek", 1}, "earth": {"wp_earth", 1},
 	"water": {"wp_water", 1}, "fire": {"wp_fire", 1},
+
+	"hearten": {"wp_hearten", 1}, "earthen": {"wp_earthen", 1}, "heartstone": {"wp_heartstone", 1},
+	"heartdigits": {"wp_heartdigits", 1}, "heartbits": {"wp_heartbits", 1},
 
 	"otherwise": {"wp_otherwise", 2}, "holds": {"wp_holds", 1},
 	"rescue": {"wp_rescue", 2},
@@ -100,9 +103,10 @@ var builtins = map[string]builtin{
 	"remove": {"wp_remove", 2}, "members": {"wp_members", 1},
 
 	"taveren": {"wp_taveren", 1}, "push": {"wp_push", 2}, "pop": {"wp_pop", 1},
-	"skim": {"wp_skim", 2}, "reach": {"wp_reach", 2},
+	"skim": {"wp_skim", 2}, "reach": {"wp_reach", 2}, "spread": {"wp_spread", 3},
 	"waygate": {"wp_waygate", 3}, "unsnarl": {"wp_unsnarl", 2},
 	"clumps": {"wp_clumps", 2}, "settle": {"wp_settle", 2},
+	"leap": {"wp_leap", 3}, "churn": {"wp_churn", 2},
 	"couples": {"wp_couples", 1}, "index": {"wp_index", 1},
 	"squeeze": {"wp_squeeze", 1}, "mesh": {"wp_mesh", 1},
 	"carve": {"wp_carve", 2},
@@ -169,26 +173,30 @@ var builtins = map[string]builtin{
 	"cutstart":  {"wp_cutstart", 2},
 	"cutend":    {"wp_cutend", 2},
 	"replace":   {"wp_replace", 3}, "delve": {"wp_delve", 2},
-	"ord":    {"wp_ord", 1},
-	"spark":  {"wp_spark", 1},
-	"digit":  {"wp_digit", 1},
-	"repeat": {"wp_repeat", 2},
-	"sign":   {"wp_sign", 1},
-	"sqrt":   {"wp_sqrt", 1},
-	"cbrt":   {"wp_cbrt", 1},
-	"ceil":   {"wp_ceil", 1},
-	"floor":  {"wp_floor", 1},
-	"round":  {"wp_round", 1},
-	"clamp":  {"wp_clamp", 3},
-	"pow":    {"wp_pow", 2},
-	"bor":    {"wp_bor", 2},
-	"band":   {"wp_band", 2},
-	"bxor":   {"wp_bxor", 2},
-	"bnot":   {"wp_bnot", 1},
-	"shl":    {"wp_shl", 2},
-	"shr":    {"wp_shr", 2},
-	"base":   {"wp_base", 2}, "unbase": {"wp_unbase", 2},
+	"ord":      {"wp_ord", 1},
+	"spark":    {"wp_spark", 1},
+	"digit":    {"wp_digit", 1},
+	"repeat":   {"wp_repeat", 2},
+	"sign":     {"wp_sign", 1},
+	"sqrt":     {"wp_sqrt", 1},
+	"cbrt":     {"wp_cbrt", 1},
+	"ceil":     {"wp_ceil", 1},
+	"floor":    {"wp_floor", 1},
+	"round":    {"wp_round", 1},
+	"clamp":    {"wp_clamp", 3},
+	"pow":      {"wp_pow", 2},
+	"bor":      {"wp_bor", 2},
+	"band":     {"wp_band", 2},
+	"popcount": {"wp_popcount", 1},
+	"hex":      {"wp_hex", 1},
+	"bxor":     {"wp_bxor", 2},
+	"bnot":     {"wp_bnot", 1},
+	"shl":      {"wp_shl", 2},
+	"shr":      {"wp_shr", 2},
+	"base":     {"wp_base", 2}, "unbase": {"wp_unbase", 2},
 	"mdist":   {"wp_mdist", 2},
+	"hexdist": {"wp_hexdist", 2},
+	"hexnear": {"wp_hexnear", 1},
 	"shift":   {"wp_shift", 2},
 	"kscale":  {"wp_kscale", 2},
 	"extent":  {"wp_extent", 1},
@@ -203,6 +211,8 @@ var builtins = map[string]builtin{
 	"bidx":    {"wp_bidx", 2},
 	"bisect":  {"wp_bisect", 2},
 	"modpow":  {"wp_modpow", 3},
+	"mulmod":  {"wp_mulmod", 3},
+	"brink":   {"wp_brink", 3},
 	"minv":    {"wp_minv", 2},
 	"crt":     {"wp_crt", 1},
 	"isprime": {"wp_isprime", 1},
@@ -260,6 +270,9 @@ type Options struct {
 	// tests can run the same program both ways and compare, which is the only
 	// cheap way to be confident an optimisation preserves meaning.
 	DisableFusion bool
+	// Tally says the program is built with `-tally`: each call says which line
+	// of the program it is on, so the books can be kept by line. See tally.c.
+	Tally bool
 	// DisableSpecialize keeps the general, tag-dispatching prelude verbs
 	// instead of the typed helpers, for the same reason.
 	DisableSpecialize bool
@@ -350,6 +363,15 @@ func Generate(f *ast.File, info *check.Info, bag *diag.Bag, opts Options) string
 type gen struct {
 	bag  *diag.Bag
 	info *check.Info
+	// emitting is the top-level definition whose body is being written, and
+	// tailExpr the expression in its tail position that is not a jump, so a
+	// call there is left a tail call. reaches caches which definitions each
+	// one can call, transitively. See callRegion.
+	emitting string
+	tailExpr ast.Expr
+	reaches  map[string]map[string]bool
+	// freeOfAlloc says which definitions allocate nothing. See allocfree.go.
+	freeOfAlloc map[string]bool
 	// escaping holds the clause bindings whose Thread storage is released
 	// before the function returns, and released the C locals they became, in
 	// the order they were bound. See escape.go.
@@ -358,6 +380,10 @@ type gen struct {
 	// and closureDecls holds their definitions.
 	closures     map[string]string
 	closureDecls []string
+	// statics names the constants already emitted as static data, by their
+	// definition, so that one written in ten places is one object. See
+	// constant.go.
+	statics map[string]string
 	// rePrograms is the compiled form of each regex pattern the program uses,
 	// keyed by the pattern so that the same one written twice is emitted once.
 	rePrograms map[string]string
@@ -395,6 +421,10 @@ type gen struct {
 	escaping map[*ast.Bind]bool
 	released []string
 
+	// siteNames and siteDecls are the overflow sites. See sites.go.
+	siteNames map[siteKey]string
+	siteDecls []string
+
 	opts Options
 
 	topFns map[string]int  // top-level function name -> arity
@@ -407,10 +437,19 @@ type gen struct {
 	foldOwnedName string
 	foldOwnedAt   int
 
+	// buildingTop is the top-level value whose accessor is being written,
+	// which nothing inside it may force. See forceBeforeRegion.
+	buildingTop string
+	// foldEscapes is set by the fold proof when a step's `Gentled` answer hands
+	// the collection out; the loop that asked reads it straight afterwards.
+	foldEscapes bool
+
 	// endless holds the top-level values that are an endless Thread — a
 	// `flow`, a `wheel`, `primes` — which are never built, only read through.
 	// See endlessBody.
 	endless map[string]*ast.Decl
+	// feeding is the verb whose arguments are being compiled, if any.
+	feeding string
 
 	// source is the file being compiled, for the questions that have to look
 	// at every call of a definition rather than at the definition alone.
@@ -513,6 +552,8 @@ func (b *body) tmp() string {
 
 func (g *gen) file(f *ast.File) string {
 	g.source = f
+	g.inlineHoles(f)
+	g.liftChannels(f)
 	for _, d := range f.Decls {
 		g.byName[d.Name] = d
 		if d.Arity() > 0 {
@@ -567,8 +608,10 @@ func (g *gen) file(f *ast.File) string {
 		g.emitTopFunc(group.members[0], group.loops)
 	}
 
+	// The program is a function of its own, run by w_run on a stack big
+	// enough for a deep recursion; see stack.c.
 	main := &body{g: g}
-	main.open("int main(void) {")
+	main.open("static int w_program(void) {")
 	main.line("w_init();")
 	main.line("w_intern_nullary();")
 	if g.opts.Trace {
@@ -601,6 +644,10 @@ func (g *gen) file(f *ast.File) string {
 	sb.WriteString("static Value w_get_source(void) {\n")
 	sb.WriteString("  if (!g_source_ready) { g_source = w_source(); g_source_ready = true; }\n")
 	sb.WriteString("  return g_source;\n}\n\n")
+	for _, d := range g.siteDecls {
+		sb.WriteString(d)
+		sb.WriteByte('\n')
+	}
 	for _, d := range g.decls {
 		sb.WriteString(d)
 		sb.WriteByte('\n')
@@ -615,6 +662,7 @@ func (g *gen) file(f *ast.File) string {
 		sb.WriteByte('\n')
 	}
 	sb.WriteString(main.sb.String())
+	sb.WriteString("\nint main(void) { return w_run(w_program); }\n")
 	return sb.String()
 }
 
@@ -636,6 +684,9 @@ func (g *gen) emitTrace(b *body, f *ast.File) {
 		if len(decls) > 0 && (len(outs) == 0 || decls[0].NamePos.Line <= outs[0].Pos().Line) {
 			d := decls[0]
 			decls = decls[1:]
+			if d.Arity() > 0 && d.Hidden {
+				continue // a lifted channel, which is reported where it is written
+			}
 			if d.Arity() > 0 {
 				text := "a function"
 				if sch, ok := g.info.Decls[d.Name]; ok {
@@ -692,8 +743,12 @@ func (g *gen) endlessBody(d *ast.Decl) *ast.App {
 // declaration order does not matter and an unused definition costs nothing.
 func (g *gen) emitTopValue(d *ast.Decl) {
 	cname := g.cnames[d.Name]
-	g.decls = append(g.decls, fmt.Sprintf("static Value %s(void);", cname))
+	// The flag is declared up front too, so that code written before the
+	// accessor can test it rather than call: see callRegion.
+	g.decls = append(g.decls, fmt.Sprintf("static Value %s(void);\nstatic bool %s_ready;", cname, cname))
 
+	g.buildingTop = d.Name
+	defer func() { g.buildingTop = "" }()
 	b := &body{g: g}
 	b.line("static Value %s_v;", cname)
 	b.line("static bool %s_ready;", cname)
@@ -749,9 +804,20 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 	consumed := g.consumed[d.Name]
 	if len(consumed) > 0 {
 		g.decls = append(g.decls, fmt.Sprintf("static Value %s(Value *env, Value *args);", cname))
+		// The body takes its consumed parameters for its own, which is right
+		// when the caller handed them over and wrong for everyone who comes in
+		// by this name: they are lending, and a mark the argument still carries
+		// is theirs. See w_lend.
+		var lend, unlend strings.Builder
+		for i, takes := range consumed {
+			if takes {
+				fmt.Fprintf(&lend, "  WObj *lent%d = w_lend(args[%d]);\n", i, i)
+				fmt.Fprintf(&unlend, "  out = w_unlend(lent%d, out);\n", i)
+			}
+		}
 		g.defs = append(g.defs, fmt.Sprintf(
-			"static Value %s(Value *env, Value *args) {\n  return w_disown(%s_move(env, args));\n}\n",
-			cname, cname))
+			"static Value %s(Value *env, Value *args) {\n%s  Value out = w_disown(%s_move(env, args));\n%s  return out;\n}\n",
+			cname, lend.String(), cname, unlend.String()))
 		cname += "_move"
 	}
 
@@ -780,10 +846,14 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 	}
 
 	var ti *tailInfo
+	if !loops || d.Memo {
+		g.checkInPlace(d, nil, consumed, false)
+	}
 	// A memoised definition keeps its self-calls as calls: turning one into a
 	// jump would step around the very lookup the marker asked for.
 	if loops && !d.Memo {
 		owned := g.ownedParams(d)
+		g.checkInPlace(d, owned, consumed, true)
 		vars := map[string]bool{}
 		for i, ok := range owned {
 			// A consumed parameter is not disowned on the way out: the caller
@@ -793,6 +863,17 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 			}
 		}
 		ti = &tailInfo{name: d.Name, params: params, owned: owned, ownedVars: vars}
+		// A parameter this loop may write through, and was not handed outright,
+		// arrives as somebody else's: whatever mark it carries is theirs. It
+		// comes off here, so the first update copies, and goes back on as the
+		// loop returns. See w_lend.
+		for i, ok := range owned {
+			if ok && !(i < len(consumed) && consumed[i]) {
+				lent := fmt.Sprintf("lent%d", g.fresh())
+				b.line("WObj *%s = w_lend(%s);", lent, params[i])
+				ti.lent = append(ti.lent, lent)
+			}
+		}
 		// Nothing is shadowed at the top level, so an empty scope is the right
 		// question to ask: a parameter sharing a name with a `remember`ed
 		// definition is read as the definition, which refuses the region rather
@@ -807,30 +888,40 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 			for _, name := range append(g.loopTopValues(d, outer), plan.force...) {
 				b.line("(void)%s();", g.cnames[name])
 			}
-			for _, i := range plan.dynamic {
-				ti.checked = append(ti.checked, params[i])
-			}
-			for _, i := range plan.evac {
-				ti.evac = append(ti.evac, params[i])
-			}
-			// A collection the loop owns is copied here rather than on the first
-			// turn, where the owned update verbs would otherwise do it — inside
-			// the region, so that the release at the end of that turn would take
-			// back the buffer every later turn writes to. See w_own.
-			for _, i := range plan.inPlace {
-				b.line("%s = w_own(%s);", params[i], params[i])
-			}
-			ti.region = fmt.Sprintf("mk%d", g.fresh())
-			// One mark for the whole loop rather than one a turn. Releasing to
-			// where the loop started gives back everything every turn so far
-			// built, which is sound for the same reason releasing one turn is —
-			// nothing that survives a turn points into it — and is both less
-			// work per turn and more storage reclaimed.
-			b.line("WMark %s = w_mark();", ti.region)
-			if len(ti.evac) > 0 {
-				ti.evacState = fmt.Sprintf("ev%d", g.fresh())
-				b.line("WEvac %s;", ti.evacState)
-				b.line("w_evac_init(&%s);", ti.evacState)
+			// A loop whose turns build nothing has nothing to give back, and a
+			// mark and a release every turn would be all it got (allocfree.go).
+			// The values above are still built here and not later: one may read
+			// the input or the terminal, and when that happens is something a
+			// program can see.
+			if !g.allocFree(d.Name) {
+				for _, i := range plan.dynamic {
+					ti.checked = append(ti.checked, params[i])
+				}
+				for _, i := range plan.evac {
+					ti.evac = append(ti.evac, params[i])
+				}
+				// A collection the loop owns is copied here rather than on the first
+				// turn, where the owned update verbs would otherwise do it — inside
+				// the region, so that the release at the end of that turn would take
+				// back the buffer every later turn writes to. See w_own.
+				for _, i := range plan.inPlace {
+					b.line("%s = w_own(%s);", params[i], params[i])
+					was := fmt.Sprintf("own%d", g.fresh())
+					b.line("WObj *%s = (%s).obj;", was, params[i])
+					ti.kept = append(ti.kept, [2]string{params[i], was})
+				}
+				ti.region = fmt.Sprintf("mk%d", g.fresh())
+				// One mark for the whole loop rather than one a turn. Releasing to
+				// where the loop started gives back everything every turn so far
+				// built, which is sound for the same reason releasing one turn is —
+				// nothing that survives a turn points into it — and is both less
+				// work per turn and more storage reclaimed.
+				b.line("WMark %s = w_mark();", ti.region)
+				if len(ti.evac) > 0 {
+					ti.evacState = fmt.Sprintf("ev%d", g.fresh())
+					b.line("WEvac %s;", ti.evacState)
+					b.line("w_evac_init(&%s);", ti.evacState)
+				}
 			}
 		}
 		b.open("for (;;) {")
@@ -856,7 +947,9 @@ func (g *gen) emitTopFunc(d *ast.Decl, loops bool) {
 		defer func() { g.watching = false }()
 	}
 
+	g.emitting = d.Name
 	g.emitClauses(b, d, params, ti)
+	g.emitting = ""
 
 	if ti != nil {
 		b.close("}")
@@ -921,7 +1014,7 @@ func (g *gen) emitClauses(b *body, d *ast.Decl, params []string, ti *tailInfo) {
 			g.emitBound(b, binds, sc)
 			v, jumped := g.exprTail(b, cl.Body, sc, ti)
 			if !jumped {
-				g.emitReturn(b, v)
+				g.emitReturn(b, leaveLoop(ti, v))
 			}
 			g.escaping, g.released = nil, nil
 			return // an unconditional clause ends the chain
@@ -942,7 +1035,7 @@ func (g *gen) emitClauses(b *body, d *ast.Decl, params []string, ti *tailInfo) {
 		}
 		v, jumped := g.exprTail(b, cl.Body, sc, ti)
 		if !jumped {
-			g.emitReturn(b, v)
+			g.emitReturn(b, leaveLoop(ti, v))
 		}
 		if cl.Guard != nil {
 			b.close("}")
@@ -952,6 +1045,26 @@ func (g *gen) emitClauses(b *body, d *ast.Decl, params []string, ti *tailInfo) {
 	}
 	b.line("w_fail(\"no clause of `%s` matched\");", escape(d.Name))
 	b.line("return w_earth(0);")
+}
+
+// leaveLoop is what a loop that evacuates answers with: v, copied out of the
+// staging blocks the loop kept its carried value in, which are then freed. Any
+// other definition answers v as it stands. See w_evac_leave in the runtime for
+// why a value may not go on pointing at a staging block once its loop is over.
+func leaveLoop(ti *tailInfo, v string) string {
+	if ti == nil {
+		return v
+	}
+	if ti.evacState != "" {
+		v = fmt.Sprintf("w_evac_leave(&%s, %s, %s)", ti.evacState, ti.region, v)
+	}
+	// What was borrowed goes back to whoever lent it, last: the answer is
+	// worked out first, since it is what says whether the thing lent is the
+	// thing coming out.
+	for _, lent := range ti.lent {
+		v = fmt.Sprintf("w_unlend(%s, %s)", lent, v)
+	}
+	return v
 }
 
 // emitReturn writes the return, handing back first whatever Threads this clause
@@ -1242,12 +1355,18 @@ func (g *gen) expr(b *body, e ast.Expr, sc *scope) string {
 		if g.primitiveType(e) == types.Water {
 			return fmt.Sprintf("w_water(%d)", e.Value)
 		}
+		if g.isHeart(e) {
+			return fmt.Sprintf("((Value){.tag = W_HEART, .obj = (WObj *)&%s})", g.staticHeart(e))
+		}
 		return fmt.Sprintf("w_earth(%dLL)", e.Value)
 	case *ast.FloatLit:
 		return fmt.Sprintf("w_water(%v)", e.Value)
 	case *ast.CharLit:
 		return fmt.Sprintf("w_fire(%d)", e.Value)
 	case *ast.TextLit:
+		if c, ok := g.constExpr(e, sc); ok {
+			return c
+		}
 		return fmt.Sprintf("w_air(\"%s\", %d)", escape(e.Value), len(e.Value))
 
 	case *ast.Var:
@@ -1292,6 +1411,9 @@ func (g *gen) expr(b *body, e ast.Expr, sc *scope) string {
 		if len(e.Elems) == 0 {
 			return "w_thread_empty()"
 		}
+		if c, ok := g.constExpr(e, sc); ok {
+			return c
+		}
 		items := make([]string, len(e.Elems))
 		for i, el := range e.Elems {
 			items[i] = g.expr(b, el, sc)
@@ -1301,6 +1423,9 @@ func (g *gen) expr(b *body, e ast.Expr, sc *scope) string {
 		return fmt.Sprintf("w_thread_copy(%s, %d)", arr, len(items))
 
 	case *ast.TwineLit:
+		if c, ok := g.constExpr(e, sc); ok {
+			return c
+		}
 		items := make([]string, len(e.Elems))
 		for i, el := range e.Elems {
 			items[i] = g.expr(b, el, sc)
@@ -1534,6 +1659,16 @@ func (g *gen) arrayOf(b *body, args []string) string {
 // app compiles a call, using a direct C call whenever the callee is known and
 // saturated.
 func (g *gen) app(b *body, e *ast.App, sc *scope) string {
+	// `fires "abc"` is the same Thread every time: see constant.go.
+	if c, ok := g.constExpr(e, sc); ok {
+		return c
+	}
+	if g.opts.Tally && e.P.Line > 0 {
+		b.line("w_tally_src = %d;", e.P.Line)
+	}
+	if out, looped := g.churnLoop(b, e, sc); looped {
+		return out
+	}
 	// A chain of Thread verbs becomes one loop rather than a call per stage.
 	if out, fused := g.tryFuse(b, e, sc); fused {
 		return out
@@ -1571,8 +1706,17 @@ func (g *gen) app(b *body, e *ast.App, sc *scope) string {
 	if v, ok := e.Fn.(*ast.Var); ok {
 		if _, shadowed := sc.lookup(v.Name); !shadowed {
 			if arity, isTop := g.topFns[v.Name]; isTop && len(e.Args) == arity {
+				tail := g.tailExpr == ast.Expr(e)
 				args := g.args(b, e.Args, sc)
-				return fmt.Sprintf("%s(NULL, %s)", g.cnames[v.Name], g.arrayOf(b, args))
+				call := fmt.Sprintf("%s(NULL, %s)", g.cnames[v.Name], g.arrayOf(b, args))
+				if !tail && g.callRegion(b, e, v.Name, sc) {
+					mk, r := fmt.Sprintf("mk%d", g.fresh()), fmt.Sprintf("r%d", g.fresh())
+					b.line("WMark %s = w_mark();", mk)
+					b.line("Value %s = %s;", r, call)
+					b.line("w_release(%s);", mk)
+					return r
+				}
+				return call
 			}
 			// A definition of the program's own that shares a verb's name
 			// hides the verb whatever it is applied to. Called with fewer
@@ -1590,7 +1734,10 @@ func (g *gen) app(b *body, e *ast.App, sc *scope) string {
 
 	// General case: build the callee, then apply the arguments one at a time.
 	fn := g.expr(b, e.Fn, sc)
+	saved := g.feeding
+	g.feeding = ""
 	args := g.regexArgs(g.args(b, e.Args, sc), e)
+	g.feeding = saved
 	arr := fmt.Sprintf("a%d", g.fresh())
 	b.line("Value %s[] = {%s};", arr, strings.Join(args, ", "))
 	return fmt.Sprintf("w_call(%s, %s, %d)", fn, arr, len(args))
@@ -1609,24 +1756,38 @@ func (g *gen) verbCall(b *body, e *ast.App, name string, sc *scope) (string, boo
 	if !ok || len(e.Args) != bi.arity {
 		return "", false
 	}
+	if out, ok := g.countMarks(b, e, name, sc); ok {
+		return out, true
+	}
 	if out, ok := g.updateInline(b, e, name, false, sc); ok {
 		return out, true
 	}
+	if out, ok := g.searchInRegions(b, e, name, sc); ok {
+		return out, true
+	}
+	// An endless Thread handed to a verb that wants all of it is reported
+	// naming that verb, which is the one in the way. See acceptEndless.
+	saved := g.feeding
+	g.feeding = name
 	args := g.regexArgs(g.args(b, e.Args, sc), e)
 	// An argument built for this call and reachable from nothing else goes
 	// back the moment the call returns. It has to be in a variable first: what
 	// `args` holds is the expression that *builds* the Thread, and naming it
 	// twice would build two. See escape.go.
+	g.feeding = saved
 	throwaway := g.throwawayArgs(e, name, sc)
 	for _, i := range throwaway {
 		args[i] = g.hoist(b, args[i])
 	}
-	call := fmt.Sprintf("%s(%s)", bi.cname, strings.Join(args, ", "))
 	// With the operand type known, call the typed helper rather than the verb
 	// that has to dispatch on tags.
+	cname := bi.cname
 	if typed, ok := g.specialiseCall(name, e.Args); ok {
-		call = fmt.Sprintf("%s(%s)", typed, strings.Join(args, ", "))
+		cname = typed
+	} else if typed, ok := g.specialiseRead(name, e.Args); ok {
+		cname = typed
 	}
+	call := fmt.Sprintf("%s(%s)", g.sited(cname, name, e.Fn.Pos()), strings.Join(args, ", "))
 	if len(throwaway) == 0 {
 		return call, true
 	}
@@ -1636,6 +1797,32 @@ func (g *gen) verbCall(b *body, e *ast.App, name string, sc *scope) (string, boo
 		b.line("w_thread_release(%s);", args[i])
 	}
 	return out, true
+}
+
+// countMarks reads `marks run text | len` as the count it is. Counting how
+// often a run appears in a line is how a text grid is measured — the round
+// rocks in a column, the `#`s in a row — and building the Thread of where they
+// all are only to ask how long it is was most of what such a count cost.
+func (g *gen) countMarks(b *body, e *ast.App, name string, sc *scope) (string, bool) {
+	if name != "len" || len(e.Args) != 1 {
+		return "", false
+	}
+	inner, ok := e.Args[0].(*ast.App)
+	if !ok || len(inner.Args) != 2 {
+		return "", false
+	}
+	v, ok := inner.Fn.(*ast.Var)
+	if !ok || v.Name != "marks" {
+		return "", false
+	}
+	if _, shadowed := sc.lookup(v.Name); shadowed || !g.isVerb(v.Name, sc) {
+		return "", false
+	}
+	if _, isTop := g.topFns[v.Name]; isTop {
+		return "", false
+	}
+	args := g.args(b, inner.Args, sc)
+	return fmt.Sprintf("wp_marks_count(%s, %s)", args[0], args[1]), true
 }
 
 // regexArgs puts the compiled program in place of the pattern a regex call was
@@ -1724,6 +1911,9 @@ func (g *gen) lazyTest(b *body, e *ast.App, name string, sc *scope) (cond, now s
 		a := g.hoist(b, g.expr(b, e.Args[0], sc))
 		return fmt.Sprintf("(%s).spirit", a), "w_spirit(true)", 0
 	case "otherwise":
+		if cond, now, ok := g.directRead(b, e.Args[1], sc); ok {
+			return cond, now, 1
+		}
 		h := g.hoist(b, g.expr(b, e.Args[1], sc))
 		return fmt.Sprintf("w_is_held(%s)", h), fmt.Sprintf("w_hold_inner(%s)", h), 1
 	case "rescue":

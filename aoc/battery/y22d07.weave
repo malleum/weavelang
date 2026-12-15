@@ -1,0 +1,29 @@
+# 2022 day 7: No Space Left On Device. Walk the transcript keeping the path,
+# and add every file's size to each directory above it.
+
+step (path, sizes) line is
+  ward words line
+    ["$" "cd" "/"]  gives ([], sizes)
+    ["$" "cd" ".."] gives (path through drop 1, sizes)
+    ["$" "cd" name] gives ([name] through weld path, sizes)
+    [size _] where isdigit (first size else 'x') gives
+      ( path
+      , path
+        through suffixes
+        through braid (tend this that 0 (add (earth size else 0))) sizes
+      )
+    _ gives (path, sizes)
+
+# Every directory above a file, the file's own included: the path and each
+# path it is inside, down to the root.
+suffixes path is under (inc (len path)) as (drop this path)
+
+sizes is Source through lines through braid step ([], web []) through latter
+
+total is get sizes [] else 0
+
+need is sub 30_000_000 (sub 70_000_000 total)
+
+[sizes through vals through sift (lte 100_000) through sum, sizes through vals through sift (gte need) through low else 0]
+  as air
+  through join "\n"

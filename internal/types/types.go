@@ -59,6 +59,9 @@ const (
 	Fire   = "Fire"   // Char
 	Air    = "Air"    // Text
 	Spirit = "Spirit" // Bool
+	// Heartstone is the whole number of any size, which an Earth overflowing
+	// asks for. It is a type of its own so that an Earth stays sixty-four bits.
+	Heartstone = "Heartstone"
 
 	ThreadCon  = "Thread"
 	PatternCon = "Pattern"
@@ -86,6 +89,7 @@ var (
 	TAir    = &Con{Name: Air}
 	TSpirit = &Con{Name: Spirit}
 	TKnot   = &Con{Name: KnotCon}
+	THeart  = &Con{Name: Heartstone}
 )
 
 // Thread returns the type `Thread elem`.
@@ -126,12 +130,15 @@ const (
 	// `Air` have it; a `Web` has a size but no order, which is why `len` asks
 	// for Bulk and `take` asks for this.
 	Ply
+	// Whole is the arithmetic only whole numbers have: `mod`, `gcd`, `even`.
+	// Earth and Heartstone have it; Water does not.
+	Whole
 )
 
 var talentNames = []struct {
 	bit  TalentSet
 	name string
-}{{Eq, "Eq"}, {Ord, "Ord"}, {Show, "Show"}, {Reckon, "Reckon"}, {Bulk, "Bulk"}, {Ply, "Ply"}}
+}{{Eq, "Eq"}, {Ord, "Ord"}, {Show, "Show"}, {Reckon, "Reckon"}, {Bulk, "Bulk"}, {Ply, "Ply"}, {Whole, "Whole"}}
 
 func (s TalentSet) String() string {
 	var names []string
@@ -162,12 +169,13 @@ type talentRule struct {
 }
 
 var talentRules = map[string]talentRule{
-	Earth:   {Base: Eq | Ord | Show | Reckon},
-	Water:   {Base: Eq | Ord | Show | Reckon},
-	Fire:    {Base: Eq | Ord | Show},
-	Air:     {Base: Eq | Ord | Show | Bulk | Ply},
-	Spirit:  {Base: Eq | Show},
-	KnotCon: {Base: Eq | Ord | Show},
+	Earth:      {Base: Eq | Ord | Show | Reckon | Whole},
+	Heartstone: {Base: Eq | Ord | Show | Reckon | Whole},
+	Water:      {Base: Eq | Ord | Show | Reckon},
+	Fire:       {Base: Eq | Ord | Show},
+	Air:        {Base: Eq | Ord | Show | Bulk | Ply},
+	Spirit:     {Base: Eq | Show},
+	KnotCon:    {Base: Eq | Ord | Show},
 
 	ThreadCon:  {Base: Bulk | Ply, Inherited: Eq | Ord | Show},
 	CircleCon:  {Base: Bulk, Inherited: Eq | Show},

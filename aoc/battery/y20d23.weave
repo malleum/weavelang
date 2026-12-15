@@ -1,0 +1,42 @@
+# 2020 day 23: Crab Cups. The circle is a Thread from each cup to the cup
+# after it, updated in place ten million times.
+
+cups is Source through scour through fires through glean digit
+
+# Where each cup points, for `total` cups: the labels given, then the rest in
+# order, closing back to the first.
+links total is
+  weave order is cups through weld (span (inc (len cups)) total)
+  weave first is order through first else 0
+  order
+    through pairs
+    through braid (acc (a, b) gives mend a b acc) (copies (inc total) 0)
+    through mend (last order else 0) first
+
+# The destination: one less, round the circle, skipping the three in hand.
+below total a b c d where or (eq 0 d) (gt total d) is below total a b c total
+below total a b c d where or (eq a d) (or (eq b d) (eq c d)) is
+  below total a b c (dec d)
+below _ _ _ _ d is d
+
+play total moves cur next where eq 0 moves is next
+play total moves cur next is
+  weave a is nth cur next else 0
+  weave b is nth a next else 0
+  weave c is nth b next else 0
+  weave d is below total a b c (dec cur)
+  weave after is nth c next else 0
+  weave atd is nth d next else 0
+  weave moved is next through mend cur after through mend c atd through mend d a
+  play total (dec moves) (nth cur moved else 0) moved
+
+labels next at seen where eq 1 at is seen
+labels next at seen is
+  labels next (nth at next else 1) (seen through weld (air at))
+
+small is play (len cups) 100 (first cups else 0) (links (len cups))
+
+big is play 1_000_000 10_000_000 (first cups else 0) (links 1_000_000)
+
+[labels small (nth 1 small else 1) "", air (mul (nth 1 big else 0) (nth (nth 1 big else 0) big else 0))]
+  through join "\n"

@@ -24,6 +24,20 @@ module.exports = grammar({
 
   word: $ => $.identifier,
 
+  // The compiler's reserved words, which are never a name. Without this a word
+  // like `where` or `is` was a keyword only where the parser was expecting one,
+  // and a line that two readings both fit — a clause with a guard, the `is` at
+  // the end of the line and the body under it — could be read as one long
+  // application in which `where` and `is` were names, and highlighted as names.
+  // A test holds this list to the compiler's (internal/token).
+  reserved: {
+    global: _ => [
+      'is', 'weave', 'channel', 'ward', 'glimpse', 'into', 'remember', 'inplace', 'daes',
+      'where', 'as', 'through', 'else', 'failing', 'gives',
+      'this', 'that', 'former', 'latter', 'fore', 'mid', 'aft',
+    ],
+  },
+
   // A definition and an output expression start alike — `f x ...` could be
   // either until the `is` turns up — and so do a lambda, a group and a twine.
   // Every conflict here is that kind: a shared prefix the parser resolves with
@@ -49,6 +63,7 @@ module.exports = grammar({
     [$.pipeline, $.inline_let],
     [$._atom, $.constructor_pattern, $._pattern_atom],
     [$._atom, $._pattern_atom],
+    [$._atom, $.constructor_pattern],
     [$.hole, $.wildcard],
     [$.type_declaration, $._atom],
     [$.application, $._atom],
@@ -118,6 +133,9 @@ module.exports = grammar({
             seq('remember', optional('glimpse')),
             seq('glimpse', optional('remember')),
           )),
+          // `inplace` asks the compiler to refuse the loop if it would copy a
+          // collection it carries; the formatter prints it last of the three.
+          optional('inplace'),
           field('name', $.identifier),
           field('parameters', repeat($._pattern_atom)),
         ),
@@ -197,7 +215,12 @@ module.exports = grammar({
       field('value', $._body),
     ),
 
-    _destructuring: $ => choice($.twine_pattern, $.thread_pattern, $.wildcard),
+    _destructuring: $ => choice(
+      $.twine_pattern,
+      $.thread_pattern,
+      $.wildcard,
+      seq('(', $.constructor_pattern, ')'),
+    ),
 
     // ----------------------------------------------------------- expressions
 
@@ -235,6 +258,7 @@ module.exports = grammar({
       $.hole,
       $.lambda,
       $.twine,
+      $.named_argument,
       $._group,
       $.thread,
       $.web,
@@ -259,11 +283,30 @@ module.exports = grammar({
       '(',
       field('parameters', repeat1($._pattern_atom)),
       choice(':', 'gives'),
-      field('body', $._expression),
+      field('body', $._bracket_body),
       ')',
     ),
 
+    // What follows a bracketed `:`: an expression, or — when the line ends at
+    // the `:` — a block indented below it, closed by the `)`. The scanner ends
+    // the block's last line and the block itself in front of that `)`.
+    _bracket_body: $ => choice(
+      $._expression,
+      seq($._indent, $._block, $._dedent),
+    ),
+
     _group: $ => seq('(', $._expression, ')'),
+
+    // `(pc is 0)`: a field given by name, as an argument of a constructor
+    // whose fields have names. The compiler reads it only there; the grammar
+    // admits it anywhere an atom goes and leaves the complaint to the checker.
+    named_argument: $ => seq(
+      '(',
+      field('field', $.identifier),
+      'is',
+      field('value', $._expression),
+      ')',
+    ),
 
     twine: $ => seq(
       '(',
@@ -371,7 +414,7 @@ module.exports = grammar({
       field('pattern', $._pattern),
       optional($.guard),
       choice(':', 'gives'),
-      field('body', $._expression),
+      field('body', $._bracket_body),
       ')',
     ),
 
@@ -419,8 +462,18 @@ module.exports = grammar({
       $.character,
       $.text,
       seq('(', $._pattern, ')'),
+      $.named_pattern,
       $.twine_pattern,
       $.thread_pattern,
+    ),
+
+    // `Cpu (pc is p)` takes apart only the fields it names.
+    named_pattern: $ => seq(
+      '(',
+      field('field', $.identifier),
+      'is',
+      field('pattern', $._pattern),
+      ')',
     ),
 
     twine_pattern: $ => seq(
@@ -469,15 +522,18 @@ module.exports = grammar({
 
     tuple_type: $ => seq('(', $._type, repeat1(seq(',', $._type)), ')'),
 
-    type_name: _ => /[A-Z][A-Za-z0-9]*/,
+    type_name: _ => /[A-Z\p{Lu}][A-Za-z0-9_\p{L}\p{N}]*/,
 
     // ------------------------------------------------------------- terminals
 
     // `is` and `=` are the same binder; `is` is idiomatic.
     _is: _ => choice('is', '='),
 
-    identifier: _ => /[a-z][A-Za-z0-9]*/,
-    constructor: _ => /[A-Z][A-Za-z0-9]*/,
+    // A name is what the compiler's lexer reads as one: a letter or `_`, then
+    // letters, digits and `_` — so `through_all` is one name, not the particle
+    // `through` and two more. A capital first letter makes it a constructor.
+    identifier: _ => /[a-z_\p{Ll}\p{Lo}][A-Za-z0-9_\p{L}\p{N}]*/,
+    constructor: _ => /[A-Z\p{Lu}][A-Za-z0-9_\p{L}\p{N}]*/,
 
     integer: _ => /[0-9][0-9_]*/,
     float: _ => /[0-9][0-9_]*\.[0-9][0-9_]*/,

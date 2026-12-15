@@ -67,7 +67,10 @@ func carriesThread(t types.Type) bool {
 // `dropwhile`, `takewhile`, `sever`, `strands` — are deliberately absent: their
 // result shares the source's storage, so freeing one would free the other. So
 // is `mend`, which hands back the Thread it was given when the position is not
-// there.
+// there. And so is `cells`: the Thread it answers with *is* the grid's cell
+// array, so handing that back took the grid's storage with it — the next thing
+// built landed on top of the grid, and `g through cells through count (eq '#')`
+// in the middle of a loop is about as common as a line of Weave gets.
 var freshThread = map[string]bool{
 	"bend": true, "sift": true, "cull": true, "bond": true, "meld": true,
 	"unwind": true, "weld": true, "plait": true,
@@ -79,8 +82,8 @@ var freshThread = map[string]bool{
 	"clumps": true, "couples": true, "squeeze": true, "mesh": true,
 	"carve": true, "clumped": true, "sites": true,
 	"under": true, "copies": true,
-	"cells": true, "rows": true, "cols": true, "knots": true,
-	"nb4": true, "nb8": true, "around4": true, "around8": true,
+	"knots": true,
+	"nb4":   true, "nb8": true, "around4": true, "around8": true,
 	"top": true, "bot": true, "cellwise": true, "mapvals": true,
 }
 
@@ -157,6 +160,10 @@ func (g *gen) freshArray(e ast.Expr) bool {
 	}
 	v, isVar := app.Fn.(*ast.Var)
 	if !isVar || g.defined(v.Name) {
+		return false
+	}
+	// `fires "abc"` is static data rather than a call: see constant.go.
+	if g.isConstApp(app) {
 		return false
 	}
 	return freshThread[v.Name]

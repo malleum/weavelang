@@ -68,7 +68,7 @@ fib 0 is 0
 fib 1 is 1
 fib n is add (fib (sub n 1)) (fib (sub n 2))
 
-n is Source | scour | earth | otherwise 0
+n is Source through scour through earth else 0
 
 fib n
 ```
@@ -80,9 +80,9 @@ inlines one level of it. Go's goroutine stacks are cheap but not free.
 **`chain` and `chainalloc`** are the same computation twice.
 
 ```weave
-n is Source | scour | earth | otherwise 0
+n is Source through scour through earth else 0
 
-span 1 n | bend (x : mod (mul x x) 1000003) | sift even | sum
+span 1 n as (x gives mod (mul x x) 1_000_003) through sift even through sum
 ```
 
 Weave fuses that whole pipeline into one loop with no intermediate Thread, so
@@ -96,7 +96,8 @@ all.
 The `mod` is not decoration. Without it the sum of squares up to twenty million
 does not fit in an int64, and the first version of this benchmark overflowed —
 both languages wrapped identically, so the harness compared two wrong answers
-and agreed. `weave build -overflow` is what found it. See below.
+and agreed. The overflow check, which is on by default now, is what found it.
+See below.
 
 **`loop`** is a dead heat, within noise either way. A tail-recursive Weave
 function compiles to a `for(;;)` with assignments, which is what the Go program
@@ -107,7 +108,7 @@ compiler on identical code.
 total 0 acc is acc
 total n acc is total (sub n 1) (add acc (mod n 7))
 
-total 100000000 0
+total 100_000_000 0
 ```
 
 **`collatz`** is branch-heavy integer work over 300 000 starting values.
@@ -146,18 +147,18 @@ stones s n is
   weave half is pow10 (div d 2)
   pick (even d)
     (add (stones (div s half) (sub n 1)) (stones (mod s half) (sub n 1)))
-    (stones (mul s 2024) (sub n 1))
+    (stones (mul s 2_024) (sub n 1))
 
 digits n is pick (gt 9 n) (add 1 (digits (div n 10))) 1
 
 pow10 0 is 1
 pow10 k is mul 10 (pow10 (sub k 1))
 
-start is Source | earths
+start is Source through earths
 
-[start | bend (s : stones s 25) | sum, start | bend (s : stones s 75) | sum]
-  | bend air
-  | join "\n"
+[start as (stones this 25) through sum, start as (stones this 75) through sum]
+  as air
+  through join "\n"
 ```
 
 Without `remember` this is 2^75 work; with it, it is about 130 000 distinct
@@ -483,7 +484,7 @@ re-checking: that a swap loop is the wrong shape in this language. Knot Hash
 written the obvious way —
 
 ```weave-part
-flip (mend a vb ring | mend b va) pos l (add k 1)
+swaps (mend a vb ring through mend b va) pos l (add k 1)
 ```
 
 — was reported at 338 ms against 26 ms for the same algorithm written as a
@@ -607,7 +608,7 @@ into the loop body and specialised against its inferred types:
 ```weave
 p is [3 1 4 1 5 9 2 6]
 
-meld (a b : sub b a) p (drop 1 p)
+meld (sub that this) p (drop 1 p)
 ```
 
 ```c
@@ -692,12 +693,12 @@ verbs. The slicing verbs are deliberately not on that list: `drop 1 xs` shares
 
 ```weave
 offers s is
-  weave p is flow (n : mod (mul n 7) 101) s | take 20 | bend (x : mod x 10)
-  weave d is meld (a b : sub b a) p (drop 1 p)
+  weave p is flow (n gives mod (mul n 7) 101) s through take 20 as (mod this 10)
+  weave d is meld (sub that this) p (drop 1 p)
   weave k is unwind d
-  bond k p | braid (w (key, price) : put w key price) (web [])
+  bond k p through braid (w (key, price) gives put w key price) (web [])
 
-offers 3 | items | len
+offers 3 through items through len
 ```
 
 The three Threads are `Thread Earth`; the result is `Web Earth Earth`, which
@@ -729,9 +730,10 @@ two-element Twine, its halves are bound straight from the two sources:
 
 ```weave
 ks is [1 2 3]
+
 ps is [10 20 30]
 
-bond ks ps | braid (w (key, price) : put w key price) (web [])
+bond ks ps through braid (w (key, price) gives put w key price) (web [])
 ```
 
 ```c
@@ -768,9 +770,9 @@ count — `braid`, and `gentle` reached through a `rescue` whose default is not
 the collection, which is the section above.
 
 ```weave
-ks is span 1 2000000 | bend (k : mod (mul k 2654435761) 1000003)
+ks is span 1 2_000_000 as (k gives mod (mul k 2_654_435_761) 1_000_003)
 
-ks | braid (w k : put w k 1) (web []) | len
+ks through braid (put this that 1) (web []) through len
 ```
 ```
 1000003
@@ -862,14 +864,192 @@ using regions reports its cumulative allocation as live at exit while the arena
 line beside it correctly reports what was taken from the operating system. Day
 10 says 296.6 MB and 7.0 MB on the same screen; the second is the true one.
 
+### A shortest-path search keeps what it settles, and nothing else
+
+`waygate`, `foretell`, `skim`, `reach` and `clumps` are loops in the runtime
+rather than folds the compiler fuses, so the region above never reached them.
+2023 day 17 — Dijkstra over states of position, heading and run length — took
+20 to 26 seconds and 1.57 GB, against Python's 3.4 s with `heapq`.
+
+Three things were wrong, and the third was most of it. The frontier was a
+sorted structure where a binary heap of plain entries does; each state was
+hashed again at every lookup of the table it keys; and every `step` call's
+allocations — the Thread of roads, the Twines inside it, the states it made —
+lived until the program ended, though all but the states that win a place in
+the table are garbage the moment the call returns. Now the frontier is an array
+heap, a state's hash is computed once and carried with it, and each `step` call
+runs in a region of its own that keeps only the states the search settles: they
+are moved out, and the rest is released at once.
+
+| 2023 day 17 | before | after |
+|---|---|---|
+| time | 20–26 s | 6.2 s |
+| taken from the OS | 1.57 GB | 410 MB |
+
+The region is used when the step function's result can be seen through and the
+state's type can be moved — which is the shape of every search in the battery
+in `aoc/battery`. Anything else runs as before, and `-no-regions` turns it off.
+Python is still ahead on this one; it is a dictionary-heavy problem, and a
+dictionary is the thing CPython is best at.
+
+### A pass over the slowest Advent of Code programs
+
+Everything above was found a benchmark at a time. This pass went the other way
+round: every program in `aoc/` was timed at its real input, the slowest were
+profiled, and each was followed down to whatever it was actually spending its
+time on. 115 inputs took 21 seconds between them before it and under 8 after.
+
+| program | before | after | what it was |
+|---|---|---|---|
+| 2024 day 6 part 2 — guard loops, a set of (position, heading) | 10.6 s, 2.3 GB | 1.9 s, 8 MB | the set was copied on every insert: a binding that hands a collection on (`weave seen2 is insert seen k`) now writes through |
+| 2023 day 17 part 2 — Dijkstra with `foretell` | 5.4 s | 0.75 s | 46% of the run was one `memset`, clearing a table the search only ever grew |
+| 2015 day 11 — the next password | 2.1 s | 0.92 s | a list of literals rebuilt on every call; `fires "iol"` decoded for every character it was asked about |
+| 2015 day 4 — md5 mining | 1.9 s | 1.1 s | a number printed through `snprintf`; the md5 rounds as a loop over a table |
+| 2020 day 23 — ten million `mend`s | 1.09 s | 0.47 s | four calls a turn where the types were known: `nth … else 0` now builds no `Hold` |
+| 2025 day 12 — a packing search over bitmasks | 0.65 s | 0.46 s | `band`, `bor`, `shl`, `shr` were calls |
+| 2023 day 14 part 2 — tilting a platform | 0.62 s | 0.41 s | a call per element pushed onto a Thread being built |
+| 2022 day 11 part 2 — the monkeys | 0.34 s | 0.18 s | `weld` copying the list it added to |
+
+The same pass found the memory bugs listed in `TODO.md` under "Done", every one
+of which could give a wrong answer with nothing reported. That is the more
+important half: a profile is a very good way to read the code the hot loops
+actually run.
+
+### A set of pairs is a set of numbers
+
+`(position, heading)` is the commonest state in Advent of Code, and a set of
+them was the one hot set the flat table could not hold, so it went through the
+trie: a hash and a path copy for every state a walk visited. A Twine of two or
+three immediates is a handful of small numbers, and up to four of them fit in
+one word — 32 bits each for two, 21 for three, 16 for four, which covers any
+grid a puzzle draws. The parts go in highest first, each offset so its smallest
+value is all zeros, so the word's unsigned order is the Twine's own order and a
+set of them still lists in ascending order with a one-word sort. A Twine with a
+part too large for its field sends the map to the trie, as any key the flat
+table cannot hold always has.
+
+| 2024 day 6 part 2 | before | after |
+|---|---|---|
+| time | 1.55 s | 0.98 s |
+
+The first version of it was slower than the trie, for a reason worth keeping:
+working the word out was 61% of the run, because lookup, insert and the check
+that a key fits each derived it again. Deriving it once per operation, in one
+pass over the Twine, is what made it a win.
+
+It also found that a flat table's arrays had never been given back. They were
+malloc'd, on the measured grounds that malloc reuses a doubling table's old
+arrays better than the arena's exact-size lists, and nothing freed one when its
+map died — so a loop that built a fresh map every turn kept every table: 190 MB
+for 3,000 turns of a 2,000-entry map that end holding nothing. They come from
+the arena now, and a region's release takes them back with the turn. That loop
+is 6 MB.
+
+### A recursive call that answers a number hands back what it built
+
+A backtracking search tries an option by calling itself, and everything the
+option built is garbage the moment the call returns. A fold has a region for
+that; a search written as functions that call each other did not, and kept a
+board for every node it ever visited. Now a call back into the caller's own
+recursion that answers a Power — a count, a cost, whether a solution exists —
+runs between a mark and a release, as long as nothing it reaches can store
+into a global. Arguments are worked out before the mark, and top-level values
+it reaches are built first.
+
+| N-queens on twelve, two functions calling each other | before | after |
+|---|---|---|
+| taken from the OS | 107 MB | 6 MB |
+
+The first version was 30% slower on 2025 day 12, whose search allocates
+nothing at all: a mark and a release on tens of millions of calls with nothing
+to give back. So a definition that provably allocates nothing — arithmetic,
+comparisons, reads, a fused `any` or `count` with an inlined test, and calls to
+others like it — gets no region, and day 12 is where it was.
+
+The same answer takes the region off a *loop* whose turns build nothing. Every
+self-tail-recursive loop over numbers used to mark and release per turn with
+nothing in between: the `loop` benchmark, a hundred million turns of `add` and
+`mod`, went from 132 ms to 94 ms. The top-level values such a loop reaches are
+still built before it starts, as they were: one may read the input, and when
+that happens is something a program can see.
+
+### A verb handed to an inlined definition is called, not built
+
+2022 day 11 throws every item with `twist to (twist items (weld [fresh])) acc`.
+The field update `twist items` is inlined, and its `change` parameter was bound
+to `weld [fresh]` as a closure — built once per item and called through
+`w_apply`, an eighth of the program. Now a parameter bound to a verb short of
+its last arguments is replaced by the verb where the body applies it, so the
+call is `wp_weld` directly, with `[fresh]` worked out once. A body that would
+need a local binding rebuilt to do that keeps the closure. With `contains`
+finding the needle's first byte by `memchr` rather than comparing at every
+position, the program went from 703 to 483 million instructions.
+
+### Adding to the end of a list does not copy the list
+
+`weld [x] acc` is how a loop collects its answers, and `weld` copied `acc` to
+do it — so collecting twenty thousand things copied two hundred million
+elements, and a fold that did it, having no region to hand the copies back to,
+kept every one:
+
+| | before | after |
+|---|---|---|
+| `under 40000 \| braid (acc i : weld [i] acc) []` | 7.4 s, 12 GB | 0.01 s, 6 MB |
+| a scoreboard grown to two million digits, one or two a turn (2018 day 14) | over ten minutes | 0.53 s |
+
+The copy a `weld` makes is now given room to spare when a little was added to a
+lot, and a `weld` onto a Thread that reaches exactly as far as its storage has
+been written — the tip — puts the new elements after the old ones and answers
+with a new header over the same storage. The Thread it was handed is untouched:
+it names the elements it named, and nothing below the high-water mark is ever
+written again, so two lists can share storage without either seeing the other.
+That is why it needed no ownership proof, and why it works wherever `weld` is
+written — a fold, a loop, a helper — rather than only where the compiler can
+follow the list.
+
+Two things had to learn about it. Storage shared this way belongs to no one
+Thread, so none of them hands it back; and storage older than a region can now
+hold an element built inside it, so a Thread over such storage has its elements
+read through when it is copied out of a region, however old the storage is.
+
+Adding to text works the same way, with the same room in front of its bytes:
+a forty-thousand-character string built a character at a time went from 1.5 s
+and 771 MB to under 10 ms and 6 MB. Putting on the *front* (`weld acc [x]`)
+still copies; `TODO.md` says why.
+
+### A count kept in a small Web hashes its key once
+
+A search that carries a bag of a few kinds — `tend bag kind 0 inc` on every
+branch — pays for a persistent update of a small trie at every step. Measured
+on a walk of eight million steps against the same walk with the bag packed into
+one number by hand:
+
+| | time | instructions (2¹⁷ steps) |
+|---|---|---|
+| bag hand-packed into an Earth | 0.08 s | — |
+| bag as a `Web`, before | 0.91 s | 197 M |
+| bag as a `Web`, now | 0.75 s | 142 M |
+
+`tend` looked the key up and then stored it, hashing it twice; it now hashes it
+once and hands the hash to the store. The trie compared every key through
+`w_equal` and hashed every key through the structural walk; numbers, characters
+and knots are now compared and hashed where they stand, to the same answers.
+
+The rest of the gap is the trie itself — a path copy of the root on every
+persistent update — and closing it means a `Web` of a few small keys held in
+the value itself, with no object behind it. That is not done, because a Web's
+object pointer is read by code that does not know which collection it holds
+(ownership, evacuation, the generic comparisons), and a Web with no object
+would have to be found in every one of those first. AOC-TODO.md keeps the item.
+
 ## What an overflow check costs
 
-An `Earth` is an `int64` and int64 arithmetic wraps. `weave build -overflow`
-compiles `add`, `sub` and `mul` at Earth with `__builtin_*_overflow`, so a
+An `Earth` is an `int64` and int64 arithmetic wraps. Weave compiles `add`,
+`sub`, `mul`, `neg`, `abs` and `pow` at Earth with `__builtin_*_overflow`, so a
 number too large stops the program and names the verb instead of silently
-becoming a negative one.
+becoming a negative one. `weave build -wrap` compiles C's wrapping instead.
 
-It is off by default because it is not free. Measured by building each
+It is not free. Measured by building each
 benchmark both ways and running them alternately, so both see the same machine.
 These were taken before the flat map table and the memo table below, so the
 `mapbuild` and day 11 rows are slower than those benchmarks are now; the shape
@@ -892,10 +1072,10 @@ stops clang vectorising. A program that also touches memory pays nothing
 measurable — the negative numbers are noise, not a speed-up.
 
 So it is cheap for the programs anyone actually writes, and expensive for the
-ones that exist to measure arithmetic. Whether that trade is worth taking by
-default is a judgement about how often a wrapped answer would go unnoticed;
-2024 day 11 already produces numbers in the 10^14 range, and this document
-found one in its own benchmark suite.
+ones that exist to measure arithmetic — which is why it is on by default. A
+wrapped answer looks like any other answer and is submitted as one; 2024 day 11
+already produces numbers in the 10^14 range, and this document found one in its
+own benchmark suite.
 
 ## Compile time and binary size
 

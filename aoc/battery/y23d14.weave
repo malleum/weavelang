@@ -1,0 +1,40 @@
+# 2023 day 14: Parabolic Reflector Dish. The dish is a Thread of rows; tilting
+# north is tilting each column, and a spin is tilt-and-turn four times.
+
+dish is Source through lines through cull empty
+
+# Every run between `#`s gets its round rocks at the front.
+roll column is
+  column
+    through split "#"
+    as
+      (run gives
+        (weld (repeat (marks "." run through len) ".")
+          (repeat (marks "O" run through len) "O")))
+    through join "#"
+
+columns rows is rows as fires through pivot as spell
+
+north rows is rows through columns as roll through columns
+
+# Clockwise: the columns, each read bottom to top.
+clockwise rows is rows through columns as unwind
+
+spin rows is
+  [1 2 3 4] through braid (acc _ gives acc through north through clockwise) rows
+
+load rows is
+  rows
+    through enum
+    as ((i, r) gives mul (sub (len rows) i) (marks "O" r through len))
+    through sum
+
+# The spins repeat; `dupe` finds where.
+billion is
+  weave (now, before, _) is flow spin dish through dupe else (0, 0, dish)
+  weave period is sub now before
+  flow spin dish
+    through nth (add before (mod (sub 1_000_000_000 before) period))
+    else dish
+
+[load (north dish), load billion] as air through join "\n"

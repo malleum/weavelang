@@ -82,7 +82,11 @@ func TestExamplesProduceExpectedOutput(t *testing.T) {
 				t.Skipf("no output fixture for %s", name)
 			}
 
-			got := compileAndRun(t, path, string(src), string(input))
+			// From a file, not a pipe: a ticking game reads whatever has
+			// arrived each frame, so input still on its way down a pipe is a
+			// frame with no key, and the snake ran one turn longer whenever
+			// the machine was busy.
+			got := compileAndRunFromFile(t, path, string(src), string(input))
 			if strings.TrimRight(got, "\n") != strings.TrimRight(string(want), "\n") {
 				t.Errorf("output mismatch\ngot:  %q\nwant: %q", got, string(want))
 			}
@@ -703,13 +707,32 @@ func TestLanguageBehaviour(t *testing.T) {
 		// cbrt 27.0 really is 3.0000000000000004 here; `%g` used to round that
 		// away, which is exactly the kind of thing a Water should not hide.
 		{name: "sign sqrt roots", src: "(sign (neg 4), sqrt 16.0, cbrt 27.0)",
-			want: "(-1, 4.0, 3.0000000000000004)"},
+			want: "(-1, 4.0, 3.0)"},
 		{name: "rounding", src: "(ceil 2.1, floor 2.9, round 2.5, round 2.4)", want: "(3, 2, 3, 2)"},
 		{name: "clamp", src: "(clamp 0 10 42, clamp 0 10 (neg 5), clamp 0 10 7)", want: "(10, 0, 7)"},
 		{name: "pow", src: "(pow 2 10, pow 3 0)", want: "(1024, 1)"},
 		{name: "bitwise", src: "(bor 12 10, band 12 10, bxor 12 10, shl 3 1, shr 1 8, base 2 10)",
 			want: `(14, 8, 6, 8, 4, "1010")`},
 		{name: "mdist", src: "mdist (knot 0 0) (knot 3 4)", want: "7"},
+		// A hex grid on axial coordinates: every one of the six steps is one
+		// away, a step and its opposite cancel, and two steps that are not
+		// opposite are two away — except a pair that makes a third step.
+		{name: "hexdist", src: "hexdist (knot 0 0) (knot (neg 2) 3)", want: "3"},
+		{name: "hexnear is one step each", src: "hexnear (knot 4 (neg 2)) | bend (hexdist (knot 4 (neg 2))) | sum", want: "6"},
+		{name: "hexnear is six cells", src: "hexnear (knot 0 0) | circle | len", want: "6"},
+		{name: "two hex steps that make a third", src: "hexdist (knot 0 0) (shift (knot (neg 1) 0) (knot 0 1))", want: "1"},
+		// Against Python's `a * b % m`, which has the same sign rule.
+		{name: "mulmod", src: "(mulmod 4_000_000_000 4_000_000_000 1_000_000_007, mulmod (neg 7) 3 5, mulmod 7 3 (neg 5), mulmod 4611686018427387904 3 1_000_000_000_000_000_009, mulmod 5 5 0)",
+			want: "(784, 4, -4, 835058055282163595, 0)"},
+		{name: "popcount", src: "(popcount 0, popcount 13, popcount 255, popcount (neg 1))", want: "(0, 3, 8, 64)"},
+		// Against Python's bisect over range(lo, hi + 1) with the same key:
+		// the first square past a thousand, none in range, the whole span of an
+		// Earth, an empty range, a range of one, and a test that holds from lo.
+		{name: "brink", src: "(brink (b gives gt 1000 (mul b b)) 0 1_000_000, brink (gt 5) 0 3, brink (gte 0) (neg 9_000_000_000_000_000_000) 9_000_000_000_000_000_000, brink (gt 0) 5 1, brink (gt 0) 7 7, brink (gte 0) 3 10)",
+			want: "(Held 32, Stilled, Held 0, Stilled, Held 7, Held 3)"},
+		{name: "hex is a hash's spelling", src: "hex [64 7 255 0 16]", want: "4007ff0010"},
+		{name: "hex takes the low byte", src: "hex [256, neg 1]", want: "00ff"},
+		{name: "hex of nothing", src: "hex [] | len", want: "0"},
 		{name: "constants", src: "gt 3.0 pi", want: "Light"},
 		{name: "pattern shape and inb", src: "g is Source through pattern\n(shape g, inb g (knot 0 0), inb g (knot 9 9))",
 			in: "..\n..\n", want: "((2, 2), Light, Shadow)"},

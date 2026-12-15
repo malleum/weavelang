@@ -99,9 +99,27 @@ func TestNestedDedentsCollapse(t *testing.T) {
 func TestBracketsSuspendLayout(t *testing.T) {
 	// A newline inside brackets is plain whitespace, so no layout tokens are
 	// produced for the continuation line.
-	src := "xs is bend (a :\n    add 1 a) ys"
+	src := "xs is bend (add 1\n    a) ys"
 	got := sketch(lexOK(t, src))
-	want := "xs is bend ( a : add 1 a ) ys ; ."
+	want := "xs is bend ( add 1 a ) ys ; ."
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+}
+
+func TestALambdaEndingAtItsColonOpensABlock(t *testing.T) {
+	// `(a :` with nothing after it turns layout back on: its body is a block,
+	// indented past the line the lambda starts on, and the `)` closes it.
+	src := "xs is bend (a :\n    weave b is add 1 a\n    mul b 2) ys"
+	got := sketch(lexOK(t, src))
+	want := "xs is bend ( a : ; > weave b is add 1 a ; mul b 2 ; < ) ys ; ."
+	if got != want {
+		t.Errorf("got  %q\nwant %q", got, want)
+	}
+	// Brackets inside the block suspend layout again, as anywhere.
+	src = "f is (a :\n  g [1\n     2] a)"
+	got = sketch(lexOK(t, src))
+	want = "f is ( a : ; > g [ 1 2 ] a ; < ) ; ."
 	if got != want {
 		t.Errorf("got  %q\nwant %q", got, want)
 	}
@@ -262,5 +280,32 @@ func TestBlockOpenersStillIndent(t *testing.T) {
 		if got := sketch(lexOK(t, tc.src)); got != tc.want {
 			t.Errorf("for %q:\ngot  %q\nwant %q", tc.src, got, tc.want)
 		}
+	}
+}
+
+// A column is a rune however the lexer stepped over it: a name holding a
+// letter past ASCII used to count its bytes, putting every later column on the
+// line out — in the caret under an error and in the editor.
+func TestColumnsCountRunesInNames(t *testing.T) {
+	src := "naïve — x\n"
+	toks := Lex(src, diag.New("t.weave", src))
+	var got []int
+	for _, tk := range toks {
+		if tk.Kind == token.Lower {
+			got = append(got, tk.Pos.Col)
+		}
+	}
+	// `naïve` at 1; `—` is read as a name of its own at 7; `x` at 9.
+	if len(got) != 3 || got[0] != 1 || got[1] != 7 || got[2] != 9 {
+		t.Errorf("columns %v, want [1 7 9]", got)
+	}
+}
+
+// A byte-order mark at the front of a file is not part of its first name.
+func TestAByteOrderMarkIsNotPartOfTheProgram(t *testing.T) {
+	src := "\ufeffx is 1\n"
+	toks := Lex(src, diag.New("t.weave", src))
+	if len(toks) == 0 || toks[0].Kind != token.Lower || toks[0].Lit != "x" || toks[0].Pos.Col != 1 {
+		t.Errorf("first token %+v", toks[0])
 	}
 }

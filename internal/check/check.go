@@ -38,6 +38,12 @@ type Info struct {
 	// is exactly backwards from when the question gets asked. This is every
 	// binder: parameters, `weave` names, and the names a pattern takes apart.
 	Binds map[token.Pos]types.Type
+	// Uses maps where a name is used to where the program bound it, for every
+	// name the program itself binds: definitions, constructors, parameters,
+	// `weave` names, pattern variables. A prelude verb has no binder in the
+	// file and no entry. This is what an editor's "go to definition" and
+	// "find references" read; the backend has no use for it.
+	Uses map[token.Pos]token.Pos
 	// Output is the type of the program's result expression, if it has one.
 	Output types.Type
 	// Partial names the lambdas whose Thread patterns cannot cover everything
@@ -76,6 +82,9 @@ type checker struct {
 	// program bound over it. Prelude names and top-level definitions share one
 	// scope, so the name alone does not say.
 	preludeOf map[string]*types.Scheme
+	// binderOf is where each scheme the program bound was bound, so a lookup
+	// can say which binder it found; see Info.Uses.
+	binderOf map[*types.Scheme]token.Pos
 
 	bag   *diag.Bag
 	alloc *types.Alloc
@@ -99,6 +108,14 @@ type checker struct {
 	// strands are the container/element pairs of `nth`, `first` and `last`
 	// that are not decided yet. See settleStrands.
 	strands []strand
+	// Strand pairs are settled when a definition, a local binding or an output
+	// is finished, not after each call. Settling at the call read the
+	// container as a Thread before anything else could say otherwise: in
+	// `lines text as (l : nth 3 l)` the lambda is inferred before the Thread
+	// of lines it is mapped over, and in a definition whose clauses read a
+	// parameter with `take` in one and `nth` in another, the `nth` clause
+	// settled on its own before the clauses were unified. Each pair keeps the
+	// position of the call that made it, so an error still lands there.
 	// below is the names bound further down each body being inferred, so that
 	// a forward reference is reported as one. See pushBelow.
 	below []map[string]token.Pos
@@ -114,6 +131,9 @@ type strand struct {
 
 // File type-checks f, reporting problems into bag.
 func File(f *ast.File, bag *diag.Bag) *Info {
+	// `Cpu (pc is 0) …` and `Cpu (pc is p)` become the positional forms before
+	// anything else reads the file. See named.go.
+	resolveNamed(f, bag)
 	// A definition that takes its value apart binds several names from one
 	// expression, and every phase from here on is built around a definition
 	// being one name. See ast/expand.go. The formatter reads the parse tree and
@@ -128,10 +148,12 @@ func File(f *ast.File, bag *diag.Bag) *Info {
 		alloc:     &types.Alloc{},
 		ctors:     map[string]*ctorInfo{},
 		preludeOf: map[string]*types.Scheme{},
+		binderOf:  map[*types.Scheme]token.Pos{},
 		info: &Info{
 			Types:   map[ast.Expr]types.Type{},
 			Decls:   map[string]*types.Scheme{},
 			Binds:   map[token.Pos]types.Type{},
+			Uses:    map[token.Pos]token.Pos{},
 			Partial: map[*ast.Lambda]bool{},
 			Regex:   map[*ast.App]string{},
 			Pats:    map[*ast.PThread]types.Type{},
@@ -168,6 +190,19 @@ func newScope(parent *scope) *scope {
 func (s *scope) child() *scope { return newScope(s) }
 
 func (s *scope) bind(name string, sch *types.Scheme) { s.names[name] = sch }
+
+// bindAt binds name in sc and remembers that it was bound at pos.
+func (c *checker) bindAt(sc *scope, name string, sch *types.Scheme, pos token.Pos) {
+	sc.bind(name, sch)
+	c.binderOf[sch] = pos
+}
+
+// used records that the name at pos found sch, if the program bound sch.
+func (c *checker) used(pos token.Pos, sch *types.Scheme) {
+	if at, ok := c.binderOf[sch]; ok && at != pos {
+		c.info.Uses[pos] = at
+	}
+}
 
 func (s *scope) lookup(name string) (*types.Scheme, bool) {
 	for e := s; e != nil; e = e.parent {
@@ -356,6 +391,9 @@ func talentByName(name string) (types.TalentSet, bool) {
 		return types.Bulk, true
 	case "Ply":
 		return types.Ply, true
+	case "Whole":
+		// Whole arithmetic is arithmetic.
+		return types.Whole | types.Reckon, true
 	}
 	return 0, false
 }
@@ -366,7 +404,7 @@ func talentByName(name string) (types.TalentSet, bool) {
 // takes. A file's own sum types are added to the checker's copy.
 var builtinTypeArity = map[string]int{
 	types.Earth: 0, types.Water: 0, types.Fire: 0, types.Air: 0,
-	types.Spirit: 0, types.KnotCon: 0,
+	types.Spirit: 0, types.KnotCon: 0, types.Heartstone: 0,
 	types.ThreadCon: 1, types.PatternCon: 1, types.CircleCon: 1,
 	types.TaverenCon: 1, types.HoldCon: 1, types.LinkCon: 1,
 	types.WebCon: 2, types.WeavingCon: 2,
@@ -538,6 +576,11 @@ func (c *checker) settleStrands(mark int) {
 		thread := &types.Con{Name: types.ThreadCon, Args: []types.Type{st.elem}}
 		if err := types.Unify(st.held, thread); err != nil {
 			what, why := st.verb, fmt.Sprintf("`%s`: %s", st.verb, err)
+			// What it was handed is known, and is neither: say so plainly
+			// rather than as two shapes that did not line up.
+			if got, known := types.Resolve(st.held).(*types.Con); known && st.verb != "" {
+				why = fmt.Sprintf("`%s` takes a Thread or some text, and this is %s", st.verb, types.String(got))
+			}
 			if st.verb == "" {
 				what, why = "a `[…]` pattern", err.Error()
 			} else {
@@ -593,7 +636,7 @@ func (c *checker) inferGroup(group []*ast.Decl, byName map[string]*ast.Decl) {
 			t = c.alloc.Fresh(c.level)
 		}
 		assumed[d.Name] = t
-		c.global.bind(d.Name, types.Mono(t))
+		c.bindAt(c.global, d.Name, types.Mono(t), d.NamePos)
 	}
 
 	for _, d := range group {
@@ -608,7 +651,7 @@ func (c *checker) inferGroup(group []*ast.Decl, byName map[string]*ast.Decl) {
 
 	for _, d := range group {
 		sch := types.Generalize(c.level, assumed[d.Name])
-		c.global.bind(d.Name, sch)
+		c.bindAt(c.global, d.Name, sch, d.NamePos)
 		c.info.Decls[d.Name] = sch
 		c.checkMemo(d, assumed[d.Name])
 	}
@@ -645,11 +688,41 @@ func (c *checker) checkMemo(d *ast.Decl, t types.Type) {
 
 // inferDecl checks every clause of a definition against its assumed type.
 func (c *checker) inferDecl(d *ast.Decl, self types.Type) {
+	// What a signature says each parameter is, read off before the body is.
+	//
+	// A clause is unified with its signature once its body has been inferred,
+	// which is the right order for reporting a disagreement and the wrong one
+	// for anything the body has to *decide* on the way: `first name` answers a
+	// Fire out of text and an element out of a Thread, and where a piece of the
+	// body is settled before the clause is finished — a binding, the stage of a
+	// chain with a hole in it — it was settled before the signature had said
+	// `name` is text. So `reg :: Air -> Earth` over `ord (first name else 'a')
+	// through sub _ 97` was told it took a Thread of Fire, and the hint was to
+	// give it the signature it already had.
+	//
+	// Only a parameter that is a plain name is seeded, since a fresh variable
+	// unified with anything cannot fail: every disagreement is still found
+	// where it always was, in the same words.
+	var declared []types.Type
+	if d.Sig != nil {
+		t := types.Resolve(self)
+		for {
+			fn, isFn := t.(*types.Fn)
+			if !isFn {
+				break
+			}
+			declared = append(declared, fn.From)
+			t = types.Resolve(fn.To)
+		}
+	}
 	for _, cl := range d.Clauses {
 		inner := c.global.child()
 		params := make([]types.Type, len(cl.Params))
 		for i, p := range cl.Params {
 			params[i] = c.alloc.Fresh(c.level)
+			if _, plain := p.(*ast.PVar); plain && i < len(declared) {
+				params[i] = declared[i]
+			}
 			c.checkPattern(p, params[i], inner)
 		}
 		c.checkGuard(cl.Guard, inner)
@@ -678,6 +751,10 @@ func (c *checker) inferRaw(e ast.Expr, sc *scope) types.Type {
 		// function is a Water. It is a fresh variable with the Reckon Talent —
 		// which only Earth and Water have — and it settles on Earth if nothing
 		// in the definition decides otherwise. See settleNumbers.
+		if e.Big != "" {
+			// Too long for an Earth, so it is a Heartstone or a mistake.
+			return types.THeart
+		}
 		v := c.alloc.Fresh(c.level)
 		if err := types.Require(v, types.Reckon); err != nil {
 			c.bag.Add(e.Pos(), "%s", err)
@@ -699,9 +776,21 @@ func (c *checker) inferRaw(e ast.Expr, sc *scope) types.Type {
 			// binder. Answering with the word costs nothing: this name is
 			// already known not to resolve.
 			hint := suggest(e.Name, sc.visible())
+			// A word from another language for something Weave has is not a
+			// misspelling of whatever is nearest: `map` is two edits from
+			// `max`, and what was meant is `bend`.
+			aka := prelude.ElsewhereHint(e.Name)
+			if aka != "" {
+				hint = aka
+			}
 			for _, word := range []string{"is", "gives", "into"} {
 				if token.NearWord(e.Name, word) {
 					hint = fmt.Sprintf("did you mean `%s`?", word)
+					// `int` is one letter from `into` and `id` one from `is`,
+					// and each is far likelier to be what it says.
+					if aka != "" {
+						hint = aka + "; or did you mean `" + word + "`?"
+					}
 					break
 				}
 			}
@@ -719,6 +808,7 @@ func (c *checker) inferRaw(e ast.Expr, sc *scope) types.Type {
 			c.bag.AddHint(e.P, hint, "cannot find `%s`", e.Name)
 			return c.alloc.Fresh(c.level)
 		}
+		c.used(e.P, sch)
 		t, pairs := c.alloc.InstantiateStrands(sch, c.level)
 		for _, pair := range pairs {
 			c.strands = append(c.strands, strand{held: pair[0], elem: pair[1], pos: e.P, verb: e.Name})
@@ -731,6 +821,7 @@ func (c *checker) inferRaw(e ast.Expr, sc *scope) types.Type {
 			c.bag.AddHint(e.P, suggest(e.Name, c.ctorNames()), "cannot find constructor `%s`", e.Name)
 			return c.alloc.Fresh(c.level)
 		}
+		c.used(e.P, sch)
 		return c.alloc.Instantiate(sch, c.level)
 
 	case *ast.App:
@@ -887,10 +978,19 @@ func (c *checker) inferBind(b *ast.Bind, sc *scope) *scope {
 
 	inner := sc.child()
 	c.level++
+	// Whatever this binding's value left undecided is decided before the
+	// binding is generalised, even inside a lambda; see inLambda.
+	strandMark := len(c.strands)
 
 	self := c.alloc.Fresh(c.level)
-	// Bind the name before inferring the value so a `channel` can recurse.
-	inner.bind(b.Name, types.Mono(self))
+	// Bind the name before inferring the value so a `channel` can recurse. A
+	// value cannot refer to itself — there is nothing it could be — so inside
+	// one the name still means whatever it meant outside: `weave first is
+	// order through first else 0` is the verb's answer under the verb's name,
+	// which is how the code generator has always compiled it.
+	if len(b.Params) > 0 {
+		c.bindAt(inner, b.Name, types.Mono(self), b.NamePos)
+	}
 	c.info.Binds[b.NamePos] = self
 
 	var t types.Type
@@ -906,11 +1006,12 @@ func (c *checker) inferBind(b *ast.Bind, sc *scope) *scope {
 		t = c.infer(b.Value, inner)
 	}
 	c.unify(b.Pos(), self, t, fmt.Sprintf("the binding `%s`", b.Name))
+	c.settleStrands(strandMark)
 
 	c.level--
 
 	out := sc.child()
-	out.bind(b.Name, types.Generalize(c.level, self))
+	c.bindAt(out, b.Name, types.Generalize(c.level, self), b.NamePos)
 	return out
 }
 
@@ -969,11 +1070,12 @@ func (c *checker) boundBelow(name string) (token.Pos, bool) {
 func (c *checker) inferChannelGroup(group []*ast.Bind, sc *scope) *scope {
 	inner := sc.child()
 	c.level++
+	strandMark := len(c.strands)
 
 	assumed := make([]types.Type, len(group))
 	for i, b := range group {
 		assumed[i] = c.alloc.Fresh(c.level)
-		inner.bind(b.Name, types.Mono(assumed[i]))
+		c.bindAt(inner, b.Name, types.Mono(assumed[i]), b.NamePos)
 		c.info.Binds[b.NamePos] = assumed[i]
 	}
 
@@ -987,32 +1089,28 @@ func (c *checker) inferChannelGroup(group []*ast.Bind, sc *scope) *scope {
 		c.unify(b.Pos(), assumed[i], types.Func(c.infer(b.Value, body), params...),
 			fmt.Sprintf("the binding `%s`", b.Name))
 	}
+	c.settleStrands(strandMark)
 
 	c.level--
 
 	out := sc.child()
 	for i, b := range group {
-		out.bind(b.Name, types.Generalize(c.level, assumed[i]))
+		c.bindAt(out, b.Name, types.Generalize(c.level, assumed[i]), b.NamePos)
 	}
 	return out
 }
 
-// inferApp types a call: the callee, then one argument at a time.
-//
-// Any Strand pair the call brought in is settled before it returns, so that
-// `first xs` constrains `xs` to a Thread there and then unless the text case
-// applies — which is what keeps the error for a mismatch where the mistake is
-// rather than at the end of the definition. See settleStrands.
+// inferApp types a call: the callee, then one argument at a time. Any Strand
+// pair the call brings in is settled with the rest of the definition; see the
+// note on checker.strands.
 func (c *checker) inferApp(e *ast.App, sc *scope) types.Type {
-	strandMark := len(c.strands)
-	defer func() { c.settleStrands(strandMark) }()
 
 	fnT := c.regexFn(e, sc)
 	for _, arg := range e.Args {
 		argT := c.infer(arg, sc)
 		res := c.alloc.Fresh(c.level)
 		if err := types.Unify(fnT, &types.Fn{From: argT, To: res}); err != nil {
-			c.reportApply(e, arg, fnT, argT, err)
+			c.reportApply(e, arg, fnT, argT, err, sc)
 			return c.alloc.Fresh(c.level)
 		}
 		fnT = res
@@ -1094,7 +1192,7 @@ func (c *checker) regexFn(e *ast.App, sc *scope) types.Type {
 
 // reportApply turns a failed application into a diagnostic that names the
 // callee where it can.
-func (c *checker) reportApply(app *ast.App, arg ast.Expr, fnT, argT types.Type, err error) {
+func (c *checker) reportApply(app *ast.App, arg ast.Expr, fnT, argT types.Type, err error, sc *scope) {
 	callee := calleeName(app.Fn)
 	at := blame(app, arg)
 
@@ -1126,6 +1224,22 @@ func (c *checker) reportApply(app *ast.App, arg ast.Expr, fnT, argT types.Type, 
 			"%s expects %s here, but the `_` made these brackets a function",
 			callee, types.String(fn.From))
 		return
+	}
+
+	// A lambda whose pattern is a `[…]` answers a Hold, so that the value its
+	// pattern misses has somewhere to go — and a verb that wanted the plain
+	// answer then says it found `a -> Hold Spirit`, which is right and says
+	// nothing about why. `[d s n] gives …` over the numbers of a line is the
+	// commonest way to meet it.
+	if lam, isLam := arg.(*ast.Lambda); isLam && c.info.Partial[lam] {
+		if fn, ok := types.Resolve(fnT).(*types.Fn); ok {
+			c.bag.AddHint(at,
+				"a lambda whose pattern is a `[…]` answers a Hold — `Stilled` when the pattern misses — so it is not the plain function this wants. "+
+					"Take the rows apart once first, `glean ([a b c] : (a, b, c))`, and use Twines after that; or match inside the lambda with `ward`",
+				"%s expects %s here, but this lambda answers a Hold",
+				callee, types.String(fn.From))
+			return
+		}
 	}
 
 	// A Talent violation carries its own explanation, which is far more useful
@@ -1185,10 +1299,45 @@ func (c *checker) reportApply(app *ast.App, arg ast.Expr, fnT, argT types.Type, 
 		// as a Thread of Fires before this call was ever looked at — which is
 		// the one mismatch in the language whose fix is a signature rather
 		// than a change to either side.
+		if settledAsThread(fn.From, argT) && c.isBuiltIn(app.Fn, sc) {
+			// A built-in did not settle on anything: it takes Threads, and
+			// only Threads. The fix is on the caller's side.
+			c.bag.AddHint(at,
+				"this verb takes a Thread, not text: `fires text` is the text as a Thread of its characters",
+				"%s expects %s here, but found %s",
+				callee, types.String(fn.From), types.String(argT))
+			return
+		}
 		if settledAsThread(fn.From, argT) {
 			c.bag.AddHint(at,
 				fmt.Sprintf("nothing inside %s says whether it is taking a Thread apart or taking text apart, so it settled as a Thread — give it a signature to say `Air`", callee),
 				"%s expects %s here, but found %s",
+				callee, types.String(fn.From), types.String(argT))
+			return
+		}
+		// A Hold where a Thread was wanted is what `seek`, `first`, `get` and
+		// the rest answer meeting a verb that maps or filters — `xs | seek p |
+		// as f` — which reads like Python's chaining on a value that may be
+		// None, and is the commonest way to meet this message.
+		if threadWanted, holdFound := isCon(fn.From, types.ThreadCon), isCon(argT, types.HoldCon); threadWanted && holdFound {
+			c.bag.AddHint(at,
+				"a Hold is not a Thread, so the Thread verbs do not reach inside one: give it a default first, `… else d`, "+
+					"or take it apart with `ward h (Held x : …) (Stilled : …)`",
+				"%s expects %s here, but found %s",
+				callee, types.String(fn.From), types.String(argT))
+			return
+		}
+		// Earth and Heartstone are kept apart so that an Earth stays sixty-four
+		// bits, and the way across is a verb in either direction.
+		if wantHeart, wantEarth := isCon(fn.From, types.Heartstone), isCon(fn.From, types.Earth); (wantHeart && isCon(argT, types.Earth)) ||
+			(wantEarth && isCon(argT, types.Heartstone)) {
+			hint := "`hearten n` is the Earth n as a Heartstone"
+			if lit, ok := arg.(*ast.IntLit); ok && lit.Big != "" {
+				hint = "this number is too long for an Earth, which holds up to 9223372036854775807, so it can only be a Heartstone"
+			} else if wantEarth {
+				hint = "`earthen h` is the Heartstone h as an Earth, as a Hold: Stilled when it will not fit in one"
+			}
+			c.bag.AddHint(at, hint, "%s expects %s here, but found %s",
 				callee, types.String(fn.From), types.String(argT))
 			return
 		}
@@ -1326,7 +1475,7 @@ func (c *checker) checkPattern(p ast.Pattern, want types.Type, sc *scope) {
 		if _, exists := sc.names[p.Name]; exists {
 			c.bag.Add(p.P, "`%s` is bound twice in the same pattern", p.Name)
 		}
-		sc.bind(p.Name, types.Mono(want))
+		c.bindAt(sc, p.Name, types.Mono(want), p.P)
 		c.info.Binds[p.P] = want
 
 	case *ast.PInt:
@@ -1370,6 +1519,9 @@ func (c *checker) checkPattern(p ast.Pattern, want types.Type, sc *scope) {
 				"cannot find constructor `%s`", p.Name)
 			return
 		}
+		if info.Scheme != nil {
+			c.used(p.P, info.Scheme)
+		}
 		if len(p.Args) != info.Arity {
 			c.bag.Add(p.P, "`%s` carries %d value(s), but this pattern binds %d",
 				p.Name, info.Arity, len(p.Args))
@@ -1406,8 +1558,25 @@ func (c *checker) ctorNames() []string {
 
 // -------------------------------------------------------------- diagnostics
 
+// isBuiltIn reports whether fn names the prelude's verb rather than something
+// the program bound over it.
+func (c *checker) isBuiltIn(fn ast.Expr, sc *scope) bool {
+	v, isVar := fn.(*ast.Var)
+	if !isVar || sc == nil {
+		return false
+	}
+	sch, bound := sc.lookup(v.Name)
+	return bound && sch == c.preludeOf[v.Name]
+}
+
 // settledAsThread reports the one mismatch settleStrands can cause on its own:
 // `Thread Fire` wanted where `Air` was handed over.
+// isCon reports whether a type is the named constructor.
+func isCon(t types.Type, name string) bool {
+	con, ok := types.Resolve(t).(*types.Con)
+	return ok && con.Name == name
+}
+
 func settledAsThread(want, got types.Type) bool {
 	con, ok := types.Resolve(want).(*types.Con)
 	if !ok || con.Name != types.ThreadCon || len(con.Args) != 1 {
@@ -1450,7 +1619,9 @@ func (c *checker) callWrittenAsAtoms(e *ast.ThreadLit, got []types.Type) bool {
 		}
 		call := atomsText(e.Elems[i:])
 		if call == "" {
-			call = "the call"
+			// Something in the rest has no short spelling; the name it is a
+			// call of is still the useful part.
+			call = atomsText(e.Elems[i:i+1]) + " …"
 		}
 		c.bag.AddHint(e.Elems[i].Pos(),
 			fmt.Sprintf("to make it one element, bracket it: `[(%s)]`; or write a comma anywhere in the brackets, which makes every element a whole expression", call),
@@ -1473,6 +1644,19 @@ func atomsText(es []ast.Expr) string {
 			parts[i] = strconv.FormatInt(el.Value, 10)
 		case *ast.Ctor:
 			parts[i] = el.Name
+		case *ast.FloatLit:
+			parts[i] = strconv.FormatFloat(el.Value, 'f', -1, 64)
+		case *ast.TextLit:
+			parts[i] = strconv.Quote(el.Value)
+		case *ast.CharLit:
+			parts[i] = "'" + string(el.Value) + "'"
+		case *ast.ThreadLit:
+			// Only a Thread of atoms reads back the way it was written.
+			inner := atomsText(el.Elems)
+			if !el.Atoms || (inner == "" && len(el.Elems) > 0) {
+				return ""
+			}
+			parts[i] = "[" + inner + "]"
 		default:
 			return ""
 		}

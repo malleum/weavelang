@@ -43,6 +43,7 @@ bare chains for the two parts:
 digits is [3 1 4 1 5]
 
 digits through sum
+
 digits through prod
 ```
 
@@ -101,7 +102,9 @@ is Python's rule, not C's, and the difference shows the moment a number goes
 negative:
 
 ```weave
-[div (neg 7) 3, mod (neg 7) 3, div 7 (neg 3), mod 7 (neg 3)] | bend air | join " "
+[div (neg 7) 3, mod (neg 7) 3, div 7 (neg 3), mod 7 (neg 3)]
+  as air
+  through join " "
 ```
 ```
 -3 2 -3 -2
@@ -113,7 +116,7 @@ index round a grid, walking a cycle, hashing into a table — and all of them ge
 written `mod (add i step) n` without a thought for whether `i` went below zero:
 
 ```weave
-span 0 6 | bend (i gives mod (sub i 9) 5) | bend air | join " "
+span 0 6 as (i gives mod (sub i 9) 5) as air through join " "
 ```
 ```
 1 2 3 4 0 1 2
@@ -128,7 +131,7 @@ And the second: **dividing an Earth by zero answers zero**, and so does the
 remainder.
 
 ```weave
-[div 10 0, mod 10 0, div 10 3] | bend air | join " "
+[div 10 0, mod 10 0, div 10 3] as air through join " "
 ```
 ```
 0 0 3
@@ -150,7 +153,8 @@ an infinity, or a NaN for `0.0`.
 Those are values, not failures, and you can ask about them:
 
 ```weave
-[air (isnan (div 0.0 0.0)), air (isinf (div 1.0 0.0)), air (eq nan nan)] | join " "
+[air (isnan (div 0.0 0.0)), air (isinf (div 1.0 0.0)), air (eq nan nan)]
+  through join " "
 ```
 ```
 Light Light Shadow
@@ -165,7 +169,7 @@ being the ones that answer a question anyone has, how many bits and how many
 digits:
 
 ```weave
-[log2 1024, log10 1000] | bend air | join " "
+[log2 1_024, log10 1_000] as air through join " "
 ```
 ```
 10.0 3.0
@@ -184,11 +188,24 @@ digits:
 | `Spirit` | boolean | `Light` and `Shadow` |
 
 ```weave
-[air 42, air 3.5, air 'x', "hi", air Light] | join " "
+[air 42, air 3.5, air 'x', "hi", air Light] through join " "
 ```
 
 ```
 42 3.5 x hi Light
+```
+
+An Earth is sixty-four bits. An answer too big for one stops the program and
+says where, rather than wrapping round to a wrong number. When the answer
+really is that big, `hearten` turns an Earth into a `Heartstone`, the whole
+number of any size, and every arithmetic verb works on it the same:
+
+```weave
+hearten 2 | pow _ 100
+```
+
+```
+1267650600228229401496703205376
 ```
 
 Types are inferred, never written — but they are strict, and you will hear about
@@ -215,10 +232,12 @@ double 21
 ## 4. The pipeline, `|`
 
 `x | f` is `f x`. That is the whole rule, with one wrinkle worth knowing: the
-piped value goes in as the **last** argument.
+piped value goes in as the **last** argument. `through` is the same pipe spelled
+as a word, and it is what `weave fmt` prints, so it is what the examples from
+here on use.
 
 ```weave
-[3 1 2] | sort
+[3 1 2] through sort
 ```
 
 ```
@@ -230,16 +249,16 @@ piped value goes in as the **last** argument.
 Since it goes in last, a verb applied to some of its arguments is a stage:
 
 ```weave
-[1 2 3 4 5] | sift even | sum
+[1 2 3 4 5] through sift even through sum
 ```
 
 ```
 6
 ```
 
-`sift even` is `sift` waiting for its Thread. `[1 2 3 4 5] | sift even` supplies
-it. This is why the sequence verbs all take their data last — it is what makes
-them compose.
+`sift even` is `sift` waiting for its Thread. `[1 2 3 4 5] through sift even`
+supplies it. This is why the sequence verbs all take their data last — it is
+what makes them compose.
 
 A pipeline can be broken across lines by starting each line with `|`:
 
@@ -292,7 +311,20 @@ A Thread is the list type. The three verbs you will use constantly:
 ```
 
 `bend` is map. The `(x : ...)` is a lambda — parameters, then `:`, then the
-body.
+body. When the body needs more than a line, end the line at the `:` and write
+the body below it as a block, the way a definition's body goes below `is`:
+
+```weave
+["#.#" "..." "##."] | bend (row :
+  weave cells is row | fires
+  cells | count (eq '#'))
+```
+
+```
+2
+0
+2
+```
 
 ```weave
 [1 2 3 4 5 6] | sift (x : gt 3 x)
@@ -339,7 +371,7 @@ numbers, `under n` is zero up to but not including n — and `copies n x` is the
 same value that many times, which is `repeat` for a Thread rather than for text:
 
 ```weave
-[air (under 4), air (copies 3 0)] | join " "
+[air (under 4), air (copies 3 0)] through join " "
 ```
 ```
 [0 1 2 3] [0 0 0]
@@ -361,7 +393,7 @@ position passing a test and `siftidx` every one, and `highidx`/`lowidx` say
 where `high` and `low` found what they found.
 
 ```weave
-("..#.#..#" | fires | idxs '#', siftidx even [1 2 3 4] | air)
+("..#.#..#" through fires through idxs '#', siftidx even [1 2 3 4] through air)
 ```
 
 ```
@@ -378,7 +410,7 @@ A verb that might not have an answer returns a `Hold`: either `Held x` or
 `Stilled`.
 
 ```weave
-[1 2 3] | seek (gt 10)
+[1 2 3] through seek (gt 10)
 ```
 
 ```
@@ -386,7 +418,7 @@ Stilled
 ```
 
 ```weave
-[1 2 3] | seek (gt 1)
+[1 2 3] through seek (gt 1)
 ```
 
 ```
@@ -397,7 +429,7 @@ You cannot use the value without dealing with the empty case. Usually you want
 a default:
 
 ```weave
-[] | first | otherwise 0
+[] through first else 0
 ```
 
 ```
@@ -409,9 +441,11 @@ a default:
 `woven`:
 
 ```weave
-[holds (Held 1), holds ([] | first), woven (harvest earth ["1", "2"]), woven (harvest earth ["x"])]
-  | bend air
-  | join " "
+[ holds (Held 1)
+, holds ([] through first)
+, woven (harvest earth ["1" "2"])
+, woven (harvest earth ["x"])
+] as air through join " "
 ```
 ```
 Light Shadow Light Shadow
@@ -427,11 +461,11 @@ the next section.
 ```weave
 describe h is
   ward h
-    Held 0 : "zero"
-    Held n : "something"
-    Stilled : "nothing"
+    Held 0  gives "zero"
+    Held n  gives "something"
+    Stilled gives "nothing"
 
-[describe (Held 0), describe (Held 5), describe Stilled] | join " "
+[describe (Held 0), describe (Held 5), describe Stilled] through join " "
 ```
 
 ```
@@ -445,9 +479,9 @@ When the arms are short, bracket them on the `ward` line instead. It is the
 same ward:
 
 ```weave
-score c is ward c (Light : 1) (Shadow : 0)
+score c is ward c (Light gives 1) (Shadow gives 0)
 
-[score Light, score Shadow] | air
+[score Light, score Shadow] through air
 ```
 
 ```
@@ -458,7 +492,9 @@ The bracketed form is also the only one that fits *inside* an expression — a
 block owns its indentation, and an argument has nowhere to put one:
 
 ```weave
-[1 2 3 4] | bend (n gives ward (even n) (Light : mul n 10) (Shadow : n)) | sum
+[1 2 3 4]
+  as (n gives ward (even n) (Light gives mul n 10) (Shadow gives n))
+  through sum
 ```
 
 ```
@@ -485,7 +521,7 @@ Twines, and `_` for "anything":
 sign2 0 is "zero"
 sign2 n is pick (gt 0 n) "positive" "negative"
 
-[sign2 0, sign2 5, sign2 (neg 5)] | join " "
+[sign2 0, sign2 5, sign2 (neg 5)] through join " "
 ```
 
 That is the other form: **a definition can have several clauses**, each with its
@@ -506,14 +542,14 @@ on a clause or on a ward arm:
 grade n is
   ward n
     x where gt 100 x gives "big"
-    x where gt 10 x gives "middling"
+    x where gt 10 x  gives "middling"
     _ gives "small"
 
 trend n where gt 0 n is "up"
 trend n where lt 0 n is "down"
 trend _ is "level"
 
-[grade 500, grade 50, grade 5, trend (neg 2)] | join " "
+[grade 500, grade 50, grade 5, trend (neg 2)] through join " "
 ```
 
 ```
@@ -548,7 +584,7 @@ Colour is Red | Green | Blue
 
 name c is glimpse c (Red gives "red") (Green gives "green")
 
-[name Red else "?", name Blue else "?"] | join " "
+[name Red else "?", name Blue else "?"] through join " "
 ```
 
 ```
@@ -576,7 +612,7 @@ Shape is Round | Square | Long
 glimpse sides Round is 0
 sides Square is 4
 
-[sides Round else 9, sides Long else 9] | bend air | join " "
+[sides Round else 9, sides Long else 9] as air through join " "
 ```
 
 ```
@@ -634,8 +670,9 @@ overflow anything.
 
 Compare the first version: `unravel [[n], countdown (sub n 1)]` has the call
 *inside* a `unravel`, so there is work left to do after it comes back. That is not a
-tail call and it does use stack. For a few thousand elements that is fine; for a
-few million it is not.
+tail call and it does use stack. A program has a 1 GB stack, so a million levels
+is fine — a flood fill written the obvious way — but ten million is not, and the
+program stops with `ran out of stack` when it gets there.
 
 The rule of thumb: **if you are recursing over something big, carry an
 accumulator and make the recursive call the last thing that happens.**
@@ -650,7 +687,7 @@ even2 n is odd2 (sub n 1)
 odd2 0 is Shadow
 odd2 n is even2 (sub n 1)
 
-even2 1000000
+even2 1_000_000
 ```
 
 ```
@@ -694,7 +731,7 @@ the same tokens — `weave fmt` prints the words, `weave fmt -terse` the symbols
 — and on a line you are going to read a hundred times, the words usually win:
 
 ```weave
-[1 2 3 4] | sift (mod this 2 | eq 0) | bend (x gives mul x 10) | sum
+[1 2 3 4] through sift (mod this 2 through eq 0) as (mul this 10) through sum
 ```
 ```
 60
@@ -704,7 +741,7 @@ Three more words have no symbol. `that` is the *second* argument, so a
 two-argument function needs no parameter names either:
 
 ```weave
-[1 2 3 4] | braid (add this that) 0
+[1 2 3 4] through braid (add this that) 0
 ```
 ```
 10
@@ -720,7 +757,7 @@ apart, and which word it is says how wide — so `former` asks for a pair and
 `fore` for a triple, and the two kinds cannot be mixed in one group:
 
 ```weave
-[(1, 5), (3, 2), (4, 4)] as add former latter | sum
+[(1, 5) (3, 2) (4, 4)] as (add former latter) through sum
 ```
 ```
 19
@@ -742,13 +779,13 @@ shorter anyway. The compiler says so when you get it wrong.
 `Source` is the whole of standard input, as `Air`.
 
 ```weave
-Source | lines | len
+Source through lines through len
 ```
 
 The usual first move is to turn it into something structured:
 
 ```weave
-Source | lines | bend earth | bend (otherwise 0) | sum
+Source through lines as earth as otherwise 0 through sum
 ```
 
 Reading a value out of text is one verb per Power, named for it: `earth`,
@@ -759,7 +796,7 @@ A number that is not written in base ten is `unbase`, and `base` writes one
 back — any base from two to thirty-six, either case for the letters:
 
 ```weave
-[base 2 11, base 16 255, air (unbase 2 "1011" | otherwise 0)] | join " "
+[base 2 11, base 16 255, air (unbase 2 "1011" else 0)] through join " "
 ```
 ```
 1011 ff 11
@@ -769,7 +806,7 @@ When the input is a mess of numbers with punctuation between them, `earths` pull
 them all out and handles minus signs:
 
 ```weave
-"move 3 from 1 to 7" | earths
+"move 3 from 1 to 7" through earths
 ```
 
 ```
@@ -782,7 +819,7 @@ them all out and handles minus signs:
 point still counts — this is reading input, not source:
 
 ```weave
-"x=1.5, y=-2" | waters
+"x=1.5, y=-2" through waters
 ```
 
 ```
@@ -794,7 +831,7 @@ When the *shape* of the line is the point rather than the numbers in it,
 `delve` says the shape and hands back the runs you marked with `{}`:
 
 ```weave
-"Game 11: 3 blue, 4 red" | delve "Game {}: {}"
+"Game 11: 3 blue, 4 red" through delve "Game {}: {}"
 ```
 
 ```
@@ -808,9 +845,9 @@ shape you said comes back `Stilled` rather than as a guess, which makes `glean`
 the natural way to read a file where only some lines are interesting:
 
 ```weave
-["3-5", "not a range", "8-1"]
-  | glean (l : delve "{}-{}" l)
-  | bend (p : p | harvest earth | rescue [] | sum)
+["3-5" "not a range" "8-1"]
+  through glean (delve "{}-{}" this)
+  as (this through harvest earth through rescue [] through sum)
 ```
 
 ```
@@ -826,8 +863,8 @@ for: `like` asks whether one matches at all, `snare` gives the first match,
 
 ```weave
 snares "mul\\((\\d+),(\\d+)\\)" "why mul(11,8) then mul(3,7)"
-  | bend ((a, b) gives mul (earth a | otherwise 0) (earth b | otherwise 0))
-  | sum
+  as ((a, b) gives mul (earth a else 0) (earth b else 0))
+  through sum
 ```
 ```
 109
@@ -851,7 +888,7 @@ in some text and `mark` asks *where* — in characters, so the answer feeds
 
 ```weave
 [air (contains "ab" "xxabxxab"), air (mark "ab" "xxabxxab"), air (marks "ab" "xxabxxab")]
-  | join " "
+  through join " "
 ```
 ```
 Light Held 2 [2 6]
@@ -867,7 +904,7 @@ reads a dash before a digit as a sign, because `x=-5` is one number. `spans`
 reads the other reading — every `11-22` in the text, as a Twine:
 
 ```weave
-"11-22, 95-115" | spans | bend air | join " "
+"11-22, 95-115" through spans as air through join " "
 ```
 ```
 (11, 22) (95, 115)
@@ -879,7 +916,7 @@ that merely touch are joined: these are Earths, and 1-3 and 4-6 leave nothing
 between them.
 
 ```weave
-"1-3, 2-5, 9-9" | spans | mesh | bend width | sum
+"1-3, 2-5, 9-9" through spans through mesh as width through sum
 ```
 ```
 6
@@ -889,7 +926,7 @@ And when the punctuation is all you want gone, `carve` is `words` with the
 separators named: the runs of text lying between any of these characters:
 
 ```weave
-"Machine [1,2] (34)" | carve "[](){}, " | join "|"
+"Machine [1,2] (34)" through carve "[](){}, " through join "|"
 ```
 ```
 Machine|1|2|34
@@ -951,7 +988,7 @@ pair _ is 0
 total [] is 0
 total [x ..rest] is add x (total rest)
 
-[pair [3 4], pair [1 2 3], total [1 2 3 4]] | bend air | join " "
+[pair [3 4], pair [1 2 3], total [1 2 3 4]] as air through join " "
 ```
 ```
 7 0 10
@@ -969,7 +1006,7 @@ take. On text these count characters rather than bytes, so nothing ever comes
 apart in the middle:
 
 ```weave
-[take 3 "naïve", drop 3 "naïve", unwind "stressed"] | join " "
+[take 3 "naïve", drop 3 "naïve", unwind "stressed"] through join " "
 ```
 ```
 naï ve desserts
@@ -988,7 +1025,7 @@ vowel c is has c (fires "aeiou")
 vowels :: Air -> Earth
 vowels t is
   ward t
-    [] gives 0
+    []         gives 0
     [c ..rest] gives add (pick (vowel c) 1 0) (vowels rest)
 
 air (vowels "hello there")
@@ -1016,14 +1053,14 @@ one, and the compiler decides separately whether the old one is still needed.
 ```weave
 xs is [1 2 3]
 
-[ air (xs | weld [4 5])          # weld ys xs: xs with ys on the end
-, air (xs | weld [0])            # so appending one is welding a Thread of one
-, air ([0] | weld xs)            # and prepending is welding the other way
-, air (xs | mend 1 99)           # replace a position
-, air (xs | sever 1)             # cut in two, both halves
-, air (plait xs [7 8 9])         # one from each in turn: zip, flattened
-, air (span 1 8 | cull even)     # keep what the test turns down
-] | join "\n"
+[ air (xs through weld [4 5])       # weld ys xs: xs with ys on the end
+, air (xs through weld [0])         # so appending one is welding a Thread of one
+, air ([0] through weld xs)         # and prepending is welding the other way
+, air (xs through mend 1 99)        # replace a position
+, air (xs through sever 1)          # cut in two, both halves
+, air (plait xs [7 8 9])            # one from each in turn: zip, flattened
+, air (span 1 8 through cull even)  # keep what the test turns down
+] through join "\n"
 ```
 ```
 [1 2 3 4 5]
@@ -1041,7 +1078,11 @@ test accepts — which is what an input made of records with a header line wants
 where fixed-size chunks and blank-line blocks do not fit:
 
 ```weave
-["a", "1", "2", "b", "3"] | cleave (l : like "[a-z]" l) | bend len | bend air | join " "
+["a" "1" "2" "b" "3"]
+  through cleave (like "[a-z]" this)
+  as len
+  as air
+  through join " "
 ```
 ```
 3 2
@@ -1070,10 +1111,8 @@ for each gap between them, so a plane far too large to draw becomes a grid you
 can draw.
 
 ```weave
-[ air (couples [1, 2, 3])
-, air (get (index ["a", "b", "c"]) "b" | otherwise 0)
-, air (squeeze [1, 5, 6])
-] | join " "
+[air (couples [1 2 3]), air (get (index ["a" "b" "c"]) "b" else 0), air (squeeze [1 5 6])]
+  through join " "
 ```
 ```
 [(1, 2) (1, 3) (2, 3)] 1 [1 2 5 6]
@@ -1092,9 +1131,9 @@ A `Pattern` is a 2-D grid, indexed by `Knot` (a row/column pair). `Source
 through pattern` reads the input as one.
 
 ```weave
-sheet is "ab\ncd" | pattern
+sheet is "ab\ncd" through pattern
 
-[rows sheet, cols sheet] | bend air | join " "
+[rows sheet, cols sheet] as air through join " "
 ```
 
 ```
@@ -1102,9 +1141,9 @@ sheet is "ab\ncd" | pattern
 ```
 
 ```weave
-sheet is "abc\ndef" | pattern
+sheet is "abc\ndef" through pattern
 
-cell sheet (knot 1 2) | otherwise ' ' | air
+cell sheet (knot 1 2) else ' ' through air
 ```
 
 ```
@@ -1124,7 +1163,7 @@ table:
 ```weave
 board is warp (k gives pick (eq (row k) (col k)) '\\' '.') 3 3
 
-board | rows | air
+board through rows through air
 ```
 ```
 3
@@ -1135,9 +1174,9 @@ at a knot — and `sites` gives every one. Finding where the maze starts is one
 verb rather than a search with a default nobody wants:
 
 ```weave
-sheet is "S.#\n.E." | pattern
+sheet is "S.#\n.E." through pattern
 
-[air (sited sheet 'E'), air (sites sheet '.')] | join " "
+[air (sited sheet 'E'), air (sites sheet '.')] through join " "
 ```
 ```
 Held (knot 1 1) [(knot 0 1) (knot 1 0) (knot 1 2)]
@@ -1148,7 +1187,7 @@ gives you every distinct one. It works on a *sparse* shape, a Thread of knots
 rather than a grid:
 
 ```weave
-[(knot 0 0), (knot 0 1), (knot 1 0)] | turns | len | air
+[knot 0 0, knot 0 1, knot 1 0] through turns through len through air
 ```
 ```
 4
@@ -1168,13 +1207,13 @@ from the top left corner to it, and then `tallied` reads any box back out in a
 single subtraction, however large the box is:
 
 ```weave
-g is [[1, 2, 3], [4, 5, 6], [7, 8, 9]] | weft 0
+g is [[1 2 3] [4 5 6] [7 8 9]] through weft 0
 
 t is tallies g
 
 [tallied t (knot 1 1) (knot 2 2), tallied t (knot 0 0) (knot 2 2)]
-  | bend air
-  | join " "
+  as air
+  through join " "
 ```
 ```
 28 45
@@ -1183,14 +1222,14 @@ t is tallies g
 Counting the `#`s that have at least two `#` neighbours:
 
 ```weave
-sheet is "#.#\n###\n#.#" | pattern
+sheet is "#.#\n###\n#.#" through pattern
 
 busy k is
   ward cell sheet k
-    Held '#' : gte 2 (nb4 sheet k | count (eq '#'))
-    _ : Shadow
+    Held '#' gives gte 2 (nb4 sheet k through count (eq '#'))
+    _        gives Shadow
 
-sheet | knots | count busy
+sheet through knots through count busy
 ```
 
 ```
@@ -1207,9 +1246,9 @@ writing anything different.
 ## 12. Maps, sets, queues
 
 ```weave
-counts is [1 1 2 3 3 3] | freq
+counts is [1 1 2 3 3 3] through freq
 
-[get counts 3 | otherwise 0, len counts] | bend air | join " "
+[get counts 3 else 0, len counts] as air through join " "
 ```
 
 ```
@@ -1224,7 +1263,7 @@ flowing through. Use `_` when you want it in a pipeline.
 ```weave
 seen is circle [1 2 3]
 
-[member seen 2, member seen 9] | bend air | join " "
+[member seen 2, member seen 9] as air through join " "
 ```
 
 ```
@@ -1235,9 +1274,9 @@ Light Shadow
 whether one already holds the other.
 
 ```weave
-[covers (circle [1, 2, 3]) (circle [1, 3]), covers (circle [1]) (circle [1, 9])]
-  | bend air
-  | join " "
+[covers (circle [1 2 3]) (circle [1 3]), covers (circle [1]) (circle [1 9])]
+  as air
+  through join " "
 ```
 ```
 Light Shadow
@@ -1258,9 +1297,9 @@ linear rather than a million copies.
 leading out of it. It answers with the cost of reaching everywhere.
 
 ```weave
-steps n is pick (gte 5 n) [] [(1, add n 1), (3, add n 2)]
+steps n is pick (gte 5 n) [] [(1, add n 1) (3, add n 2)]
 
-get (skim steps 0) 5 | otherwise (neg 1)
+get (skim steps 0) 5 else neg 1
 ```
 
 ```
@@ -1275,9 +1314,9 @@ here. `clumps` asks it of every node at once, so a graph falls into the groups
 that can get to one another — regions of a grid, clusters, islands:
 
 ```weave
-edges is web [(1, [2]), (2, [1]), (3, []), (4, [5]), (5, [4])]
+edges is web [(1, [2]) (2, [1]) (3, []) (4, [5]) (5, [4])]
 
-clumps (v : get edges v | otherwise []) [1, 2, 3, 4, 5] | bend air | join " "
+clumps (get edges this else []) [1 2 3 4 5] as air through join " "
 ```
 ```
 [1 2] [3] [4 5]
@@ -1288,12 +1327,12 @@ joining is still going on — Kruskal's algorithm walks the pairs closest-first
 and watches the circuits form — and that is a `Link`:
 
 ```weave
-l is link [1, 2, 3, 4, 5]
+l is link [1 2 3 4 5]
 
 joined is bind (bind l 1 2) 4 5
 
-[air (bound joined 1 2), air (bound joined 1 3), air (clumped joined | bend len)]
-  | join " "
+[air (bound joined 1 2), air (bound joined 1 3), air (clumped joined as len)]
+  through join " "
 ```
 ```
 Light Shadow [2 1 2]
@@ -1307,15 +1346,19 @@ through a loop is updated in place.
 For a maze, the step function is "the open neighbours, one step each":
 
 ```weave
-sheet is "S.#\n..E" | pattern
+sheet is "S.#\n..E" through pattern
 
-open k is neq '#' (cell sheet k | otherwise '#')
+open k is neq '#' (cell sheet k else '#')
 
-at m is sheet | knots | seek (k : eq m (cell sheet k | otherwise ' ')) | otherwise (knot 0 0)
+at m is
+  sheet
+    through knots
+    through seek (k gives eq m (cell sheet k else ' '))
+    else knot 0 0
 
-steps k is around4 sheet k | sift open | bend (n : (1, n))
+steps k is around4 sheet k through sift open as (1, this)
 
-get (skim steps (at 'S')) (at 'E') | otherwise (neg 1)
+get (skim steps (at 'S')) (at 'E') else neg 1
 ```
 
 ```
@@ -1364,7 +1407,7 @@ a set or be used as a map key:
 ```weave
 Colour is Red | Green | Blue
 
-[Blue, Red, Green, Red] | sort | bend air | join " "
+[Blue Red Green Red] through sort as air through join " "
 ```
 
 ```
@@ -1387,20 +1430,66 @@ Wizard is Wizard (health Earth) (mana Earth) (spell Air)
 
 start is Wizard 50 500 "missile"
 
-later is start | mend spell "drain" | twist mana (sub _ 73) | twist health (add 2)
+later is
+  start
+    through mend spell "drain"
+    through twist mana (sub this 73)
+    through twist health (add 2)
 
-[air (health later), air (mana later), spell later] | join " "
+[air (health later), air (mana later), spell later] through join " "
 ```
 
 ```
 52 427 drain
 ```
 
-The constructor still builds one and a pattern still takes one apart by
-position, so nothing else changes. Only a type with one constructor may name
-its fields, so every read is total — there is no other constructor for the
-field to be missing from. A type that needs several shapes carries a named one
-inside: `Fight is Going Wizard | Won | Lost`.
+The constructor can still build one by position, but a record of five
+numbers built as `Cpu 0 0 0 1 0` is a line nobody can check by eye. Give the
+fields by name instead, in whatever order reads best, and a pattern can take
+apart just the fields it cares about:
+
+```weave
+Wizard is Wizard (health Earth) (mana Earth) (spell Air)
+
+start is Wizard (spell is "missile") (health is 50) (mana is 500)
+
+drained (Wizard (mana is m)) is lt 100 m
+
+[drained start, drained (mend mana 40 start)]
+```
+
+```
+Shadow
+Light
+```
+
+A construction by name has to give every field, once — leaving one out is an
+error that names it, since to change a few fields of a record you already have
+is what `twist` and `mend` are for. A pattern by name matches every field it
+does not name whatever it holds, so it stays right when a field is added. The
+two forms do not mix in one construction or one pattern.
+
+A record inside a record is changed by putting one `twist` inside another —
+the inner one is the function the outer one applies to its field:
+
+```weave
+Cpu is Cpu (pc Earth) (acc Earth)
+
+Game is Game (cpu Cpu) (moves Earth)
+
+g is Game (cpu is Cpu (pc is 0) (acc is 5)) (moves is 1)
+
+g through twist cpu (twist pc (add 10)) through cpu through pc
+```
+
+```
+10
+```
+
+Only a type with one constructor may name its fields, so every read is total —
+there is no other constructor for the field to be missing from. A type that
+needs several shapes carries a named one inside: `Fight is Going Wizard | Won |
+Lost`.
 
 ---
 
@@ -1409,7 +1498,7 @@ inside: `Fight is Going Wizard | Won | Lost`.
 `flow f seed` is `seed, f seed, f (f seed), …` and never ends.
 
 ```weave
-flow (mul 2) 1 | seek (gt 1000)
+flow (mul 2) 1 through seek (gt 1_000)
 ```
 
 ```
@@ -1426,7 +1515,8 @@ that hangs, and the error prints the same list.
 7` and onward, for as long as you keep asking:
 
 ```weave
-[air (primes | takewhile (lt 30)), air (primes | nth 999)] | join " "
+[air (primes through takewhile (lt 30)), air (primes through nth 999)]
+  through join " "
 ```
 ```
 [2 3 5 7 11 13 17 19 23 29] Held 7919
@@ -1442,7 +1532,7 @@ than every prime in order.
 ```weave
 next n is pick (even n) (div n 2) (add 1 (mul 3 n))
 
-flow next 27 | takewhile (neq 1) | len
+flow next 27 through takewhile (neq 1) through len
 ```
 
 ```
@@ -1458,7 +1548,8 @@ test for having arrived is about *two* values rather than one. That is `settle`:
 ```weave
 grow s is replace "ab" "b" s
 
-[settle grow "aaaab", settle (n : pick (gt 100 n) n (add n 1)) 1 | air] | join " "
+[settle grow "aaaab", settle (n gives pick (gt 100 n) n (add n 1)) 1 through air]
+  through join " "
 ```
 ```
 b 101
@@ -1474,7 +1565,7 @@ per element, so `sums` is exactly `scan add 0` — and `dupe` is a `seek` with a
 memory:
 
 ```weave
-[1, neg 2, 3, 1] | wheel | scan add 0 | dupe
+[1, neg 2, 3, 1] through wheel through scan add 0 through dupe
 ```
 
 ```
@@ -1491,7 +1582,7 @@ between the two is the cycle's length, and the earlier one is where the cycle
 begins:
 
 ```weave
-d is [1, neg 2, 3, 1] | wheel | scan add 0 | dupe
+d is [1, neg 2, 3, 1] through wheel through scan add 0 through dupe
 
 cycled is
   ward d
@@ -1515,11 +1606,11 @@ total between two positions is one subtraction, and an empty range needs no
 special case.
 
 ```weave
-t is priors add 0 [5, 1, 9, 2]
+t is priors add 0 [5 1 9 2]
 
-total lo hi is sub (nth hi t | otherwise 0) (nth lo t | otherwise 0)
+total lo hi is sub (nth hi t else 0) (nth lo t else 0)
 
-[total 1 3, total 0 4] | bend air | join " "
+[total 1 3, total 0 4] as air through join " "
 ```
 ```
 10 17
@@ -1534,7 +1625,9 @@ out. This counts the starting total too, which `dupe` on its own cannot:
 [1, neg 2, 3, 1]
   through wheel
   through scan add 0
-  through gentle (s n gives pick (member s n) (Gentled n) (Woven (insert s n))) (circle [0])
+  through gentle
+    (s n gives pick (member s n) (Gentled n) (Woven (insert s n)))
+    (circle [0])
   failing 0
 ```
 
@@ -1631,8 +1724,10 @@ the body around them has already named:
 ```weave
 walk w h is
   weave limit is mul w h
-  channel down d is ward (lt limit d) (Light gives across (add d w)) (Shadow gives d)
-  channel across d is ward (lt limit d) (Light gives down (add d h)) (Shadow gives d)
+  channel down d is
+    ward (lt limit d) (Light gives across (add d w)) (Shadow gives d)
+  channel across d is
+    ward (lt limit d) (Light gives down (add d h)) (Shadow gives d)
   down 0
 
 walk 3 4
@@ -1660,13 +1755,14 @@ Advent of Code 2020 day 1: find the two entries that sum to 2020 and multiply
 them.
 
 ```weave
-nums is [1721 979 366 299 675 1456]
+nums is [1_721 979 366 299 675 1_456]
 
 part1 is
-  weave hit is nums | seek (a : nums | any (b : eq 2020 (add a b)))
+  weave hit is
+    nums through seek (a gives nums through any (b gives eq 2_020 (add a b)))
   ward hit
-    Held a : mul a (sub 2020 a)
-    Stilled : 0
+    Held a  gives mul a (sub 2_020 a)
+    Stilled gives 0
 
 part1
 ```
@@ -1684,29 +1780,29 @@ instruction set:
 ```weave
 Op is Nop Earth | Acc Earth | Jmp Earth
 
-arg line is line | earths | first | otherwise 0
+arg line is line through earths through first else 0
 
 read line is
-  ward line | words | first | otherwise ""
-    "acc" : Acc (arg line)
-    "jmp" : Jmp (arg line)
-    _ : Nop (arg line)
+  ward line through words through first else ""
+    "acc" gives Acc (arg line)
+    "jmp" gives Jmp (arg line)
+    _     gives Nop (arg line)
 
 program is
   "nop +0\nacc +1\njmp +4\nacc +3\njmp -3\nacc -99\nacc +1\njmp -4\nacc +6"
-    | lines
-    | bend read
+    through lines
+    as read
 
-at n is program | drop n | first
+at n is program through drop n through first
 
 step pc acc seen is pick (member seen pc) acc (advance pc acc (insert seen pc))
 
 advance pc acc seen is
   ward at pc
-    Stilled : acc
-    Held (Nop _) : step (add pc 1) acc seen
-    Held (Acc n) : step (add pc 1) (add acc n) seen
-    Held (Jmp n) : step (add pc n) acc seen
+    Stilled      gives acc
+    Held (Nop _) gives step (add pc 1) acc seen
+    Held (Acc n) gives step (add pc 1) (add acc n) seen
+    Held (Jmp n) gives step (add pc n) acc seen
 
 step 0 0 (circle [])
 ```
@@ -1722,23 +1818,27 @@ frame however long the program loops for.
 
 ## Where to go next
 
-- **`weave docs`** — the whole vocabulary as a page on localhost, with search
-  over every name, signature and description at once. It is a reference and not
-  an introduction: every verb there is explained by other verbs and every type
-  by other types, which is no use until you have read this and exactly what you
-  want afterwards.
+- **`weave docs`** — this tutorial, five worked puzzles and the whole
+  vocabulary as a site on localhost. Every example on it runs where it stands:
+  change it and it runs again, with each line's value written beside the line.
+  There is a playground page for your own code, and search over every name.
 - **`weave verbs`** — the same vocabulary at a terminal. `weave verbs Web` when
   you cannot remember what maps can do.
 - **[verbs.md](verbs.md)** — the same thing as a document.
+- **[puzzles.md](puzzles.md)** — from the shape a puzzle has to the verbs that
+  do its work: flood fill, a billion steps, merging intervals.
+- **`weave docs tutorial`**, **`weave docs spec`**, **`weave docs puzzles`** —
+  these documents, built into the compiler; a word after the name prints the
+  sections it heads.
 - **[../SPEC.md](../SPEC.md)** — the language definition, including how the
   optimisations work and why.
 - **`weave repl`** — give it your puzzle input and iterate a line at a time.
-- **[nixvim.md](nixvim.md)** — editor setup: diagnostics as you type, and each
-  definition's value shown at the end of its line.
+- **[editors.md](editors.md)** — VS Code and Neovim: diagnostics as you type,
+  and each definition's value shown at the end of its line.
 
 Two habits worth forming early:
 
 1. **Let `weave check` tell you what you missed.** Exhaustiveness errors are the
    language's main contribution to getting an answer right the first time.
-2. **Reach for a verb before writing recursion.** There are 279 of them, and
+2. **Reach for a verb before writing recursion.** There are 294 of them, and
    `weave verbs <type>` finds the one you want faster than writing it does.

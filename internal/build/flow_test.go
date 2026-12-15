@@ -147,9 +147,17 @@ func TestUnboundedFlowIsRejected(t *testing.T) {
 			"endless",
 		},
 		{
+			// The message names the verb in the way, since the chain does end
+			// in something that stops and a hint that says to add one reads
+			// as wrong.
 			"passed to a verb that is not a stage",
 			"flow (add 1) 1 | sort | take 3\n",
-			"endless",
+			"`sort` waits for its end",
+		},
+		{
+			"priors, where scan would stream",
+			"[1 2 3] | wheel | priors add 0 | seekidx (gt 100)\n",
+			"`scan` works through an endless Thread and `priors` cannot",
 		},
 	}
 

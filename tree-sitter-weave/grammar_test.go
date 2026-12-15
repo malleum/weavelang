@@ -7,6 +7,7 @@
 package treesitter_test
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,31 +15,64 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/malleum/weave/internal/check"
+	"github.com/malleum/weave/internal/diag"
+	"github.com/malleum/weave/internal/format"
+	"github.com/malleum/weave/internal/parser"
 	"github.com/malleum/weave/internal/prelude"
+	"github.com/malleum/weave/internal/token"
 )
 
+// Every program the compiler accepts — the examples, every Advent of Code
+// solution, the test programs and the benchmarks — the grammar must parse
+// without an ERROR node, as written and as `weave fmt` prints it in each style.
+// An editor sees all three: what somebody typed, and what saving it made.
 func TestGrammarParsesEveryExample(t *testing.T) {
 	requireTreeSitter(t)
 
-	paths, err := filepath.Glob(filepath.Join("..", "examples", "*.weave"))
-	if err != nil {
-		t.Fatal(err)
+	var paths []string
+	for _, pattern := range []string{"examples/*.weave", "aoc/*/*.weave", "testdata/*.weave",
+		"bench/weave/*.weave", "bench/weave/*/*.weave"} {
+		found, err := filepath.Glob(filepath.Join("..", pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths = append(paths, found...)
 	}
-	if len(paths) == 0 {
-		t.Fatal("no examples found")
+	if len(paths) < 50 {
+		t.Fatalf("only %d programs found", len(paths))
 	}
 
-	for _, path := range paths {
-		t.Run(strings.TrimSuffix(filepath.Base(path), ".weave"), func(t *testing.T) {
-			abs, err := filepath.Abs(path)
-			if err != nil {
+	dir := t.TempDir()
+	var files []string
+	for i, path := range paths {
+		src, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		bag := diag.New(path, string(src))
+		check.File(parser.Parse(string(src), bag), bag)
+		if !bag.Empty() {
+			continue // not a program the compiler accepts
+		}
+		forms := map[string]string{"raw": string(src)}
+		forms["wordy"], _ = format.Source(string(src), path)
+		forms["terse"], _ = format.SourceStyle(string(src), path, format.Terse)
+		for style, text := range forms {
+			name := filepath.Join(dir, fmt.Sprintf("%03d-%s-%s", i, style, filepath.Base(path)))
+			if err := os.WriteFile(name, []byte(text), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			out, _ := exec.Command("tree-sitter", "parse", abs).CombinedOutput()
-			if strings.Contains(string(out), "ERROR") || strings.Contains(string(out), "MISSING") {
-				t.Errorf("the grammar does not parse %s:\n%s", path, out)
-			}
-		})
+			files = append(files, name)
+		}
+	}
+
+	for _, name := range files {
+		out, _ := exec.Command("tree-sitter", "parse", "--grammar-path", ".", name).CombinedOutput()
+		if strings.Contains(string(out), "ERROR") || strings.Contains(string(out), "MISSING") {
+			text, _ := os.ReadFile(name)
+			t.Errorf("the grammar does not parse %s:\n%s\n%s", filepath.Base(name), text, out)
+		}
 	}
 }
 
@@ -113,6 +147,45 @@ func TestHighlightsListEveryBuiltin(t *testing.T) {
 	for name := range listed {
 		if !known[name] {
 			t.Errorf("highlights.scm colours `%s`, which is not a built-in", name)
+		}
+	}
+}
+
+// Every reserved word is coloured: a word the lexer reserves and the
+// highlighter does not know reads as an ordinary name in the editor, which is
+// exactly backwards.
+func TestHighlightsListEveryKeyword(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("queries", "highlights.scm"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for kw := range token.Keywords() {
+		if !strings.Contains(string(src), `"`+kw+`"`) {
+			t.Errorf("highlights.scm does not colour the keyword `%s`", kw)
+		}
+	}
+}
+
+// Every reserved word is reserved in the grammar too. A keyword the grammar
+// does not reserve is a keyword only where the parser expects one; anywhere
+// two readings of a line both fit, it can be read as a name instead — which is
+// how a clause with a guard and its body on the next line came out as one long
+// application, with `where` and `is` coloured as names.
+func TestGrammarReservesEveryKeyword(t *testing.T) {
+	src, err := os.ReadFile("grammar.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(src)
+	start := strings.Index(text, "reserved: {")
+	if start < 0 {
+		t.Fatal("grammar.js reserves no words")
+	}
+	block := text[start:]
+	block = block[:strings.Index(block, "\n  },")]
+	for kw := range token.Keywords() {
+		if !strings.Contains(block, "'"+kw+"'") {
+			t.Errorf("grammar.js does not reserve the keyword `%s`", kw)
 		}
 	}
 }

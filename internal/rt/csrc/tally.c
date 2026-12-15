@@ -47,6 +47,42 @@ typedef struct {
 static Site g_sites[TALLY_SITES];
 static size_t g_nsites;
 
+// ------------------------------------------------------------ program lines
+//
+// The sites above are lines of the runtime, which answers "what is holding the
+// heap" and not "which line of my program is slow". A collection copied on
+// every turn of a loop is charged to prelude.c:1136 however many places in the
+// program do it. So the generated code also says which line of the program it
+// is on before each call, and every allocation, and every copy of a whole
+// collection, is charged to that line as well. A callee's lines overwrite the
+// caller's until the caller's next call, so the attribution is to the line
+// that last called out, which is nearly always the one doing the work.
+
+#define TALLY_LINES 65536
+
+int w_tally_src;
+
+typedef struct {
+  size_t allocated; // bytes handed out while on this line
+  size_t copied;    // bytes of whole collections copied while on this line
+  size_t copies;    // how many such copies
+} Line;
+
+static Line g_lines[TALLY_LINES];
+
+static Line *line_here(void) {
+  int l = w_tally_src;
+  if (l < 0 || l >= TALLY_LINES)
+    l = 0;
+  return &g_lines[l];
+}
+
+void w_tally_copied(size_t bytes) {
+  Line *l = line_here();
+  l->copied += bytes;
+  l->copies++;
+}
+
 static size_t site_index(const char *site) {
   size_t i = ((uintptr_t)site >> 4) * 2654435761u & (TALLY_SITES - 1);
   for (size_t probe = 0; probe < TALLY_SITES; probe++) {
@@ -154,6 +190,7 @@ static void record(const char *where, void *p, size_t bytes, bool arena) {
   g_sites[s].live += bytes;
   g_sites[s].allocated += bytes;
   g_sites[s].blocks++;
+  line_here()->allocated += bytes;
   g_live += bytes;
   if (arena)
     g_arena += bytes;
@@ -267,6 +304,48 @@ static int by_peak(const void *a, const void *b) {
   return 0;
 }
 
+static int by_copied(const void *a, const void *b) {
+  const Line *x = &g_lines[*(const int *)a], *y = &g_lines[*(const int *)b];
+  if (x->copied != y->copied)
+    return x->copied < y->copied ? 1 : -1;
+  if (x->allocated != y->allocated)
+    return x->allocated < y->allocated ? 1 : -1;
+  return 0;
+}
+
+// report_lines prints the program's own lines: the copies first, since a
+// collection copied every turn is the commonest reason a loop is slow, then
+// what each line allocated.
+static void report_lines(void) {
+  int *order = (int *)calloc(TALLY_LINES, sizeof(int));
+  if (!order)
+    return;
+  int n = 0;
+  size_t total = 0, copied = 0;
+  for (int i = 1; i < TALLY_LINES; i++) {
+    total += g_lines[i].allocated;
+    copied += g_lines[i].copied;
+    if (g_lines[i].allocated || g_lines[i].copied)
+      order[n++] = i;
+  }
+  qsort(order, (size_t)n, sizeof(int), by_copied);
+  char a[32], b[32];
+  fprintf(stderr, "weave: by line of the program: %s allocated, %s of it copies of whole collections\n",
+          scaled(total, a, sizeof a), scaled(copied, b, sizeof b));
+  fprintf(stderr, "\n  %12s  %10s  %12s  %s\n", "copied", "copies", "allocated", "line");
+  int shown = 0;
+  for (int i = 0; i < n && shown < 12; i++) {
+    Line *l = &g_lines[order[i]];
+    if (l->copied * 200 < copied && l->allocated * 200 < total)
+      continue;
+    fprintf(stderr, "  %12s  %10zu  %12s  %d\n", scaled(l->copied, a, sizeof a),
+            l->copies, scaled(l->allocated, b, sizeof b), order[i]);
+    shown++;
+  }
+  fprintf(stderr, "\n");
+  free(order);
+}
+
 static void report(void) {
   if (g_reported)
     return;
@@ -317,6 +396,7 @@ static void report(void) {
   }
   fprintf(stderr, "\n");
   free(rows);
+  report_lines();
 }
 
 void w_tally_start(void) { atexit(report); }

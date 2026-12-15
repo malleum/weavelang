@@ -1,0 +1,25 @@
+# 2022 day 12: Hill Climbing Algorithm. Shortest paths over a grid, once from
+# the start and once backwards from the summit to the nearest low ground.
+
+g is Source through pattern
+
+height 'S' is ord 'a'
+height 'E' is ord 'z'
+height c is ord c
+
+at k is cell g k else 'z' through height
+
+start is sited g 'S' else knot 0 0
+
+summit is sited g 'E' else knot 0 0
+
+up k is around4 g k through sift (n gives lte (inc (at k)) (at n)) as (1, this)
+
+down k is
+  around4 g k through sift (n gives lte (inc (at n)) (at k)) as (1, this)
+
+steps found is ward found (Held path gives dec (len path)) (Stilled gives neg 1)
+
+[waygate up start (eq summit) through steps, waygate down summit (k gives eq (ord 'a') (at k)) through steps]
+  as air
+  through join "\n"

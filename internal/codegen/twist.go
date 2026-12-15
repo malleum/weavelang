@@ -42,6 +42,12 @@ func (g *gen) twistInline(b *body, app *ast.App, mend string, sc *scope) (string
 // tendInline compiles `tend w k d f` the same way: look k up, fall back to d,
 // put the value through f where it stands, and put the answer back. put is
 // wp_put, or wp_put_owned for a Web this function may write through.
+// hashedPut is the store each `put` becomes when the key's hash is in hand.
+var hashedPut = map[string]string{
+	"wp_put":       "w_web_put_hashed",
+	"wp_put_owned": "w_web_put_owned_hashed",
+}
+
 func (g *gen) tendInline(b *body, app *ast.App, put string, sc *scope) (string, bool) {
 	if len(app.Args) != 4 {
 		return "", false
@@ -50,12 +56,16 @@ func (g *gen) tendInline(b *body, app *ast.App, put string, sc *scope) (string, 
 	k := g.hoist(b, g.expr(b, app.Args[1], sc))
 	start := g.hoist(b, g.expr(b, app.Args[2], sc))
 	plan := g.planCall(b, app.Args[3], 1, sc)
+	// The key is hashed once, for the lookup and the store both. A flat map
+	// reads no hash, so it is not asked for one; see w_web_trie_hash.
 	old := fmt.Sprintf("td%d", g.fresh())
+	hash := fmt.Sprintf("th%d", g.fresh())
+	b.line("uint64_t %s = w_web_trie_hash(%s, %s);", hash, w, k)
 	b.line("Value %s;", old)
-	b.line("if (!w_web_find(%s, %s, &%s)) %s = %s;", w, k, old, old, start)
+	b.line("if (!w_web_find_hashed(%s, %s, %s, &%s)) %s = %s;", w, k, hash, old, old, start)
 	changed := g.emitCall(b, plan, []string{old}, sc)
 	out := fmt.Sprintf("tn%d", g.fresh())
-	b.line("Value %s = %s(%s, %s, %s);", out, put, w, k, changed)
+	b.line("Value %s = %s(%s, %s, %s, %s);", out, hashedPut[put], w, k, hash, changed)
 	return out, true
 }
 

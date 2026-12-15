@@ -38,6 +38,7 @@ vim = {
   uv = { fs_stat = function() return nil end },
   fn = { expand = function(s) return s end, fnameescape = function(s) return s end },
   uri_encode = function(s) return s end,
+  list_slice = function(t, a, b) local o = {} for i = a or 1, b or #t do o[#o + 1] = t[i] end return o end,
   api = { nvim_buf_get_lines = function(_, from, to, _)
     local out = {}
     for i = from + 1, math.min(to, #BUFFER) do out[#out + 1] = BUFFER[i] end
@@ -104,6 +105,77 @@ has("fence", "```")
 has("list", "- first")
 if md:find("<") then print("FAIL markdown: tags left\n" .. md) os.exit(1) end
 print("ok   markdown has no tags left")
+
+-- The fence: a block of sample input comes out as a plain fenced block, with
+-- no backtick on its first line and none on a line of its own after it. And an
+-- `<em>` inside one is dropped rather than turned into asterisks.
+has("fence holds the sample alone", "\n```\n0\n3\n0\n```\n")
+if md:find("```\n`") then print("FAIL markdown: backtick inside the fence\n" .. md) os.exit(1) end
+print("ok   markdown fence has no stray backtick")
+local marked = aoc.to_markdown([[<article><p>For example:</p><pre><code>a<em>b</em>c &lt;d&gt;</code></pre><p>The answer is <code><em>42</em></code>.</p><p>What is it?</p></article>]], { year = 2024, day = 1 })
+if not marked:find("\n```\nabc <d>\n```\n", 1, true) then print("FAIL markdown emphasis in a block\n" .. marked) os.exit(1) end
+print("ok   markdown emphasis inside a block is dropped, entities read")
+if not marked:find("**`42`**", 1, true) then print("FAIL markdown answer\n" .. marked) os.exit(1) end
+print("ok   markdown an emphasised answer is bold code")
+
+-- examples: the sample and the answer, from a page as it is fetched now.
+local ex = aoc.examples(marked)
+eq("example input", ex[1].input, "abc <d>")
+eq("example answer", ex[1].answer, "42")
+eq("example answer is sure", ex[1].sure, true)
+
+-- And from a problem.md saved before the fence was fixed, which older years
+-- did not bold: the answer is a guess, and says so.
+local legacy = [[# Advent of Code 2017, day 5
+
+For example, consider the following list of jump offsets:
+
+```
+`0
+3
+-3
+`
+```
+
+Positive jumps move downward. In this example, the exit is reached in `5` steps.
+
+**How many steps** does it take to reach the exit?
+
+## --- Part Two ---
+
+Using this rule with the above example, the process now takes `10` steps, and the offset values are left as `2 3 2 3 -1`.
+
+**How many steps** does it now take to reach the exit?
+]]
+ex = aoc.examples(legacy)
+eq("legacy input", ex[1].input, "0\n3\n-3")
+eq("legacy answer", ex[1].answer, "5")
+eq("legacy answer is a guess", ex[1].sure, false)
+eq("part two reuses part one's input", tostring(ex[2].input), "nil")
+eq("part two's answer is the one-word span", ex[2].answer, "10")
+eq("unwrap mends the fence", aoc.unwrap_fences(legacy):find("```\n0\n3\n-3\n```", 1, true) ~= nil, true)
+eq("unwrap leaves a mended file alone", aoc.unwrap_fences(aoc.unwrap_fences(legacy)), aoc.unwrap_fences(legacy))
+
+-- A worked sum bolds only its answer.
+ex = aoc.examples("For example, suppose you've recorded the following:\n\n```\n0: 3\n```\n\nThe trip severity is `0*3 + 6*4 = **24**`.\n\nWhat is it?\n")
+eq("worked sum", ex[1].answer, "24")
+eq("worked sum is sure", ex[1].sure, true)
+
+-- introduces_input: the wording the site hands a sample over in, and not the
+-- wording it shows the old one worked in.
+eq("introduces: the following", aoc.introduces_input("For example, suppose you've recorded the following:\n\n"), true)
+eq("introduces: For example:", aoc.introduces_input("For example:\n"), true)
+eq("introduces: the example above", aoc.introduces_input("In the example above, the following nine regions are visible:\n"), false)
+eq("introduces: no example", aoc.introduces_input("The hexes are aligned like this:\n"), false)
+eq("introduces: a log", aoc.introduces_input("For example, suppose the player has 10 hit points:\n"), false)
+
+-- verdict_line
+local line, right = aoc.verdict_line(1, "142", { answer = "142", sure = true })
+eq("verdict right", right, true); eq("verdict right line", line, "part 1: 142 ✓")
+line, right = aoc.verdict_line(2, "140", { answer = "142", sure = false })
+eq("verdict wrong", right, false)
+eq("verdict says guessed", line:find("may be wrong", 1, true) ~= nil, true)
+
 -- part_at: the first bare chain is part one, the second is part two.
 BUFFER = {
   "nums is Source through earths",
@@ -127,6 +199,17 @@ BUFFER = {
 }
 eq("declarations are not answers", aoc.part_at(0, 5), 1)
 eq("and the one after is part two", aoc.part_at(0, 6), 2)
+
+BUFFER = {
+  "calc n is div n 3",
+  "",
+  "Source through earths through sum",
+  "",
+  "Source through earths as calc",
+  "  through sum",
+}
+eq("a chain may start with Source", aoc.part_at(0, 3), 1)
+eq("and part two too", aoc.part_at(0, 6), 2)
 
 -- line_holding: where a refetched problem scrolls to when part two arrives.
 local problem = {
@@ -157,6 +240,7 @@ local puzzle = { dir = dir, year = 2017, day = 5 }
 local answers = dir .. "/.aoc-answers"
 os.remove(answers)
 os.remove(dir .. "/.aoc-submitted")
+os.remove(dir .. "/.aoc")
 
 eq("nothing sent yet", #aoc.history(puzzle), 0)
 
@@ -188,6 +272,21 @@ eq("no stamp file means you may answer", report[1], "you may answer now")
 eq("part one's answers", report[2], "part 1: 4000 (too low), 9000 (too high), 5500 (wrong)")
 eq("and where the answer has to be", report[3], "  between 4000 and 9000")
 eq("part two's", report[4], "part 2: 17 (right)")
+
+-- The day's .aoc (shared with rfx and the aoc command) holds the same
+-- record; an older .aoc-answers beside it is read too, oldest first.
+local meta = assert(io.open(dir .. "/.aoc", "w"))
+meta:write('{"speed": {}, "answers": [{"at": 900, "part": 1, "answer": "100", "verdict": "too low"}],'
+  .. ' "wait": {"at": ' .. os.time() .. ', "secs": 300, "verdict": "too low"}}')
+meta:close()
+os.remove(dir .. "/.aoc-submitted")
+local both = aoc.history(puzzle)
+eq("the .aoc answers come first, by time", both[1].answer, "100")
+eq("and the older file's follow", #both, 6)
+local left, last = aoc.cooldown_left(puzzle)
+eq("the wait comes from .aoc", left > 0 and left <= 300, true)
+eq("with the verdict", last, "too low")
+os.remove(dir .. "/.aoc")
 
 -- Only whole numbers can be compared, so a word answer bounds nothing.
 local words = {
@@ -232,6 +331,86 @@ local words2 = {
 eq("a repeated word", words2 and aoc.known_false(words2, 1, "ZFHKBJZW"),
   "already sent, and it was wrong")
 eq("a different word is not bounded", tostring(aoc.known_false(words2, 1, "ABCDEFGH")), "nil")
+
+-- clock over a day
+eq("clock two days", aoc.clock(2 * 86400 + 3 * 3600 + 5), "2d 3h")
+
+-- A part already answered keeps its answer in the saved problem, and the
+-- example reader does not take that answer for the example's.
+local solved = aoc.to_markdown([[<article><h2>--- Day 1: X ---</h2><p>For example:</p><pre><code>1
+2</code></pre><p>Here it gives <code>9</code> in all.</p><p>What is it?</p></article><p>Your puzzle answer was <code>1195</code>.</p><article><h2>--- Part Two ---</h2><p>Now it is <code><em>12</em></code>.</p><p>What now?</p></article><p>Your puzzle answer was <code>6770</code>.</p>]], { year = 2016, day = 1 })
+eq("part one's answer is kept", solved:find("\nYour puzzle answer was `1195`.", 1, true) ~= nil, true)
+eq("and part two's", solved:find("\nYour puzzle answer was `6770`.", 1, true) ~= nil, true)
+local ex = aoc.examples(solved)
+eq("the example's answer is still the example's", ex[1].answer, "9")
+eq("part two's from the text", ex[2].answer, "12")
+
+-- when puzzles open
+eq("2025 has twelve days", aoc.days_in(2025), 12)
+eq("2024 has twenty-five", aoc.days_in(2024), 25)
+eq("day one opens at five in the morning UTC", os.date("!%Y-%m-%d %H:%M", aoc.unlock_at(2025, 1)), "2025-12-01 05:00")
+local before = aoc.unlock_at(2026, 3) - 90
+eq("ninety seconds before", aoc.locked_for({ year = 2026, day = 3 }, before), 90)
+eq("and open after", aoc.locked_for({ year = 2026, day = 3 }, before + 100), 0)
+eq("today in December, New York's day", aoc.today(aoc.unlock_at(2026, 3) + 60).day, 3)
+eq("an hour before it opens is still the day before", aoc.today(aoc.unlock_at(2026, 3) - 3600).day, 2)
+eq("the eve of December is day one", aoc.today(aoc.unlock_at(2026, 1) - 3600).day, 1)
+eq("no puzzle in July", aoc.today(aoc.unlock_at(2026, 1) - 150 * 86400), nil)
+eq("nor past the last day", aoc.today(aoc.unlock_at(2025, 13) + 60), nil)
+
+-- which day :AocDay means
+local nov = aoc.unlock_at(2026, 1) - 7 * 86400
+local here = "/r/2025/4/w.weave"
+local function day_of(args, from, now)
+  local d, why = aoc.which_day(args, from, now)
+  return d and (d.year .. "/" .. d.day) or why
+end
+eq("no argument outside December is the next day", day_of("", here, nov), "2025/5")
+eq("no argument in December is today", day_of("", here, aoc.unlock_at(2026, 2) + 10), "2026/2")
+eq("unless that is this file, then the next", day_of("", "/r/2026/2/w.weave", aoc.unlock_at(2026, 2) + 10), "2026/3")
+eq("next", day_of("next", here, nov), "2025/5")
+eq("prev", day_of("prev", here, nov), "2025/3")
+eq("a day of this file's year", day_of("9", here, nov), "2025/9")
+eq("a day and a year", day_of("9 2019", here, nov), "2019/9")
+eq("the year first works too", day_of("2019 9", here, nov), "2019/9")
+eq("a day with no file is last December's in November", day_of("9", "", nov), "2025/9")
+eq("2025 stops at twelve", day_of("13", here, nov), "2025 has no day 13")
+eq("next stops at the end", day_of("next", "/r/2025/12/w.weave", nov), "2025 has no day 13")
+eq("prev from day one", day_of("prev", "/r/2024/1/w.weave", nov), "2024 has no day 0")
+
+-- where a day goes
+eq("day folder", (aoc.day_path("/r", 2025, 3)), "/r/2025/3")
+eq("day file", select(2, aoc.day_path("/r", 2025, 3)), "/r/2025/3/w.weave")
+eq("the template fills in the day", aoc.template(2025, 3)[1], "# 2025 day 3")
+eq("and has two parts", #aoc.template(2025, 3), 7)
+
+-- picking an example by hand
+local md_lines = { "text", "```", "a", "b", "```", "more", "```", "c", "```" }
+eq("the block the cursor is in", table.concat(aoc.block_at(md_lines, 4), ","), "a,b")
+eq("on a fence counts", table.concat(aoc.block_at(md_lines, 7), ","), "c")
+eq("between blocks is none", aoc.block_at(md_lines, 6), nil)
+eq("bold code answer", aoc.answer_word("`**3**`."), "3")
+eq("plain answer", aoc.answer_word("(42),"), "42")
+eq("answers read from output", table.concat(aoc.answers_in("1195\n\n 6770 \n"), ","), "1195,6770")
+
+-- the answers in a file are its bare chains, each over all its lines
+local prog = {
+  "input is Source",
+  "",
+  "step s is",
+  "  pick s 1 2",
+  "",
+  "braid step 0 input",
+  "  through len",
+  "  # a note",
+  "",
+  "scan step 0 input",
+  "Big :: Earth",
+}
+local ch = aoc.chains(prog)
+eq("two chains", #ch, 2)
+eq("part one runs over its continuation", ch[1].first .. "-" .. ch[1].last, "6-7")
+eq("part two is one line", ch[2].first .. "-" .. ch[2].last, "10-10")
 
 os.remove(answers)
 

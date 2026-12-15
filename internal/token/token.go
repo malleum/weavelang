@@ -32,6 +32,7 @@ const (
 	Glimpse  // glimpse (a ward that answers a Hold rather than covering every case)
 	Into     // into
 	Remember // remember (marks a definition as memoised)
+	Inplace  // inplace (marks a loop whose collections must be written in place)
 	Daes     // daes    (brings a built-in module's vocabulary into the file)
 	Where    // where   (a clause or arm guard: f x where gt 0 x is …)
 	As       // as      (particle: xs as f    ==  bend f xs)
@@ -79,6 +80,7 @@ var kindNames = [...]string{
 	Glimpse:    "glimpse",
 	Into:       "into",
 	Remember:   "remember",
+	Inplace:    "inplace",
 	Daes:       "daes",
 	Where:      "where",
 	As:         "as",
@@ -150,6 +152,7 @@ var keywords = map[string]Kind{
 	"glimpse":  Glimpse,
 	"into":     Into,
 	"remember": Remember,
+	"inplace":  Inplace,
 	"daes":     Daes,
 	"where":    Where,
 	"as":       As,
@@ -274,6 +277,9 @@ type Token struct {
 	Lit string
 
 	// Int and Float hold decoded numeric values for their respective kinds.
+	// Big holds the digits of an Int too large for an Earth, which only a
+	// Heartstone can be; Int is then 0.
+	Big   string
 	Int   int64
 	Float float64
 	// Char holds the decoded value of a Char token.

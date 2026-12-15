@@ -1,0 +1,39 @@
+# 2024 day 6: Guard Gallivant. The guard walks until she leaves the lab, or
+# until she is somewhere facing a way she has been before, which is a loop.
+
+lab is Source through pattern
+
+start is sited lab '^' else knot 0 0
+
+# Up, right, down, left: turning right is the next one round.
+heading d is
+  nth d [knot (neg 1) 0, knot 0 1, knot 1 0, knot 0 (neg 1)] else knot 0 0
+
+# Held the places she stood when she walks out, Stilled when she loops.
+walk block k d states is
+  weave states2 is insert states (k, d)
+  weave ahead is shift (heading d) k
+  ward cell lab ahead
+    Stilled gives Held states2
+    Held c where or (eq '#' c) (eq block ahead) gives
+      pick (member states2 (k, turned d)) Stilled
+        (walk block k (turned d) states2)
+    Held _ gives
+      pick (member states2 (ahead, d)) Stilled (walk block ahead d states2)
+
+turned d is mod (inc d) 4
+
+path is
+  walk (knot (neg 9) (neg 9)) start 0 (circle [])
+    else circle []
+    through members
+    as (former)
+    through circle
+
+loops is
+  path
+    through members
+    through cull (eq start)
+    through count (walk this start 0 (circle []) through holds through not)
+
+[len path, loops] as air through join "\n"

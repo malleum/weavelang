@@ -52,6 +52,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -123,6 +127,10 @@
           },
           {
             "type": "lambda",
+            "named": true
+          },
+          {
+            "type": "named_argument",
             "named": true
           },
           {
@@ -249,6 +257,10 @@
             "named": true
           },
           {
+            "type": "named_pattern",
+            "named": true
+          },
+          {
             "type": "text",
             "named": true
           },
@@ -339,6 +351,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -411,6 +427,10 @@
             "named": true
           },
           {
+            "type": "named_pattern",
+            "named": true
+          },
+          {
             "type": "text",
             "named": true
           },
@@ -429,9 +449,21 @@
         ]
       },
       "pattern": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "(",
+            "named": false
+          },
+          {
+            "type": ")",
+            "named": false
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
           {
             "type": "thread_pattern",
             "named": true
@@ -542,6 +574,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -625,6 +661,10 @@
             "named": true
           },
           {
+            "type": "named_pattern",
+            "named": true
+          },
+          {
             "type": "text",
             "named": true
           },
@@ -643,9 +683,21 @@
         ]
       },
       "pattern": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "(",
+            "named": false
+          },
+          {
+            "type": ")",
+            "named": false
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
           {
             "type": "thread_pattern",
             "named": true
@@ -706,6 +758,10 @@
           },
           {
             "type": "lambda",
+            "named": true
+          },
+          {
+            "type": "named_argument",
             "named": true
           },
           {
@@ -782,6 +838,10 @@
         },
         {
           "type": "lambda",
+          "named": true
+        },
+        {
+          "type": "named_argument",
           "named": true
         },
         {
@@ -864,6 +924,14 @@
             "named": true
           },
           {
+            "type": "local_binding",
+            "named": true
+          },
+          {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -923,6 +991,10 @@
           },
           {
             "type": "integer",
+            "named": true
+          },
+          {
+            "type": "named_pattern",
             "named": true
           },
           {
@@ -1010,6 +1082,10 @@
             "named": true
           },
           {
+            "type": "named_pattern",
+            "named": true
+          },
+          {
             "type": "text",
             "named": true
           },
@@ -1028,9 +1104,21 @@
         ]
       },
       "pattern": {
-        "multiple": false,
+        "multiple": true,
         "required": false,
         "types": [
+          {
+            "type": "(",
+            "named": false
+          },
+          {
+            "type": ")",
+            "named": false
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
           {
             "type": "thread_pattern",
             "named": true
@@ -1098,6 +1186,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -1119,6 +1211,174 @@
           },
           {
             "type": "web",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "named_argument",
+    "named": true,
+    "fields": {
+      "field": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "value": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "(",
+            "named": false
+          },
+          {
+            "type": ")",
+            "named": false
+          },
+          {
+            "type": "application",
+            "named": true
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "float",
+            "named": true
+          },
+          {
+            "type": "hole",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "inline_let",
+            "named": true
+          },
+          {
+            "type": "integer",
+            "named": true
+          },
+          {
+            "type": "lambda",
+            "named": true
+          },
+          {
+            "type": "named_argument",
+            "named": true
+          },
+          {
+            "type": "pipeline",
+            "named": true
+          },
+          {
+            "type": "text",
+            "named": true
+          },
+          {
+            "type": "thread",
+            "named": true
+          },
+          {
+            "type": "twine",
+            "named": true
+          },
+          {
+            "type": "ward",
+            "named": true
+          },
+          {
+            "type": "web",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "named_pattern",
+    "named": true,
+    "fields": {
+      "field": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "identifier",
+            "named": true
+          }
+        ]
+      },
+      "pattern": {
+        "multiple": true,
+        "required": true,
+        "types": [
+          {
+            "type": "(",
+            "named": false
+          },
+          {
+            "type": ")",
+            "named": false
+          },
+          {
+            "type": "character",
+            "named": true
+          },
+          {
+            "type": "constructor",
+            "named": true
+          },
+          {
+            "type": "constructor_pattern",
+            "named": true
+          },
+          {
+            "type": "float",
+            "named": true
+          },
+          {
+            "type": "identifier",
+            "named": true
+          },
+          {
+            "type": "integer",
+            "named": true
+          },
+          {
+            "type": "named_pattern",
+            "named": true
+          },
+          {
+            "type": "text",
+            "named": true
+          },
+          {
+            "type": "thread_pattern",
+            "named": true
+          },
+          {
+            "type": "twine_pattern",
+            "named": true
+          },
+          {
+            "type": "wildcard",
             "named": true
           }
         ]
@@ -1167,6 +1427,10 @@
         },
         {
           "type": "lambda",
+          "named": true
+        },
+        {
+          "type": "named_argument",
           "named": true
         },
         {
@@ -1265,6 +1529,10 @@
         },
         {
           "type": "lambda",
+          "named": true
+        },
+        {
+          "type": "named_argument",
           "named": true
         },
         {
@@ -1436,6 +1704,10 @@
           "named": true
         },
         {
+          "type": "named_argument",
+          "named": true
+        },
+        {
           "type": "pipeline",
           "named": true
         },
@@ -1492,6 +1764,10 @@
         },
         {
           "type": "integer",
+          "named": true
+        },
+        {
+          "type": "named_pattern",
           "named": true
         },
         {
@@ -1593,6 +1869,10 @@
           "named": true
         },
         {
+          "type": "named_argument",
+          "named": true
+        },
+        {
           "type": "pipeline",
           "named": true
         },
@@ -1649,6 +1929,10 @@
         },
         {
           "type": "integer",
+          "named": true
+        },
+        {
+          "type": "named_pattern",
           "named": true
         },
         {
@@ -1826,6 +2110,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -1924,6 +2212,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -1983,6 +2275,10 @@
           },
           {
             "type": "integer",
+            "named": true
+          },
+          {
+            "type": "named_pattern",
             "named": true
           },
           {
@@ -2068,6 +2364,14 @@
             "named": true
           },
           {
+            "type": "local_binding",
+            "named": true
+          },
+          {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -2127,6 +2431,10 @@
           },
           {
             "type": "integer",
+            "named": true
+          },
+          {
+            "type": "named_pattern",
             "named": true
           },
           {
@@ -2227,6 +2535,10 @@
             "named": true
           },
           {
+            "type": "named_argument",
+            "named": true
+          },
+          {
             "type": "pipeline",
             "named": true
           },
@@ -2298,6 +2610,10 @@
           },
           {
             "type": "lambda",
+            "named": true
+          },
+          {
+            "type": "named_argument",
             "named": true
           },
           {
@@ -2433,6 +2749,10 @@
   {
     "type": "identifier",
     "named": true
+  },
+  {
+    "type": "inplace",
+    "named": false
   },
   {
     "type": "integer",

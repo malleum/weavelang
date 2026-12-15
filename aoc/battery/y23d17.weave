@@ -1,0 +1,29 @@
+# 2023 day 17: Clumsy Crucible. A state is where the crucible is, which way it
+# last moved (4 for not yet), and how far it has gone that way.
+
+city is Source through pattern
+
+goal is knot (dec (rows city)) (dec (cols city))
+
+back d is nth d [1 0 3 2] else 4
+
+roads lo hi (k, d, n) is
+  channel road e is
+    weave straight is eq d e
+    weave allowed is
+      and (neq (back d) e) (pick straight (lt hi n) (or (eq 4 d) (gte lo n)))
+    weave next is shift (nth e dirs4 else knot 0 0) k
+    weave run is pick straight (inc n) 1
+    ward cell city next
+      Held c where allowed gives Held (digit c else 0, (next, e, run))
+      _ gives Stilled
+  under 4 through glean road
+
+arrived lo (k, _, n) is and (eq goal k) (gte lo n)
+
+least lo hi is
+  foretell (roads lo hi) ((k, _, _) gives mdist k goal) (knot 0 0, 4, 0) (arrived lo)
+    else (0, [])
+    through former
+
+[least 1 3, least 4 10] as air through join "\n"

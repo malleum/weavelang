@@ -144,7 +144,24 @@ static void pbuf_reserve(PBuf *b, size_t n) {
   b->cap = n;
 }
 
-static void pbuf_push(PBuf *b, Value v) {
+// pbuf_start is pbuf_reserve for a verb that also knows what the first element
+// will be. One that is not an Earth would widen the buffer at the first push,
+// and widening a reserved buffer allocates the array of Values all over again
+// and throws the payloads away; starting wide skips the payloads altogether.
+static void pbuf_start(PBuf *b, size_t n, Value first) {
+  if (b->cap == 0 && first.tag != W_EARTH)
+    b->wide = true;
+  pbuf_reserve(b, n);
+}
+
+// pbuf_push_slow is everything pbuf_push does that is not the store: widening
+// on the first element that is not an Earth, and growing a full buffer. It is
+// kept out of line on purpose: folded into pbuf_push it made that too big for
+// the C compiler to inline, and the call per element came straight back.
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void pbuf_push_slow(PBuf *b, Value v) {
   if (!b->wide && v.tag != W_EARTH)
     pbuf_widen(b);
   if (b->len == b->cap) {
@@ -172,6 +189,24 @@ static void pbuf_push(PBuf *b, Value v) {
     b->raw[b->len++] = v.earth;
 }
 
+// pbuf_push is a store and a bounds check whenever the buffer has room and the
+// element fits the layout it already has, which is every push after the first
+// into a buffer that was reserved. Out of line it was a call per element, and
+// on Advent of Code 2023 day 14 that call was a fifth of the program.
+static inline void pbuf_push(PBuf *b, Value v) {
+  if (b->len < b->cap) {
+    if (b->wide) {
+      b->items[b->len++] = v;
+      return;
+    }
+    if (v.tag == W_EARTH) {
+      b->raw[b->len++] = v.earth;
+      return;
+    }
+  }
+  pbuf_push_slow(b, v);
+}
+
 static Value pbuf_thread(PBuf *b) {
   if (b->wide)
     return w_thread_fit(b->items, b->len, b->cap);
@@ -183,6 +218,45 @@ static Value pbuf_thread(PBuf *b) {
 static WAir *air_of(Value v) { return (WAir *)v.obj; }
 static WThread *thr_of(Value v) { return (WThread *)v.obj; }
 
+// thr_all_tagged reports whether every element carries one tag, which is what
+// a packed Thread can hold. A packed Thread answers from its header; an empty
+// one holds nothing that disagrees.
+static bool thr_all_tagged(const WThread *t, uint32_t tag) {
+  if (t->len == 0)
+    return true;
+  if (t->elems == NULL)
+    return thr_tag(t) == tag;
+  for (size_t i = 0; i < t->len; i++)
+    if (t->elems[i].tag != tag)
+      return false;
+  return true;
+}
+
+// thr_read copies n elements of a Thread, from position `from` on, out as
+// Values. It is how a verb that wants an array of them reads a Thread in
+// either layout, and it leaves the Thread as it found it.
+//
+// These verbs used to ask for the Thread's own array and get one made for
+// them: a packed Thread was unpacked where it stood, the new array put in its
+// header. That array came from the arena at the moment of asking — and if the
+// asking happened inside a loop that hands its turns back, the release took it
+// away with the header still pointing at it. A `weld` onto a parsed input,
+// once per turn of a pipeline, left the input reading as whatever the next
+// turn wrote there.
+static void thr_read(const WThread *t, size_t from, size_t n, Value *out) {
+  if (t->elems != NULL) {
+    memcpy(out, t->elems + from, sizeof(Value) * n);
+    return;
+  }
+  Value v;
+  v.tag = thr_tag(t);
+  v.aux = 0;
+  for (size_t i = 0; i < n; i++) {
+    v.earth = t->raw[from + i];
+    out[i] = v;
+  }
+}
+
 // call1 and call2 go through the inline fast paths rather than w_call itself:
 // a saturated closure is then an indirect jump with no call in front of it,
 // which on a verb that runs its function once per element is worth having.
@@ -192,27 +266,43 @@ static Value call2(Value f, Value a, Value b) { return w_call2(f, a, b); }
 // ------------------------------------------------------------------- numbers
 
 #define BOTH_WATER(a, b) ((a).tag == W_WATER || (b).tag == W_WATER)
-static double as_d(Value v) { return v.tag == W_WATER ? v.water : (double)v.earth; }
+static double as_d(Value v) {
+  return v.tag == W_WATER ? v.water : v.tag == W_HEART ? w_heart_to_d(v) : (double)v.earth;
+}
+// A Heartstone on either side makes it Heartstone arithmetic. Only the
+// general verbs ask; a program whose types say Earth calls the Earth helpers
+// and never comes here.
+#define EITHER_HEART(a, b) ((a).tag == W_HEART || (b).tag == W_HEART)
 
 // inc and dec are `add x 1` and `sub x 1` under a name, because stepping by one
 // is what half the arithmetic in an Advent of Code program is and `add 1` reads
 // like the number matters.
 Value wp_inc(Value a) {
-  return a.tag == W_WATER ? w_water(a.water + 1.0) : w_add_e(a, w_earth(1));
+  if (a.tag == W_HEART)
+    return w_heart_inc(a);
+  return a.tag == W_WATER ? w_inc_w(a) : w_inc_e(a);
 }
 Value wp_dec(Value a) {
-  return a.tag == W_WATER ? w_water(a.water - 1.0) : w_sub_e(a, w_earth(1));
+  if (a.tag == W_HEART)
+    return w_heart_dec(a);
+  return a.tag == W_WATER ? w_dec_w(a) : w_dec_e(a);
 }
 
 // The general forms dispatch on the tag and then hand the Earth case to the
 // specialised helpers, so `-overflow` covers both spellings of `add`.
 Value wp_add(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_add(a, b);
   return BOTH_WATER(a, b) ? w_water(as_d(a) + as_d(b)) : w_add_e(a, b);
 }
 Value wp_sub(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_sub(a, b);
   return BOTH_WATER(a, b) ? w_water(as_d(a) - as_d(b)) : w_sub_e(a, b);
 }
 Value wp_mul(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_mul(a, b);
   return BOTH_WATER(a, b) ? w_water(as_d(a) * as_d(b)) : w_mul_e(a, b);
 }
 // Division rounds down, and the remainder takes the sign of the divisor.
@@ -249,29 +339,46 @@ Value wp_mul(Value a, Value b) {
 // A Water divides by zero the way IEEE says: infinity, or a NaN for 0.0/0.0.
 // That is not an error either, and `inf` is a value the language already has.
 Value wp_div(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_div(a, b);
   if (BOTH_WATER(a, b))
     return w_water(as_d(a) / as_d(b));
   return w_div_e(a, b);
 }
-Value wp_mod(Value a, Value b) { return w_mod_e(a, b); }
+Value wp_mod(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_mod(a, b);
+  return w_mod_e(a, b);
+}
 Value wp_abs(Value a) {
+  if (a.tag == W_HEART)
+    return w_heart_abs(a);
   if (a.tag == W_WATER)
     return w_water(a.water < 0 ? -a.water : a.water);
-  return w_earth(a.earth < 0 ? -a.earth : a.earth);
+  return w_abs_e(a);
 }
 Value wp_neg(Value a) {
-  return a.tag == W_WATER ? w_water(-a.water) : w_earth(-a.earth);
+  if (a.tag == W_HEART)
+    return w_heart_neg(a);
+  return a.tag == W_WATER ? w_water(-a.water) : w_neg_e(a);
 }
 Value wp_min(Value a, Value b) { return w_compare(a, b) <= 0 ? a : b; }
 Value wp_max(Value a, Value b) { return w_compare(a, b) >= 0 ? a : b; }
-Value wp_even(Value n) { return w_spirit(n.earth % 2 == 0); }
-Value wp_odd(Value n) { return w_spirit(n.earth % 2 != 0); }
+Value wp_even(Value n) {
+  return w_spirit(n.tag == W_HEART ? !w_heart_odd(n) : n.earth % 2 == 0);
+}
+Value wp_odd(Value n) { return w_spirit(n.tag == W_HEART ? w_heart_odd(n) : n.earth % 2 != 0); }
 // divby d n: is n divisible by d.
 // `divby 0 n` is the one place the rule above would say something silly. With
 // `mod n 0` answering zero, "is the remainder zero" would call every number
 // divisible by zero. Divisibility has an answer of its own — nothing divides
 // into zero except zero itself — so that is what it says.
 Value wp_divby(Value d, Value n) {
+  if (EITHER_HEART(d, n)) {
+    if (w_heart_sign(d) == 0)
+      return w_spirit(w_heart_sign(n) == 0);
+    return w_spirit(w_heart_sign(w_heart_mod(n, d)) == 0);
+  }
   if (d.earth == 0)
     return w_spirit(n.earth == 0);
   return w_spirit(n.earth % d.earth == 0);
@@ -279,8 +386,8 @@ Value wp_divby(Value d, Value n) {
 
 // ---------------------------------------------------------- compare & logic
 
-Value wp_eq(Value a, Value b) { return w_spirit(w_equal(a, b)); }
-Value wp_neq(Value a, Value b) { return w_spirit(!w_equal(a, b)); }
+Value wp_eq(Value a, Value b) { return w_spirit(w_equal_quick(a, b)); }
+Value wp_neq(Value a, Value b) { return w_spirit(!w_equal_quick(a, b)); }
 // Comparisons read as `gt bound value`, so the pipeline `| sift (gt 10)` keeps
 // 'greater than 10'.
 Value wp_lt(Value b, Value a) { return w_spirit(w_compare(a, b) < 0); }
@@ -311,7 +418,11 @@ Value wp_lines(Value text) {
       // one, which is what every input file looks like.
       if (i == a->len && i == start)
         break;
-      buf_push(&b, w_air(a->bytes + start, i - start));
+      // A \r\n ending is one line ending, as it is everywhere else.
+      size_t end = i;
+      if (end > start && a->bytes[end - 1] == '\r')
+        end--;
+      buf_push(&b, w_air(a->bytes + start, end - start));
       start = i + 1;
     }
   }
@@ -381,9 +492,57 @@ static size_t rune_width(const WAir *a, size_t i) {
   return i + n > a->len ? 1 : n;
 }
 
+// air_runes counts what wp_fires will produce, stepping exactly as it does.
+static size_t air_runes(const WAir *a) {
+  size_t n = 0;
+  for (size_t i = 0; i < a->len; n++)
+    i += rune_width(a, i);
+  return n;
+}
+
+// fires knows its length before it starts — one rune per step of rune_width —
+// so it counts first and allocates once. It used to double from eight, which
+// for a three-letter `fires "iol"` asked inside a loop meant a block of eight
+// Values, a free of the five it did not use, and a header, every turn: with
+// the Thread's own release, a fifth of Advent of Code 2015 day 11.
+//
+// Text with no rune wider than a byte is the common case by far, and there
+// every byte is its own Fire: a rune of width one is the byte as it stands, in
+// the loop below as much as here, so the copy needs no decoding at all.
+//
+// The answer is packed: every element is a Fire, so the tag is said once in the
+// header and each rune is eight bytes rather than sixteen. A grid read as rows
+// of Fires and turned with `pivot`, as text-shaped puzzles do several times a
+// step, moves half the memory it used to.
+static bool air_is_ascii(const WAir *a) {
+  const unsigned char *b = (const unsigned char *)a->bytes;
+  size_t i = 0, n = a->len;
+  for (; i + 8 <= n; i += 8) {
+    uint64_t w;
+    memcpy(&w, b + i, 8);
+    if (w & 0x8080808080808080ULL)
+      return false;
+  }
+  for (; i < n; i++)
+    if (b[i] & 0x80)
+      return false;
+  return true;
+}
+
 Value wp_fires(Value text) {
   WAir *a = air_of(text);
-  Buf b = {0};
+  if (a->len == 0)
+    return w_thread(NULL, 0);
+  if (air_is_ascii(a)) {
+    const unsigned char *b = (const unsigned char *)a->bytes;
+    int64_t *raw = (int64_t *)w_alloc(sizeof(int64_t) * a->len);
+    for (size_t i = 0; i < a->len; i++)
+      raw[i] = b[i];
+    return w_thread_packed(raw, a->len, W_FIRE);
+  }
+  size_t count = air_runes(a);
+  Value *out = (Value *)w_alloc(sizeof(Value) * count);
+  size_t k = 0;
   for (size_t i = 0; i < a->len;) {
     unsigned char c = (unsigned char)a->bytes[i];
     uint32_t r = c;
@@ -394,12 +553,12 @@ Value wp_fires(Value text) {
       r = c & 0x0F;
     else if (n == 4)
       r = c & 0x07;
-    for (size_t k = 1; k < n; k++)
-      r = (r << 6) | ((unsigned char)a->bytes[i + k] & 0x3F);
-    buf_push(&b, w_fire(r));
+    for (size_t j = 1; j < n; j++)
+      r = (r << 6) | ((unsigned char)a->bytes[i + j] & 0x3F);
+    out[k++] = w_fire(r);
     i += n;
   }
-  return buf_thread(&b);
+  return w_thread(out, count);
 }
 
 // A verb that reads its argument element by element reads text as its Fires,
@@ -423,6 +582,20 @@ Value wp_split(Value sep, Value text) {
     return buf_thread(&b);
   }
   size_t start = 0;
+  if (s->len == 1) {
+    // One byte — a comma, a space, a `#` — is a byte comparison, not a call
+    // to memcmp at every position. The pieces are the same: a match is one
+    // byte long, so stepping past it is the same step as past a miss.
+    char c = s->bytes[0];
+    for (size_t i = 0; i < a->len; i++) {
+      if (a->bytes[i] == c) {
+        buf_push(&b, w_air(a->bytes + start, i - start));
+        start = i + 1;
+      }
+    }
+    buf_push(&b, w_air(a->bytes + start, a->len - start));
+    return buf_thread(&b);
+  }
   for (size_t i = 0; i + s->len <= a->len;) {
     if (memcmp(a->bytes + i, s->bytes, s->len) == 0) {
       buf_push(&b, w_air(a->bytes + start, i - start));
@@ -468,7 +641,26 @@ Value wp_join(Value sep, Value parts) {
   return w_air(out, at);
 }
 
+// peek prints a value to standard error and hands it back, so it can sit in
+// the middle of a chain or a loop without changing what the program computes:
+// `weave trace` shows every top-level value and nothing inside a running loop,
+// which is where a puzzle goes wrong. Standard error, so that a program's
+// answer on standard output is the same with a peek in it as without.
+Value wp_peek(Value x) {
+  WAir *a = air_of(wp_air(x));
+  fwrite(a->bytes, 1, a->len, stderr);
+  fputc('\n', stderr);
+  fflush(stderr);
+  return x;
+}
+
 Value wp_air(Value v) {
+  if (v.tag == W_EARTH) {
+    // A number is most of what `air` is asked for, and needs none of the
+    // growing buffer the general rendering writes into.
+    char *out = (char *)w_alloc(20);
+    return w_air(out, w_earth_text(out, v.earth));
+  }
   size_t len = 0;
   char *bytes = w_render(v, &len);
   return w_air(bytes, len);
@@ -608,6 +800,15 @@ Value wp_copies(Value n, Value v) {
   if (n.earth <= 0)
     return w_thread_empty();
   size_t len = (size_t)n.earth;
+  // `copies n 0` is how a program makes the array it then counts into, sieves
+  // or links through, and those are read at random a few million times: eight
+  // bytes an element rather than sixteen is half the cache they miss in.
+  if (v.tag == W_EARTH) {
+    int64_t *raw = (int64_t *)w_alloc(sizeof(int64_t) * len);
+    for (size_t i = 0; i < len; i++)
+      raw[i] = v.earth;
+    return w_thread_packed(raw, len, W_EARTH);
+  }
   Value *out = (Value *)w_alloc(sizeof(Value) * len);
   for (size_t i = 0; i < len; i++)
     out[i] = v;
@@ -652,23 +853,34 @@ Value wp_count(Value p, Value xs) {
   return w_earth(n);
 }
 
-Value wp_sum(Value xs) {
+// An Earth that overflows inside `sum` says `sum`, not the `add` it was
+// written with in here.
+static const WSite site_sum = {0, "sum", 0, 0, 0}, site_prod = {0, "prod", 0, 0, 0};
+
+Value wp_sum(Value xs) { return wp_sum_s(xs, &site_sum); }
+Value wp_prod(Value xs) { return wp_prod_s(xs, &site_prod); }
+
+Value wp_sum_s(Value xs, const WSite *site) {
   WThread *t = thr_of(xs);
   if (t->len == 0)
     return w_earth(0);
   Value acc = thr_at(t, 0);
-  for (size_t i = 1; i < t->len; i++)
-    acc = wp_add(acc, thr_at(t, i));
+  for (size_t i = 1; i < t->len; i++) {
+    Value x = thr_at(t, i);
+    acc = acc.tag == W_EARTH && x.tag == W_EARTH ? w_add_es(acc, x, site) : wp_add(acc, x);
+  }
   return acc;
 }
 
-Value wp_prod(Value xs) {
+Value wp_prod_s(Value xs, const WSite *site) {
   WThread *t = thr_of(xs);
   if (t->len == 0)
     return w_earth(1);
   Value acc = thr_at(t, 0);
-  for (size_t i = 1; i < t->len; i++)
-    acc = wp_mul(acc, thr_at(t, i));
+  for (size_t i = 1; i < t->len; i++) {
+    Value x = thr_at(t, i);
+    acc = acc.tag == W_EARTH && x.tag == W_EARTH ? w_mul_es(acc, x, site) : wp_mul(acc, x);
+  }
   return acc;
 }
 
@@ -819,9 +1031,8 @@ Value wp_turn(Value n, Value xs) {
     return xs;
   size_t k = (size_t)w_around(n.earth, (int64_t)t->len);
   Value *out = (Value *)w_alloc(sizeof(Value) * t->len);
-  Value *elems = thr_boxed(t);
-  memcpy(out, elems + k, sizeof(Value) * (t->len - k));
-  memcpy(out + (t->len - k), elems, sizeof(Value) * k);
+  thr_read(t, k, t->len - k, out);
+  thr_read(t, 0, k, out + (t->len - k));
   return w_thread(out, t->len);
 }
 
@@ -839,17 +1050,94 @@ Value wp_weld(Value extra, Value xs) {
   if (xs.tag == W_AIR || extra.tag == W_AIR) {
     WAir *a = air_of(xs), *b = air_of(extra);
     size_t n = a->len + b->len;
-    char *out = (char *)w_alloc(n ? n : 1);
-    memcpy(out, a->bytes, a->len);
-    memcpy(out + a->len, b->bytes, b->len);
-    return w_air(out, n);
+    // Text grows the way a Thread does below: onto the tip of storage with
+    // room left, in place; otherwise a copy, with room for as much again when
+    // a little was added to a lot. A string built a character at a time used
+    // to copy itself once per character.
+    if ((a->obj.kind & W_AIR_ROOMY) && b->len > 0) {
+      WRoom *room = (WRoom *)(a->bytes - sizeof(WRoom));
+      if (room->used == a->len && room->cap - room->used >= b->len) {
+        memcpy((char *)a->bytes + a->len, b->bytes, b->len);
+        room->used = n;
+        Value out = w_air(a->bytes, n);
+        out.obj->kind |= W_AIR_ROOMY;
+        return out;
+      }
+    }
+    bool roomy = b->len > 0 && b->len * 4 <= a->len + 4;
+    size_t cap = roomy ? (n < 8 ? 16 : n * 2) : (n ? n : 1);
+    char *block = (char *)w_alloc((roomy ? sizeof(WRoom) : 0) + cap);
+    if (roomy) {
+      WRoom *room = (WRoom *)block;
+      room->cap = cap;
+      room->used = n;
+      block += sizeof(WRoom);
+    }
+    memcpy(block, a->bytes, a->len);
+    memcpy(block + a->len, b->bytes, b->len);
+    Value out = w_air(block, n);
+    if (roomy)
+      out.obj->kind |= W_AIR_ROOMY;
+    return out;
   }
   WThread *e = thr_of(extra), *x = thr_of(xs);
   size_t n = x->len + e->len;
-  Value *out = (Value *)w_alloc(sizeof(Value) * (n ? n : 1));
-  memcpy(out, thr_boxed(x), sizeof(Value) * x->len);
-  memcpy(out + x->len, thr_boxed(e), sizeof(Value) * e->len);
-  return w_thread(out, n);
+
+  // Onto the tip of storage with room left: the new elements go in after the
+  // old ones and the answer is a header over the same storage. `xs` is not
+  // changed — it names what it named — and nothing below `used` is ever
+  // written, so every Thread over this storage reads what it always read.
+  // See W_THR_ROOMY in weave.h.
+  if ((x->obj.kind & W_THR_ROOMY) && e->len > 0) {
+    WRoom *room = thr_room(x);
+    if (room->used == x->len && room->cap - room->used >= e->len) {
+      if (x->elems != NULL) {
+        thr_read(e, 0, e->len, x->elems + x->len);
+        room->used = n;
+        Value out = w_thread(x->elems, n);
+        out.obj->kind |= W_THR_ROOMY;
+        return out;
+      }
+      if (thr_all_tagged(e, thr_tag(x))) {
+        for (size_t i = 0; i < e->len; i++)
+          x->raw[x->len + i] = thr_at(e, i).earth;
+        room->used = n;
+        return w_thread_packed(x->raw, n, thr_tag(x) | W_THR_ROOMY);
+      }
+    }
+  }
+
+  // Otherwise a copy, as it always was. Earths stay as payloads — a list of
+  // numbers that grows is the one most worth keeping at eight bytes each — and
+  // a copy that had a little added to a lot is given room for as much again,
+  // because that is what the next call is going to ask for. Joining two long
+  // Threads is not that, and gets exactly what it needs.
+  bool packed = n > 0 && thr_all_tagged(x, W_EARTH) && thr_all_tagged(e, W_EARTH);
+  size_t each = packed ? sizeof(int64_t) : sizeof(Value);
+  bool roomy = e->len > 0 && e->len * 4 <= x->len + 4;
+  size_t cap = roomy ? (n < 4 ? 8 : n * 2) : (n ? n : 1);
+  char *block = (char *)w_alloc((roomy ? sizeof(WRoom) : 0) + each * cap);
+  if (roomy) {
+    WRoom *room = (WRoom *)block;
+    room->cap = cap;
+    room->used = n;
+    block += sizeof(WRoom);
+  }
+  if (packed) {
+    int64_t *raw = (int64_t *)block;
+    for (size_t i = 0; i < x->len; i++)
+      raw[i] = thr_at(x, i).earth;
+    for (size_t i = 0; i < e->len; i++)
+      raw[x->len + i] = thr_at(e, i).earth;
+    return w_thread_packed(raw, n, W_EARTH | (roomy ? W_THR_ROOMY : 0));
+  }
+  Value *out = (Value *)block;
+  thr_read(x, 0, x->len, out);
+  thr_read(e, 0, e->len, out + x->len);
+  Value v = w_thread(out, n);
+  if (roomy)
+    v.obj->kind |= W_THR_ROOMY;
+  return v;
 }
 
 // tuck puts an element in at a position and pluck takes one out, which are the
@@ -867,10 +1155,9 @@ Value wp_tuck(Value at, Value v, Value xs) {
     return xs;
   size_t k = (size_t)at.earth;
   Value *out = (Value *)w_alloc(sizeof(Value) * (x->len + 1));
-  Value *elems = thr_boxed(x);
-  memcpy(out, elems, sizeof(Value) * k);
+  thr_read(x, 0, k, out);
   out[k] = v;
-  memcpy(out + k + 1, elems + k, sizeof(Value) * (x->len - k));
+  thr_read(x, k, x->len - k, out + k + 1);
   return w_thread(out, x->len + 1);
 }
 
@@ -880,9 +1167,8 @@ Value wp_pluck(Value at, Value xs) {
     return xs;
   size_t k = (size_t)at.earth;
   Value *out = (Value *)w_alloc(sizeof(Value) * (x->len > 1 ? x->len - 1 : 1));
-  Value *elems = thr_boxed(x);
-  memcpy(out, elems, sizeof(Value) * k);
-  memcpy(out + k, elems + k + 1, sizeof(Value) * (x->len - k - 1));
+  thr_read(x, 0, k, out);
+  thr_read(x, k + 1, x->len - k - 1, out + k);
   return w_thread(out, x->len - 1);
 }
 
@@ -909,8 +1195,18 @@ Value wp_mend(Value at, Value v, Value xs) {
   WThread *x = thr_of(xs);
   if (at.earth < 0 || (size_t)at.earth >= x->len)
     return xs;
+  // A packed Thread given an element of the tag it already holds stays packed:
+  // this is the copy the first update of a loop makes, and unpacking it would
+  // have every later read and write of that loop touch twice the memory.
+  W_TALLY_COPIED((thr_is_packed(x) ? sizeof(int64_t) : sizeof(Value)) * x->len);
+  if (thr_is_packed(x) && v.tag == thr_tag(x)) {
+    int64_t *raw = (int64_t *)w_alloc(sizeof(int64_t) * x->len);
+    memcpy(raw, x->raw, sizeof(int64_t) * x->len);
+    raw[at.earth] = v.earth;
+    return w_thread_packed(raw, x->len, thr_tag(x));
+  }
   Value *out = (Value *)w_alloc(sizeof(Value) * (x->len ? x->len : 1));
-  memcpy(out, thr_boxed(x), sizeof(Value) * x->len);
+  thr_read(x, 0, x->len, out);
   out[at.earth] = v;
   return w_thread(out, x->len);
 }
@@ -927,7 +1223,10 @@ Value wp_mend(Value at, Value v, Value xs) {
 // an owned parameter; see the readOnly list in internal/codegen/inplace.go.
 // The copy this makes has a buffer of its own, so the invariant holds from
 // there on.
-Value wp_mend_owned(Value at, Value v, Value xs) {
+//
+// The write-through case is inline in weave.h, under the verb's own name; this
+// is the rest of it, and still answers every case on its own.
+Value w_mend_owned_slow(Value at, Value v, Value xs) {
   WThread *t = thr_of(xs);
   if (at.earth < 0 || (size_t)at.earth >= t->len)
     return xs;
@@ -949,8 +1248,9 @@ Value wp_wind(Value at, Value v, Value xs) {
   if (x->len == 0)
     return xs;
   size_t k = (size_t)w_around(at.earth, (int64_t)x->len);
+  W_TALLY_COPIED(sizeof(Value) * x->len);
   Value *out = (Value *)w_alloc(sizeof(Value) * x->len);
-  memcpy(out, thr_boxed(x), sizeof(Value) * x->len);
+  thr_read(x, 0, x->len, out);
   out[k] = v;
   return w_thread(out, x->len);
 }
@@ -994,7 +1294,7 @@ Value wp_strands(Value key, Value xs) {
     Value k = call1(key, thr_at(x, i));
     size_t start = i;
     i++;
-    while (i < x->len && w_equal(call1(key, thr_at(x, i)), k))
+    while (i < x->len && w_equal_quick(call1(key, thr_at(x, i)), k))
       i++;
     buf_push(&out, thr_window(x, start, i - start));
   }
@@ -1202,7 +1502,7 @@ Value wp_sort(Value xs) {
     return w_thread_packed(raw, n, W_EARTH);
   }
   Value *out = (Value *)w_alloc(sizeof(Value) * (n ? n : 1));
-  memcpy(out, thr_boxed(t), sizeof(Value) * n);
+  thr_read(t, 0, n, out);
   sort_in_place(out, n);
   return w_thread(out, n);
 }
@@ -1231,8 +1531,7 @@ Value wp_first(Value xs) {
     WAir *a = air_of(xs);
     return a->len ? w_held(w_fire(air_rune(a, 0))) : w_stilled();
   }
-  WThread *t = thr_of(xs);
-  return t->len ? w_held(thr_at(t, 0)) : w_stilled();
+  return w_first_t(xs);
 }
 
 Value wp_last(Value xs) {
@@ -1246,8 +1545,7 @@ Value wp_last(Value xs) {
       i--;
     return w_held(w_fire(air_rune(a, i)));
   }
-  WThread *t = thr_of(xs);
-  return t->len ? w_held(thr_at(t, t->len - 1)) : w_stilled();
+  return w_last_t(xs);
 }
 
 Value wp_unwind(Value xs) {
@@ -1255,6 +1553,11 @@ Value wp_unwind(Value xs) {
     // Runes, back to front: the bytes of a character stay in their own order.
     WAir *a = air_of(xs);
     char *out = (char *)w_alloc(a->len ? a->len : 1);
+    if (air_is_ascii(a)) {
+      for (size_t i = 0; i < a->len; i++)
+        out[i] = a->bytes[a->len - 1 - i];
+      return w_air(out, a->len);
+    }
     size_t at = a->len;
     size_t i = 0;
     while (i < a->len) {
@@ -1289,9 +1592,56 @@ Value wp_unravel(Value xss) {
   PBuf b = {0};
   // The total is known before a single element is read: one pass over the
   // inner headers, which is the cheapest thing in this function.
+  //
+  // The same pass says whether every inner Thread is packed Earths, and then
+  // the answer is too — the buffer would have stayed packed through every
+  // push — so each one is a memcpy of its payloads rather than a push apiece.
+  // An empty inner Thread says nothing either way: it has no elements to be
+  // anything, whatever its header holds.
   size_t total = 0;
-  for (size_t i = 0; i < outer->len; i++)
-    total += thr_of(thr_at(outer, i))->len;
+  bool earths = true;
+  for (size_t i = 0; i < outer->len; i++) {
+    WThread *inner = thr_of(thr_at(outer, i));
+    total += inner->len;
+    if (inner->len && !(thr_is_packed(inner) && thr_tag(inner) == W_EARTH))
+      earths = false;
+  }
+  if (earths && total) {
+    int64_t *raw = (int64_t *)w_alloc(sizeof(int64_t) * total);
+    size_t at = 0;
+    for (size_t i = 0; i < outer->len; i++) {
+      WThread *inner = thr_of(thr_at(outer, i));
+      if (inner->len)
+        memcpy(raw + at, inner->raw, sizeof(int64_t) * inner->len);
+      at += inner->len;
+    }
+    return w_thread_packed(raw, total, W_EARTH);
+  }
+  // And when the very first element is not an Earth the buffer would have
+  // widened at once and stayed wide, so the answer is the plain array of
+  // Values, and an ordinary inner Thread is a memcpy of its own.
+  Value first = w_earth(0);
+  for (size_t i = 0; i < outer->len; i++) {
+    WThread *inner = thr_of(thr_at(outer, i));
+    if (inner->len) {
+      first = thr_at(inner, 0);
+      break;
+    }
+  }
+  if (first.tag != W_EARTH) {
+    Value *out = (Value *)w_alloc(sizeof(Value) * total);
+    size_t at = 0;
+    for (size_t i = 0; i < outer->len; i++) {
+      WThread *inner = thr_of(thr_at(outer, i));
+      if (!thr_is_packed(inner))
+        memcpy(out + at, inner->elems, sizeof(Value) * inner->len);
+      else
+        for (size_t j = 0; j < inner->len; j++)
+          out[at + j] = thr_at(inner, j);
+      at += inner->len;
+    }
+    return w_thread(out, total);
+  }
   pbuf_reserve(&b, total);
   for (size_t i = 0; i < outer->len; i++) {
     WThread *inner = thr_of(thr_at(outer, i));
@@ -1820,12 +2170,7 @@ Value w_pattern_cell(Value g, int64_t r, int64_t c) {
   return p->cells[(size_t)r * p->cols + (size_t)c];
 }
 
-Value wp_cell(Value g, Value k) {
-  WPattern *p = pat_of(g);
-  if (!in_bounds(p, k))
-    return w_stilled();
-  return w_held(p->cells[(size_t)k.knot.row * p->cols + (size_t)k.knot.col]);
-}
+Value wp_cell(Value g, Value k) { return w_cell_p(g, k); }
 
 // w_own_copy makes a private copy of a collection and marks it owned, so that a
 // loop whose turns are released does its copying before the mark rather than on
@@ -1837,6 +2182,7 @@ Value wp_cell(Value g, Value k) {
 Value w_own_copy(Value v) {
   if (v.tag == W_THREAD) {
     WThread *t = thr_of(v);
+    W_TALLY_COPIED((t->elems == NULL ? sizeof(int64_t) : sizeof(Value)) * t->len);
     Value out;
     if (t->elems == NULL) {
       // Packed, and it stays packed: unpacking here would double what the
@@ -1855,6 +2201,7 @@ Value w_own_copy(Value v) {
   if (v.tag == W_PATTERN) {
     WPattern *p = pat_of(v);
     size_t n = p->rows * p->cols;
+    W_TALLY_COPIED(sizeof(Value) * n);
     Value *cells = (Value *)w_alloc(sizeof(Value) * (n ? n : 1));
     memcpy(cells, p->cells, sizeof(Value) * n);
     WPattern *q = (WPattern *)w_alloc(sizeof(WPattern));
@@ -1876,6 +2223,7 @@ Value wp_place(Value g, Value k, Value cell) {
   if (!in_bounds(p, k))
     return g;
   size_t n = p->rows * p->cols;
+  W_TALLY_COPIED(sizeof(Value) * n);
   Value *cells = (Value *)w_alloc(sizeof(Value) * (n ? n : 1));
   memcpy(cells, p->cells, sizeof(Value) * n);
   cells[(size_t)k.knot.row * p->cols + (size_t)k.knot.col] = cell;
@@ -1900,7 +2248,10 @@ Value wp_place(Value g, Value k, Value cell) {
 // update in a loop copies and marks the copy as owned; every later update in
 // that loop writes through. That turns a loop of updates from quadratic into
 // linear without the compiler having to reason about the caller.
-Value wp_place_owned(Value g, Value k, Value cell) {
+//
+// As with wp_mend_owned, the write-through case is inline in weave.h and this
+// is the rest.
+Value w_place_owned_slow(Value g, Value k, Value cell) {
   WPattern *p = pat_of(g);
   if (!in_bounds(p, k))
     return g;
@@ -1990,7 +2341,7 @@ Value wp_sited(Value g, Value v) {
   WPattern *p = pat_of(g);
   size_t n = p->rows * p->cols;
   for (size_t i = 0; i < n; i++)
-    if (w_equal(p->cells[i], v))
+    if (w_equal_quick(p->cells[i], v))
       return w_held(w_knot_make((int64_t)(i / p->cols), (int64_t)(i % p->cols)));
   return w_stilled();
 }
@@ -2000,7 +2351,7 @@ Value wp_sites(Value g, Value v) {
   size_t n = p->rows * p->cols;
   Buf b = {0};
   for (size_t i = 0; i < n; i++)
-    if (w_equal(p->cells[i], v))
+    if (w_equal_quick(p->cells[i], v))
       buf_push(&b, w_knot_make((int64_t)(i / p->cols), (int64_t)(i % p->cols)));
   return buf_thread(&b);
 }
@@ -2032,9 +2383,9 @@ Value wp_nb8(Value g, Value k) { return neighbors_of(g, k, true); }
 Value wp_rows(Value g) { return w_earth((int64_t)pat_of(g)->rows); }
 Value wp_cols(Value g) { return w_earth((int64_t)pat_of(g)->cols); }
 
-Value wp_knot(Value r, Value c) { return w_knot_make(r.earth, c.earth); }
-Value wp_row(Value k) { return w_earth(k.knot.row); }
-Value wp_col(Value k) { return w_earth(k.knot.col); }
+Value wp_knot(Value r, Value c) { return w_knot_e(r, c); }
+Value wp_row(Value k) { return w_row_k(k); }
+Value wp_col(Value k) { return w_col_k(k); }
 
 // -------------------------------------------------------------- collections
 
@@ -2066,13 +2417,22 @@ Value wp_items(Value web) { return w_web_pairs(web); }
 
 // merge prefers the second Web where both hold a key, so `merge old new`
 // reads as an update.
+//
+// It starts from `a` itself rather than from an empty Web, so that what comes
+// out shares everything `b` did not touch — and `a` is the caller's. The
+// in-place insert below writes through whatever is marked owned, and a Web its
+// loop owns arrives here marked: `len (merge w extra)` in a helper put
+// `extra`'s keys into the loop's own map. So the mark comes off for the length
+// of the call, which makes the first insert the copy, and goes back after —
+// unless nothing was inserted and what leaves *is* `a`. See w_lend.
 Value wp_merge(Value a, Value b) {
   Value ps = w_web_pairs(b);
   WThread *t = thr_of(ps);
+  WObj *lent = w_lend(a);
   Value out = a;
   for (size_t i = 0; i < t->len; i++)
     out = w_web_put_owned(out, w_twine_at(thr_at(t, i), 0), w_twine_at(thr_at(t, i), 1));
-  return sealed(out);
+  return w_unlend(lent, sealed(out));
 }
 
 Value wp_freq(Value xs) {
@@ -2224,6 +2584,7 @@ Value wp_link(Value nodes) {
 
 // A copy sharing everything that cannot change.
 static WLink *link_copy(WLink *from) {
+  W_TALLY_COPIED(2 * sizeof(int32_t) * from->len);
   WLink *l = (WLink *)w_alloc(sizeof(WLink));
   *l = *from;
   l->obj.rc = W_OWNED;
@@ -2342,30 +2703,108 @@ Value wp_taveren(Value xs) {
 // connected area, a flood fill — and every program that wanted it wrote the
 // same hand-rolled frontier and seen-set. Breadth first, so a Thread is enough
 // for the frontier and nothing needs a priority queue.
-Value wp_reach(Value step, Value start) {
-  Value seen = w_circle_empty();
-  seen.obj->rc = W_OWNED;
-  seen = w_web_put_owned(seen, start, W_LIGHT);
-
-  Buf frontier = {0};
-  buf_push(&frontier, start);
-  while (frontier.len > 0) {
-    Buf next = {0};
-    for (size_t i = 0; i < frontier.len; i++) {
-      Value out = w_call(step, &frontier.items[i], 1);
-      size_t n = w_thread_len(out);
-      for (size_t j = 0; j < n; j++) {
-        Value node = w_thread_at(out, j);
-        if (w_web_has(seen, node))
-          continue;
-        seen = w_web_put_owned(seen, node, W_LIGHT);
-        buf_push(&next, node);
-      }
+static Value reach(Value step, Value start, bool region) {
+  WStep calls;
+  w_step_init(&calls, region);
+  // The table is the queue as well: its entries are in the order they were
+  // met, which is breadth first, and every one past `head` is still to be
+  // stepped from. It is malloc'd, so a node new to it is copied out of the
+  // step's region and written in while that region is open. See WSeen.
+  WSeen seen = {0};
+  w_seen_add(&seen, start, w_hash(start));
+  for (size_t head = 0; head < seen.len; head++) {
+    Value here = seen.e[head].key; // a copy: an add below may move the array
+    WMark m = w_step_open(&calls);
+    Value out = w_call(step, &here, 1);
+    w_step_called(&calls, m);
+    size_t n = w_thread_len(out);
+    for (size_t j = 0; j < n; j++) {
+      Value node = w_thread_at(out, j);
+      uint64_t h = w_hash(node);
+      if (w_seen_find(&seen, node, h) == W_SEEN_NONE)
+        w_seen_add(&seen, w_step_keep(&calls, node), h);
     }
-    frontier = next;
+    w_step_close(&calls, m);
   }
-  return w_disown(seen);
+  // Written in the order the nodes were met, as it was when the Circle was
+  // the seen-set.
+  // The answer holds no node the search staged: see w_step_settle.
+  w_step_settle(&calls);
+  Value circle = w_circle_empty();
+  circle.obj->rc = W_OWNED;
+  for (size_t k = 0; k < seen.len; k++)
+    circle = w_web_put_owned_hashed(circle, w_step_out(&calls, seen.e[k].key), seen.e[k].hash,
+                                    W_LIGHT);
+  w_step_end(&calls);
+  w_seen_free(&seen);
+  return w_disown(circle);
 }
+Value wp_reach(Value step, Value start) { return reach(step, start, false); }
+Value wp_reach_r(Value step, Value start) { return reach(step, start, true); }
+
+// spread is the breadth-first search a grid puzzle asks for, done on the grid
+// itself: how many orthogonal steps every cell is from start, where a step
+// from one cell to the next is allowed when `walk` says so of their two
+// values. A cell it never reaches holds -1.
+//
+// `reach` can say the same over knots, but it has to hash each knot, ask a
+// function for the list of neighbours and build that list, and answer a
+// Circle; here the frontier is an array of cell indexes, each cell is met at
+// most once, and the only call per road is the one the program wrote.
+static Value spread(Value walk, Value g, Value start, bool region) {
+  WPattern *p = (WPattern *)g.obj;
+  size_t rows = p->rows, cols = p->cols, n = rows * cols;
+  Value *out = (Value *)w_alloc(sizeof(Value) * (n ? n : 1));
+  for (size_t i = 0; i < n; i++)
+    out[i] = w_earth(-1);
+  int64_t r0 = start.knot.row, c0 = start.knot.col;
+  if (r0 >= 0 && c0 >= 0 && (size_t)r0 < rows && (size_t)c0 < cols) {
+    // Every cell goes on the queue once, so an array of them all is the
+    // queue: it is malloc'd, since a step call's region may be opened and
+    // let go while it is being read.
+    size_t *queue = (size_t *)malloc(sizeof(size_t) * n);
+    if (!queue)
+      w_fail("out of memory in spread");
+    size_t head = 0, tail = 0;
+    size_t first = (size_t)r0 * cols + (size_t)c0;
+    out[first] = w_earth(0);
+    queue[tail++] = first;
+    while (head < tail) {
+      size_t at = queue[head++];
+      size_t r = at / cols, c = at % cols;
+      int64_t d = out[at].earth + 1;
+      size_t next[4];
+      int k = 0;
+      if (r > 0)
+        next[k++] = at - cols;
+      if (r + 1 < rows)
+        next[k++] = at + cols;
+      if (c > 0)
+        next[k++] = at - 1;
+      if (c + 1 < cols)
+        next[k++] = at + 1;
+      WMark m = w_mark();
+      for (int i = 0; i < k; i++) {
+        size_t to = next[i];
+        if (out[to].earth >= 0)
+          continue;
+        Value args[2] = {p->cells[at], p->cells[to]};
+        if (w_call(walk, args, 2).spirit) {
+          out[to] = w_earth(d);
+          queue[tail++] = to;
+        }
+      }
+      // The answers are Spirits, which point at nothing, so when the
+      // compiler has proved walk stores nothing global, all it built goes.
+      if (region)
+        w_release(m);
+    }
+    free(queue);
+  }
+  return pattern_of(rows, cols, out);
+}
+Value wp_spread(Value walk, Value g, Value start) { return spread(walk, g, start, false); }
+Value wp_spread_r(Value walk, Value g, Value start) { return spread(walk, g, start, true); }
 
 // The cheapest path from start to any node the test `done` accepts, found by
 // A* when there is a guess and by Dijkstra when there is not. `waygate` and
@@ -2386,78 +2825,115 @@ Value wp_reach(Value step, Value start) {
 // edges cost different amounts answered a path that was not the cheapest: from
 // 0, a road straight to 9 costing 10 and one through 1 costing 2 answered the
 // straight road.
-static Value path_search(Value step, const Value *guess, Value start, Value done,
-                         int64_t *total) {
-  // The cheapest way known to each node, and which node that way came from.
-  Value best = w_web_empty();
-  best.obj->rc = W_OWNED;
-  Value from = w_web_empty();
-  from.obj->rc = W_OWNED;
-  Value settled = w_circle_empty();
-  settled.obj->rc = W_OWNED;
+// A road a search has decided to take, held between the step's release and
+// the writes that record it: the state's entry in the table if it has one
+// already, or else the state itself, copied out of the step's region.
+typedef struct {
+  Value node;
+  int64_t cost;
+  uint64_t hash;
+  size_t at;
+} Road;
 
-  // Entries are (guessed total, cost so far, node), so the queue's own ordering
-  // pops the most promising one and the cost rides along with it.
-  Value opening[3] = {guess ? w_call(*guess, &start, 1) : w_earth(0), w_earth(0), start};
-  Value frontier = w_taveren_push(w_taveren_empty(), w_twine_copy(opening, 3));
+static Value path_search(Value step, const Value *guess, Value start, Value done,
+                         int64_t *total, bool region) {
+  WStep calls;
+  w_step_init(&calls, region);
+  Road *roads = NULL;
+  size_t roads_cap = 0;
+  // Every state met, with the cheapest way known to it, which state that way
+  // came from, and whether it is settled. See WSeen.
+  WSeen seen = {0};
+  size_t from_start = w_seen_add(&seen, start, w_hash(start));
+
+  // Entries are ordered by the guessed total, so the most promising pops
+  // first, and the cost so far rides along with it.
+  WPQ frontier = {0};
+  w_pq_push(&frontier, guess ? w_step_scalar(&calls, *guess, start).earth : 0, 0, from_start);
 
   bool found = false;
-  Value goal = start;
-  while (!found) {
-    Value taken = w_taveren_pop(frontier);
-    if (!w_is_held(taken))
-      break;
-    Value pair = w_hold_inner(taken);
-    Value entry = w_twine_at(pair, 0);
-    frontier = w_twine_at(pair, 1);
-
-    int64_t cost = w_twine_at(entry, 1).earth;
-    Value node = w_twine_at(entry, 2);
-    if (w_web_has(settled, node))
+  size_t goal = from_start;
+  WPQItem top;
+  while (!found && w_pq_pop(&frontier, &top)) {
+    int64_t cost = top.cost;
+    size_t here = top.at;
+    if (seen.e[here].settled)
       continue;
-    settled = w_web_put_owned(settled, node, W_LIGHT);
-    if (w_call(done, &node, 1).spirit) {
+    seen.e[here].settled = true;
+    Value node = seen.e[here].key;
+    if (w_step_scalar(&calls, done, node).spirit) {
       found = true;
-      goal = node;
+      goal = here;
       *total = cost;
       break;
     }
 
+    // Which roads are worth taking is decided while the step's storage is
+    // still there, and only the states new to the table are kept; the rest
+    // of the bookkeeping comes after the release, since it calls the guess.
+    // See WStep.
+    WMark m = w_step_open(&calls);
     Value out = w_call(step, &node, 1);
+    w_step_called(&calls, m);
     size_t n = w_thread_len(out);
+    size_t kept = 0;
     for (size_t i = 0; i < n; i++) {
       Value edge = w_thread_at(out, i);
       Value next = w_twine_at(edge, 1);
-      if (w_web_has(settled, next))
-        continue;
+      uint64_t h = w_hash(next);
+      size_t at = w_seen_find(&seen, next, h);
       int64_t ahead = cost + w_twine_at(edge, 0).earth;
       // A node can be reached again more cheaply before it is settled, so the
-      // way kept to it is the cheapest one seen, not the first.
-      Value seen;
-      if (w_web_find(best, next, &seen) && seen.earth <= ahead)
+      // way kept to it is the cheapest one seen, not the first. Only the start
+      // is in the table without a cost, and it is settled before any road.
+      if (at != W_SEEN_NONE && (seen.e[at].settled || seen.e[at].best <= ahead))
         continue;
-      best = w_web_put_owned(best, next, w_earth(ahead));
-      from = w_web_put_owned(from, next, node);
-      int64_t guessed = guess ? w_call(*guess, &next, 1).earth : 0;
-      Value onward[3] = {w_earth(ahead + guessed), w_earth(ahead), next};
-      frontier = w_taveren_push(frontier, w_twine_copy(onward, 3));
+      if (kept == roads_cap) {
+        roads_cap = roads_cap ? roads_cap * 2 : 16;
+        roads = (Road *)realloc(roads, sizeof(Road) * roads_cap);
+        if (!roads)
+          w_fail("out of memory in a search");
+      }
+      Value keep = at == W_SEEN_NONE ? w_step_keep(&calls, next) : seen.e[at].key;
+      roads[kept++] = (Road){keep, ahead, h, at};
+    }
+    w_step_close(&calls, m);
+    for (size_t i = 0; i < kept; i++) {
+      int64_t ahead = roads[i].cost;
+      size_t at = roads[i].at;
+      // Two roads to one state in the same step: only the cheaper stands. A
+      // state new before this step may have been added by an earlier road.
+      if (at == W_SEEN_NONE)
+        at = w_seen_find(&seen, roads[i].node, roads[i].hash);
+      if (at == W_SEEN_NONE)
+        at = w_seen_add(&seen, roads[i].node, roads[i].hash);
+      else if (seen.e[at].best <= ahead)
+        continue;
+      seen.e[at].best = ahead;
+      seen.e[at].from = here;
+      int64_t guessed = guess ? w_step_scalar(&calls, *guess, seen.e[at].key).earth : 0;
+      w_pq_push(&frontier, ahead + guessed, ahead, at);
     }
   }
-  if (!found)
+  free(roads);
+  w_pq_free(&frontier);
+  // The path holds no state the search staged: see w_step_settle.
+  w_step_settle(&calls);
+  if (!found) {
+    w_step_end(&calls);
+    w_seen_free(&seen);
     return w_stilled();
+  }
 
   // Walk the predecessors back, then turn the path the right way round.
   Buf back = {0};
-  Value at = goal;
-  for (;;) {
-    buf_push(&back, at);
-    if (w_equal(at, start))
+  for (size_t at = goal;; at = seen.e[at].from) {
+    buf_push(&back, w_step_out(&calls, seen.e[at].key));
+    if (at == from_start)
       break;
-    Value prev = w_web_get(from, at);
-    if (!w_is_held(prev))
-      return w_stilled();
-    at = w_hold_inner(prev);
   }
+  w_step_end(&calls);
+  w_seen_free(&seen);
   Buf path = {0};
   for (size_t i = back.len; i > 0; i--)
     buf_push(&path, back.items[i - 1]);
@@ -2467,25 +2943,78 @@ static Value path_search(Value step, const Value *guess, Value start, Value done
 // waygate is the cheapest path when the path matters rather than the cost.
 Value wp_waygate(Value step, Value start, Value done) {
   int64_t total = 0;
-  return path_search(step, NULL, start, done, &total);
+  return path_search(step, NULL, start, done, &total, false);
+}
+
+// The forms the compiler calls when it has proved the functions handed in
+// store nothing global, so each call to them can be a region. See WStep.
+Value wp_waygate_r(Value step, Value start, Value done) {
+  int64_t total = 0;
+  return path_search(step, NULL, start, done, &total, true);
 }
 
 // foretell is the same search told which way the goal is, and it answers the
 // cost as well as the path, because a guided search has the cost in its hand
 // when it arrives and working it out again from the path means asking the step
 // function for every edge a second time.
-Value wp_foretell(Value step, Value guess, Value start, Value done) {
+static Value foretell(Value step, Value guess, Value start, Value done, bool region) {
   int64_t total = 0;
-  Value path = path_search(step, &guess, start, done, &total);
+  Value path = path_search(step, &guess, start, done, &total, region);
   if (!w_is_held(path))
     return path;
   Value answer[2] = {w_earth(total), w_hold_inner(path)};
   return w_held(w_twine_copy(answer, 2));
 }
+Value wp_foretell(Value step, Value guess, Value start, Value done) {
+  return foretell(step, guess, start, done, false);
+}
+Value wp_foretell_r(Value step, Value guess, Value start, Value done) {
+  return foretell(step, guess, start, done, true);
+}
 
 // unsnarl orders nodes so that every edge points forwards, or answers Stilled
 // when a cycle makes that impossible. Kahn's algorithm, with the in-degrees
 // counted from the step function.
+//
+// When several nodes are ready at once, the smallest goes first. That makes the
+// answer one particular order — the least one, which with letters for names is
+// the alphabetical one — rather than whichever the input listed first, and it is
+// exactly what "if more than one step is ready, choose the first alphabetically"
+// asks for (Advent of Code 2018 day 7).
+static void ready_push(Buf *h, Value v) {
+  buf_push(h, v);
+  size_t i = h->len - 1;
+  while (i > 0) {
+    size_t up = (i - 1) / 2;
+    if (w_compare(h->items[i], h->items[up]) >= 0)
+      break;
+    Value t = h->items[i];
+    h->items[i] = h->items[up];
+    h->items[up] = t;
+    i = up;
+  }
+}
+
+static Value ready_pop(Buf *h) {
+  Value top = h->items[0];
+  h->items[0] = h->items[--h->len];
+  size_t i = 0;
+  for (;;) {
+    size_t l = 2 * i + 1, r = l + 1, m = i;
+    if (l < h->len && w_compare(h->items[l], h->items[m]) < 0)
+      m = l;
+    if (r < h->len && w_compare(h->items[r], h->items[m]) < 0)
+      m = r;
+    if (m == i)
+      break;
+    Value t = h->items[i];
+    h->items[i] = h->items[m];
+    h->items[m] = t;
+    i = m;
+  }
+  return top;
+}
+
 Value wp_unsnarl(Value step, Value nodes) {
   WThread *t = thr_of(nodes);
 
@@ -2506,17 +3035,22 @@ Value wp_unsnarl(Value step, Value nodes) {
     }
   }
 
+  // A node listed twice is still one node, and is made ready once.
+  Value queued = w_web_empty();
+  queued.obj->rc = W_OWNED;
   Buf ready = {0};
   for (size_t i = 0; i < t->len; i++) {
-    Value have = w_web_get(degree, thr_at(t, i));
-    if (w_is_held(have) && w_hold_inner(have).earth == 0)
-      buf_push(&ready, thr_at(t, i));
+    Value node = thr_at(t, i);
+    Value have = w_web_get(degree, node);
+    if (w_is_held(have) && w_hold_inner(have).earth == 0 && !w_web_has(queued, node)) {
+      queued = w_web_put_owned(queued, node, W_LIGHT);
+      ready_push(&ready, node);
+    }
   }
 
   Buf order = {0};
-  size_t head = 0;
-  while (head < ready.len) {
-    Value node = ready.items[head++];
+  while (ready.len > 0) {
+    Value node = ready_pop(&ready);
     buf_push(&order, node);
     Value out = w_call(step, &node, 1);
     size_t n = w_thread_len(out);
@@ -2528,7 +3062,7 @@ Value wp_unsnarl(Value step, Value nodes) {
       int64_t d = w_hold_inner(have).earth - 1;
       degree = w_web_put_owned(degree, to, w_earth(d));
       if (d == 0)
-        buf_push(&ready, to);
+        ready_push(&ready, to);
     }
   }
   if (order.len != w_web_size(degree))
@@ -2548,37 +3082,66 @@ Value wp_unsnarl(Value step, Value nodes) {
 // Whatever the step function reaches is part of the group whether or not the
 // Thread mentions it. That is what makes the grid case work: the nodes are the
 // cells worth starting from, and the edges say what belongs with them.
-Value wp_clumps(Value step, Value nodes) {
+static Value clumps(Value step, Value nodes, bool region) {
+  WStep calls;
+  w_step_init(&calls, region);
   WThread *t = thr_of(nodes);
-  Value seen = w_circle_empty();
-  seen.obj->rc = W_OWNED;
+  // Every node met so far, in the order it was met. See WSeen.
+  WSeen seen = {0};
 
-  Buf out = {0};
+  // Where each group begins in the table. The groups are built once the search
+  // is over, since what goes into them has to come out of its staging first.
+  size_t *starts = NULL, nstarts = 0, startscap = 0;
   for (size_t i = 0; i < t->len; i++) {
-    if (w_web_has(seen, thr_at(t, i)))
+    Value seed = thr_at(t, i);
+    uint64_t hs = w_hash(seed);
+    if (w_seen_find(&seen, seed, hs) != W_SEEN_NONE)
       continue;
-    seen = w_web_put_owned(seen, thr_at(t, i), W_LIGHT);
 
-    // Breadth first from this seed, the group doubling as the frontier: every
-    // entry past `head` is still to be stepped from.
-    Buf group = {0};
-    buf_push(&group, thr_at(t, i));
-    for (size_t head = 0; head < group.len; head++) {
-      Value here = group.items[head]; // a copy: the push below may move the array
+    // Breadth first from this seed. Nothing else is added while it runs, so
+    // the group is the entries from the seed's on, and every one past `head`
+    // is still to be stepped from.
+    size_t first = w_seen_add(&seen, seed, hs);
+    for (size_t head = first; head < seen.len; head++) {
+      Value here = seen.e[head].key; // a copy: an add below may move the array
+      WMark m = w_step_open(&calls);
       Value step_out = w_call(step, &here, 1);
+      w_step_called(&calls, m);
       size_t n = w_thread_len(step_out);
       for (size_t j = 0; j < n; j++) {
         Value node = w_thread_at(step_out, j);
-        if (w_web_has(seen, node))
-          continue;
-        seen = w_web_put_owned(seen, node, W_LIGHT);
-        buf_push(&group, node);
+        uint64_t h = w_hash(node);
+        if (w_seen_find(&seen, node, h) == W_SEEN_NONE)
+          w_seen_add(&seen, w_step_keep(&calls, node), h);
       }
+      w_step_close(&calls, m);
     }
+    if (nstarts == startscap) {
+      startscap = startscap ? startscap * 2 : 16;
+      starts = (size_t *)realloc(starts, sizeof(size_t) * startscap);
+      if (!starts)
+        w_fail("out of memory in a search");
+    }
+    starts[nstarts++] = first;
+  }
+
+  // The groups hold no node the search staged: see w_step_settle.
+  w_step_settle(&calls);
+  Buf out = {0};
+  for (size_t g = 0; g < nstarts; g++) {
+    size_t end = g + 1 < nstarts ? starts[g + 1] : seen.len;
+    Buf group = {0};
+    for (size_t k = starts[g]; k < end; k++)
+      buf_push(&group, w_step_out(&calls, seen.e[k].key));
     buf_push(&out, buf_thread(&group));
   }
+  w_step_end(&calls);
+  free(starts);
+  w_seen_free(&seen);
   return buf_thread(&out);
 }
+Value wp_clumps(Value step, Value nodes) { return clumps(step, nodes, false); }
+Value wp_clumps_r(Value step, Value nodes) { return clumps(step, nodes, true); }
 
 // settle applies until nothing changes, and answers what nothing changed.
 //
@@ -2598,6 +3161,99 @@ Value wp_settle(Value f, Value x) {
     x = next;
   }
 }
+
+// leap is f applied n times, for an n no program could count up to: the state
+// after a billion spins of a platform, a billion dances, a billion rounds of
+// rock falling. Each new state is kept with the step it was reached at, and the
+// first state seen twice says the rest is a cycle — of the length between its
+// two sightings, starting where it was first seen — so the state at step n is
+// the one that many steps into the cycle.
+//
+// Doing that by hand is `flow`, then `dupe`, then the cycle's start and length,
+// then an `nth` on the right index, and the off-by-one in that last line is
+// the bug every year has. A step that never repeats just runs n times.
+//
+// With `region`, each call of f runs in a region of its own and only the state
+// it answers is kept, copied out of it: the searches' arrangement, and for the
+// same reason — every state has to be remembered, and nothing else does. See
+// WStep.
+static Value leap(Value n, Value f, Value x, bool region) {
+  if (n.earth <= 0)
+    return x;
+  WStep calls;
+  w_step_init(&calls, region);
+  // The table's entries are in the order they were added, so entry i is the
+  // state after i steps until the first repeat.
+  WSeen seen = {0};
+  w_seen_add(&seen, x, w_hash(x));
+  size_t answer = W_SEEN_NONE;
+  for (size_t i = 0; answer == W_SEEN_NONE; i++) {
+    if ((int64_t)i == n.earth) {
+      answer = i;
+      break;
+    }
+    Value here = seen.e[i].key; // a copy: the add below may move the array
+    WMark m = w_step_open(&calls);
+    Value next = w_call(f, &here, 1);
+    w_step_called(&calls, m);
+    uint64_t h = w_hash(next);
+    size_t before = w_seen_find(&seen, next, h);
+    if (before != W_SEEN_NONE) {
+      // Step i+1 is step `before` again: a cycle of that length from there.
+      int64_t length = (int64_t)(i + 1 - before);
+      answer = before + (size_t)((n.earth - (int64_t)before) % length);
+    } else {
+      w_seen_add(&seen, w_step_keep(&calls, next), h);
+    }
+    w_step_close(&calls, m);
+  }
+  w_step_settle(&calls);
+  Value out = w_step_out(&calls, seen.e[answer].key);
+  w_step_end(&calls);
+  w_seen_free(&seen);
+  return out;
+}
+Value wp_leap(Value n, Value f, Value x) { return leap(n, f, x, false); }
+Value wp_leap_r(Value n, Value f, Value x) { return leap(n, f, x, true); }
+
+// churn steps a state until the step says stop: `Woven next` to go on,
+// `Gentled answer` to finish with that answer. It is `gentle` with no Thread
+// to walk, and the shape of every interpreter and every run-until-blocked
+// puzzle: the state is the machine, and what it answers is whatever the
+// program wanted to know when it stopped.
+//
+// With `region` it carries the state the way a loop the compiler can see
+// through does (see loopReleasable in regions.go): the turns share one region,
+// and when that has grown enough the state is copied out of it and the region
+// handed back. The answer leaves through w_evac_leave, since it may point into
+// the staging blocks the state was last copied to.
+static Value churn(Value step, Value x, bool region) {
+  if (!region) {
+    for (;;) {
+      Value r = w_call(step, &x, 1);
+      if (w_data_index(r) != 0)
+        return w_data_field(r, 0);
+      x = w_data_field(r, 0);
+    }
+  }
+  WMark m = w_mark();
+  WEvac e;
+  w_evac_init(&e);
+  for (;;) {
+    Value r = w_call(step, &x, 1);
+    if (w_data_index(r) != 0)
+      return w_evac_leave(&e, m, w_data_field(r, 0));
+    x = w_data_field(r, 0);
+    if (w_evac_due(&e)) {
+      w_evac_begin(&e, m);
+      x = w_evac(&e, x);
+      w_release(m);
+      w_evac_end(&e);
+    }
+  }
+}
+Value wp_churn(Value step, Value x) { return churn(step, x, false); }
+Value wp_churn_r(Value step, Value x) { return churn(step, x, true); }
 
 Value wp_push(Value heap, Value v) { return w_taveren_push(heap, v); }
 Value wp_pop(Value heap) { return w_taveren_pop(heap); }
@@ -2750,11 +3406,39 @@ Value wp_earths(Value text) {
 // separator for one idea — and `air` on its own renders a Thread of Fires as
 // `['a' 'b']`, so the round trip needed the join to undo the rendering. This
 // puts the characters back exactly as they came out.
+//
+// The length is worked out first, so the text is allocated at its size. It
+// used to take four bytes a rune, the widest one encodes to, and keep all four
+// for the life of the text: three quarters of every spelled line was slack,
+// which on Advent of Code 2023 day 14 — a hundred columns spelled four times a
+// spin — was most of its memory. When every rune is a byte, as nearly all
+// input is, the bytes are the runes and the loop is a copy.
 Value wp_spell(Value xs) {
   WThread *t = thr_of(xs);
-  // Four bytes is the widest a rune encodes to, so this never has to grow.
-  size_t cap = t->len * 4;
-  char *out = (char *)w_alloc(cap ? cap : 1);
+  if (thr_is_packed(t) && thr_tag(t) == W_FIRE) {
+    // Packed Fires: the payloads are the runes, so the ASCII case reads them
+    // straight off with no Value rebuilt per element.
+    char *out = (char *)w_alloc(t->len ? t->len : 1);
+    uint64_t wide = 0;
+    for (size_t i = 0; i < t->len; i++) {
+      wide |= (uint64_t)t->raw[i];
+      out[i] = (char)t->raw[i];
+    }
+    if (wide < 0x80)
+      return w_air(out, t->len);
+    w_free(out, t->len ? t->len : 1);
+  }
+  size_t size = 0;
+  for (size_t i = 0; i < t->len; i++) {
+    uint32_t r = thr_at(t, i).fire;
+    size += r < 0x80 ? 1 : r < 0x800 ? 2 : r < 0x10000 ? 3 : 4;
+  }
+  char *out = (char *)w_alloc(size ? size : 1);
+  if (size == t->len) {
+    for (size_t i = 0; i < t->len; i++)
+      out[i] = (char)thr_at(t, i).fire;
+    return w_air(out, size);
+  }
   size_t n = 0;
   for (size_t i = 0; i < t->len; i++) {
     uint32_t r = thr_at(t, i).fire;
@@ -2877,6 +3561,67 @@ Value wp_cleave(Value p, Value xs) {
   return buf_thread(&out);
 }
 
+// pivot_rows is pivot when every element is an Earth or none is, which is
+// every Thread of Threads a typed program builds. Then every column ends in the
+// same layout — packed when they are Earths, Values when they are not, exactly
+// as a PBuf fed them would end — so all of them can be allocated up front at
+// their final size and filled a row at a time: the rows are read in the order
+// they are stored, rather than once per column.
+//
+// A column's length is the number of rows long enough to reach it. `reach`
+// counts the rows of each length and then turns that into how many reach at
+// least so far; when every row is the full width, each column is as long as
+// there are rows and the row number is where each element goes.
+// pack is the tag every column shares and packs with, or 0 for columns of
+// ordinary Values.
+static Value pivot_rows(WThread *outer, size_t cols, uint32_t pack, bool ragged) {
+  size_t rows = outer->len;
+  Value *out = (Value *)w_alloc(sizeof(Value) * cols);
+  size_t *reach = (size_t *)w_alloc(sizeof(size_t) * (cols + 1));
+  void **dst = (void **)w_alloc(sizeof(void *) * cols);
+  memset(reach, 0, sizeof(size_t) * (cols + 1));
+  for (size_t r = 0; r < rows; r++)
+    reach[thr_of(thr_at(outer, r))->len]++;
+  for (size_t c = cols, run = 0; c >= 1; c--) {
+    run += reach[c];
+    reach[c] = run; // rows at least c long, which column c - 1 holds
+  }
+  for (size_t c = 0; c < cols; c++) {
+    size_t len = reach[c + 1];
+    if (pack) {
+      int64_t *raw = (int64_t *)w_alloc(sizeof(int64_t) * len);
+      out[c] = w_thread_packed(raw, len, pack);
+      dst[c] = raw;
+    } else {
+      Value *items = (Value *)w_alloc(sizeof(Value) * len);
+      out[c] = w_thread(items, len);
+      dst[c] = items;
+    }
+  }
+  // From here `reach` is how far each column has been filled.
+  memset(reach, 0, sizeof(size_t) * (cols + 1));
+  for (size_t r = 0; r < rows; r++) {
+    WThread *line = thr_of(thr_at(outer, r));
+    if (pack && !ragged && thr_is_packed(line)) {
+      // The common case, a rectangle of packed rows: payload to payload.
+      const int64_t *src = line->raw;
+      for (size_t c = 0; c < line->len; c++)
+        ((int64_t *)dst[c])[r] = src[c];
+      continue;
+    }
+    for (size_t c = 0; c < line->len; c++) {
+      size_t at = ragged ? reach[c]++ : r;
+      if (pack)
+        ((int64_t *)dst[c])[at] = thr_at(line, c).earth;
+      else
+        ((Value *)dst[c])[at] = thr_at(line, c);
+    }
+  }
+  w_free(dst, sizeof(void *) * cols);
+  w_free(reach, sizeof(size_t) * (cols + 1));
+  return w_thread(out, cols);
+}
+
 Value wp_pivot(Value xss) {
   WThread *outer = thr_of(xss);
   size_t cols = 0;
@@ -2885,19 +3630,77 @@ Value wp_pivot(Value xss) {
     if (n > cols)
       cols = n;
   }
-  Buf out = {0};
+  if (cols == 0)
+    return w_thread(NULL, 0);
+  // Which layout the columns end in: `earths` while every element seen is an
+  // Earth, `others` while none is. A packed row answers for all of its
+  // elements at once, from its header.
+  //
+  // A packed row of any tag says the same for its tag: rows of Fires that
+  // `fires` packed give columns of packed Fires, which is a grid of text
+  // turned without a Value built per cell.
+  bool earths = true, others = true, ragged = false;
+  uint32_t shared = UINT32_MAX; // the one packed tag every row has, 0 if none
+  for (size_t r = 0; r < outer->len && (earths || others || shared); r++) {
+    WThread *line = thr_of(thr_at(outer, r));
+    if (line->len != cols)
+      ragged = true;
+    if (line->len == 0)
+      continue;
+    if (thr_is_packed(line)) {
+      if (thr_tag(line) == W_EARTH)
+        others = false;
+      else
+        earths = false;
+      if (shared == UINT32_MAX)
+        shared = thr_tag(line);
+      else if (shared != thr_tag(line))
+        shared = 0;
+      continue;
+    }
+    shared = 0;
+    for (size_t c = 0; c < line->len; c++) {
+      if (line->elems[c].tag == W_EARTH)
+        others = false;
+      else
+        earths = false;
+    }
+  }
+  if (shared == UINT32_MAX)
+    shared = 0;
+  // The scan stops early only once all three are false, so when any is still
+  // true it saw every row, and `ragged` is settled too.
+  if (shared)
+    return pivot_rows(outer, cols, shared, ragged);
+  if (earths || others)
+    return pivot_rows(outer, cols, earths ? W_EARTH : 0, ragged);
+  Value *out = (Value *)w_alloc(sizeof(Value) * cols);
   for (size_t c = 0; c < cols; c++) {
     // The rows pack; the Thread of them never can, since its elements are
     // Threads and a pointer is not a payload the layout can hold.
+    //
+    // Each column's length is known before it is filled — the rows long
+    // enough to reach it, at least one since `cols` is the longest — and so is
+    // its first element, so the buffer is allocated once, at its final size
+    // and in the layout it will end in. Doubling from eight was a fifth of
+    // Advent of Code 2023 day 14.
+    size_t len = 0;
+    Value first = w_earth(0);
+    for (size_t r = 0; r < outer->len; r++) {
+      WThread *line = thr_of(thr_at(outer, r));
+      if (c < line->len && len++ == 0)
+        first = thr_at(line, c);
+    }
     PBuf row = {0};
+    pbuf_start(&row, len, first);
     for (size_t r = 0; r < outer->len; r++) {
       WThread *line = thr_of(thr_at(outer, r));
       if (c < line->len)
         pbuf_push(&row, thr_at(line, c));
     }
-    buf_push(&out, pbuf_thread(&row));
+    out[c] = pbuf_thread(&row);
   }
-  return buf_thread(&out);
+  return w_thread(out, cols);
 }
 
 // ------------------------------------------------------- binary search
@@ -3060,6 +3863,44 @@ static int64_t pos_mod(int64_t a, int64_t m) {
     return 0;
   int64_t r = a % m;
   return r < 0 ? r + (m < 0 ? -m : m) : r;
+}
+
+// mulmod is a × b modulo m worked out on the 128-bit product, so it is right
+// for any two Earths where `mod (mul a b) m` overflows the moment a and b are
+// past three billion — which modular puzzles reach on their first line. The
+// remainder follows `mod`'s rule, taking the sign of m, and a modulus of 0
+// answers 0 as dividing by 0 does.
+Value wp_mulmod(Value a, Value b, Value m) {
+  if (m.earth == 0)
+    return w_earth(0);
+  __int128 r = ((__int128)a.earth * (__int128)b.earth) % (__int128)m.earth;
+  if (r != 0 && ((r < 0) != (m.earth < 0)))
+    r += m.earth;
+  return w_earth((int64_t)r);
+}
+
+// brink is binary search on the answer: the smallest n in lo..hi that test
+// answers Light to, for a test that answers Shadow up to some point and Light
+// from there on. It asks the test about sixty-four times however wide the
+// range, which is what lets a puzzle say "the least fuel that is enough" over
+// a range of a trillion. The middle is found on the unsigned distance, so the
+// whole span of an Earth is a range like any other.
+//
+// When test hi is Shadow there is no such n and it answers Stilled; it asks
+// that first, so a test that is never Light costs one call rather than a
+// search that ends on the wrong side.
+Value wp_brink(Value test, Value lo, Value hi) {
+  int64_t l = lo.earth, h = hi.earth;
+  if (l > h || !call1(test, w_earth(h)).spirit)
+    return w_stilled();
+  while (l < h) {
+    int64_t mid = l + (int64_t)(((uint64_t)h - (uint64_t)l) / 2);
+    if (call1(test, w_earth(mid)).spirit)
+      h = mid;
+    else
+      l = mid + 1;
+  }
+  return w_held(w_earth(l));
 }
 
 // modpow raises to a power under a modulus by squaring, which is the difference
@@ -3379,6 +4220,8 @@ int64_t w_primes_next(WPrimes *ps) {
 }
 
 Value wp_gcd(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_gcd(a, b);
   int64_t x = a.earth < 0 ? -a.earth : a.earth;
   int64_t y = b.earth < 0 ? -b.earth : b.earth;
   while (y) {
@@ -3390,6 +4233,8 @@ Value wp_gcd(Value a, Value b) {
 }
 
 Value wp_lcm(Value a, Value b) {
+  if (EITHER_HEART(a, b))
+    return w_heart_lcm(a, b);
   int64_t g = wp_gcd(a, b).earth;
   if (g == 0)
     return w_earth(0);
@@ -3504,12 +4349,32 @@ Value wp_group(Value key, Value xs) {
   return sealed(web);
 }
 
+// thr_find is where the first element equal to v sits, or the length when none
+// is. A packed Thread holds nothing but its header's tag, so a needle of any
+// other tag is in it nowhere — w_equal is false across tags — and an Earth
+// needle in a Thread of Earths is a comparison of payloads, with no Value
+// rebuilt per element.
+static size_t thr_find(const WThread *t, Value v) {
+  if (thr_is_packed(t)) {
+    if (v.tag != thr_tag(t))
+      return t->len;
+    if (v.tag == W_EARTH) {
+      for (size_t i = 0; i < t->len; i++)
+        if (t->raw[i] == v.earth)
+          return i;
+      return t->len;
+    }
+  }
+  for (size_t i = 0; i < t->len; i++)
+    if (w_equal_quick(thr_at(t, i), v))
+      return i;
+  return t->len;
+}
+
 Value wp_idx(Value needle, Value xs) {
   WThread *t = thr_of(xs);
-  for (size_t i = 0; i < t->len; i++)
-    if (w_equal(thr_at(t, i), needle))
-      return w_held(w_earth((int64_t)i));
-  return w_stilled();
+  size_t i = thr_find(t, needle);
+  return i < t->len ? w_held(w_earth((int64_t)i)) : w_stilled();
 }
 
 // nth is how an element is taken out of a Thread by position. A Thread is a
@@ -3527,18 +4392,12 @@ Value wp_nth(Value n, Value xs) {
       return w_stilled();
     return w_held(w_fire(air_rune(a, at)));
   }
-  WThread *t = thr_of(xs);
-  if (n.earth < 0 || (size_t)n.earth >= t->len)
-    return w_stilled();
-  return w_held(thr_at(t, n.earth));
+  return w_nth_t(n, xs);
 }
 
 Value wp_has(Value needle, Value xs) {
   WThread *t = thr_of(xs);
-  for (size_t i = 0; i < t->len; i++)
-    if (w_equal(thr_at(t, i), needle))
-      return W_LIGHT;
-  return W_SHADOW;
+  return thr_find(t, needle) < t->len ? W_LIGHT : W_SHADOW;
 }
 
 // glean is bend and heal in one pass: the elements a function could turn
@@ -3579,18 +4438,21 @@ Value wp_harvest(Value f, Value xs) {
 // perms is every ordering of a Thread, in lexicographic order of position, by
 // the usual swap-and-recurse. It is only ever called on something small — the
 // count is n!, which passes ten million at eleven elements.
+// The orderings come out in the order Python's itertools.permutations gives
+// them — lexicographic by position — so a search for the first ordering that
+// works finds the same one. Swapping element i into place, as this once did,
+// scrambles the rest; rotating it there keeps them in order.
 static void perms_into(Buf *out, Value *work, size_t n, size_t k) {
   if (k == n) {
     buf_push(out, w_thread_copy(work, n));
     return;
   }
   for (size_t i = k; i < n; i++) {
-    Value t = work[k];
-    work[k] = work[i];
-    work[i] = t;
+    Value t = work[i];
+    memmove(&work[k + 1], &work[k], (i - k) * sizeof(Value));
+    work[k] = t;
     perms_into(out, work, n, k + 1);
-    t = work[k];
-    work[k] = work[i];
+    memmove(&work[k], &work[k + 1], (i - k) * sizeof(Value));
     work[i] = t;
   }
 }
@@ -3609,15 +4471,26 @@ Value wp_perms(Value xs) {
   return buf_thread(&b);
 }
 
+// contains looks for the needle's first byte with memchr, which the C library
+// does a word or a vector at a time, and compares the rest only where that
+// byte is. Comparing at every position was a memcmp call per byte of the text:
+// a fifth of 2022 day 11, which asks a monkey's operation whether it holds
+// "* old" once for every item it throws.
 Value wp_contains(Value needle, Value text) {
   WAir *n = air_of(needle), *h = air_of(text);
   if (n->len == 0)
     return W_LIGHT;
   if (n->len > h->len)
     return W_SHADOW;
-  for (size_t i = 0; i + n->len <= h->len; i++)
-    if (memcmp(h->bytes + i, n->bytes, n->len) == 0)
+  const char *p = h->bytes, *end = h->bytes + (h->len - n->len) + 1;
+  while (p < end) {
+    p = (const char *)memchr(p, (unsigned char)n->bytes[0], (size_t)(end - p));
+    if (p == NULL)
+      return W_SHADOW;
+    if (memcmp(p + 1, n->bytes + 1, n->len - 1) == 0)
       return W_LIGHT;
+    p++;
+  }
   return W_SHADOW;
 }
 
@@ -3649,6 +4522,25 @@ static void marks_into(PBuf *b, Value needle, Value text, MarkMode mode) {
   WAir *n = air_of(needle), *h = air_of(text);
   if (n->len == 0 || n->len > h->len)
     return;
+  if (n->len == 1) {
+    // A one-byte run — `marks "O" row`, which is how a grid line is counted —
+    // is a byte comparison rather than a call to memcmp, and every mode
+    // steps one rune from a match exactly as from a miss, since the match is
+    // one byte long. The same stepping as the loop below, without the call.
+    unsigned char c = (unsigned char)n->bytes[0];
+    int64_t rune = 0;
+    for (size_t i = 0; i < h->len; rune++) {
+      if ((unsigned char)h->bytes[i] == c) {
+        pbuf_push(b, w_earth(rune));
+        if (mode == MARK_FIRST)
+          return;
+      }
+      i++;
+      while (i < h->len && ((unsigned char)h->bytes[i] & 0xC0) == 0x80)
+        i++;
+    }
+    return;
+  }
   size_t i = 0;
   int64_t rune = 0; // the rune index of byte offset i, which is always a start
   while (i + n->len <= h->len) {
@@ -3668,6 +4560,49 @@ static void marks_into(PBuf *b, Value needle, Value text, MarkMode mode) {
       rune++;
     }
   }
+}
+
+// wp_marks_count is `marks needle text | len` without the Thread: the same
+// matches, apart, counted. The compiler calls it for that spelling.
+Value wp_marks_count(Value needle, Value text) {
+  WAir *n = air_of(needle), *h = air_of(text);
+  if (n->len == 0 || n->len > h->len)
+    return w_earth(0);
+  if (((unsigned char)n->bytes[0] & 0xC0) == 0x80 || ((unsigned char)n->bytes[0] >= 0x80 && n->len == 1)) {
+    // A run that does not start a rune, which no valid text does: count it
+    // the slow way, exactly as marks would find it.
+    PBuf b = {0};
+    marks_into(&b, needle, text, MARK_APART);
+    return w_earth((int64_t)w_thread_len(pbuf_thread(&b)));
+  }
+  int64_t count = 0;
+  if (n->len == 1) {
+    // A byte that starts no multi-byte rune can only match where it stands,
+    // so the rune stepping marks_into does is not needed to count.
+    const unsigned char *p = (const unsigned char *)h->bytes, *end = p + h->len;
+    unsigned char c = (unsigned char)n->bytes[0];
+    while ((p = memchr(p, c, (size_t)(end - p))) != NULL) {
+      count++;
+      p++;
+    }
+    return w_earth(count);
+  }
+  // A whole run of valid text matches only at a rune boundary, and a match
+  // ends on one, so stepping past each match by its length counts exactly the
+  // matches marks_into finds.
+  const char *p = h->bytes, *end = h->bytes + h->len;
+  while ((size_t)(end - p) >= n->len) {
+    const char *at = memchr(p, n->bytes[0], (size_t)(end - p) - n->len + 1);
+    if (!at)
+      break;
+    if (memcmp(at, n->bytes, n->len) == 0) {
+      count++;
+      p = at + n->len;
+    } else {
+      p = at + 1;
+    }
+  }
+  return w_earth(count);
 }
 
 Value wp_mark(Value needle, Value text) {
@@ -3705,7 +4640,7 @@ Value wp_allmarks(Value needle, Value text) {
 enum {
   RE_CHAR = 1, RE_ANY = 2, RE_CLASS = 3, RE_SPLIT = 4, RE_JMP = 5,
   RE_SAVE = 6, RE_MATCH = 7, RE_BOL = 8, RE_EOL = 9, RE_MARK = 10,
-  RE_GUARD = 11,
+  RE_GUARD = 11, RE_ASCII = 12,
 };
 
 // The header the compiler puts in front of the instructions: how many capture
@@ -3726,6 +4661,8 @@ typedef struct {
 // walked by rune so that `.` and a class mean one character rather than one
 // byte, and so the positions handed back are the ones `take` and `drop` use.
 static size_t re_step(const WAir *a, size_t i) {
+  if ((unsigned char)a->bytes[i] < 0x80)
+    return 1;
   size_t n = 1;
   while (i + n < a->len && ((unsigned char)a->bytes[i + n] & 0xC0) == 0x80)
     n++;
@@ -3734,6 +4671,8 @@ static size_t re_step(const WAir *a, size_t i) {
 
 static uint32_t re_rune(const WAir *a, size_t i) {
   unsigned char c = (unsigned char)a->bytes[i];
+  if (c < 0x80)
+    return c;
   size_t n = re_step(a, i);
   uint32_t r = c;
   if (n == 2) r = c & 0x1F;
@@ -3763,6 +4702,17 @@ static bool re_class(const int64_t *code, size_t pc, uint32_t r, size_t *next) {
   return in != neg;
 }
 
+// re_ascii tests one rune against a class the compiler could write as a
+// 128-bit set: [op, negated, bits 0-63, bits 64-127]. A rune past ASCII is in
+// the class exactly when the class is negated.
+static inline bool re_ascii(const int64_t *code, size_t pc, uint32_t r) {
+  bool neg = code[pc + 1] != 0;
+  if (r >= 0x80)
+    return neg;
+  uint64_t bits = (uint64_t)code[pc + 2 + (r >> 6)];
+  return (((bits >> (r & 63)) & 1) != 0) != neg;
+}
+
 static bool re_run(ReRun *m, size_t pc, size_t sp) {
   for (;;) {
     if (m->fuel-- <= 0)
@@ -3790,7 +4740,61 @@ static bool re_run(ReRun *m, size_t pc, size_t sp) {
       pc = next;
       break;
     }
+    case RE_ASCII:
+      if (sp >= m->text->len || !re_ascii(m->code, pc, re_rune(m->text, sp)))
+        return false;
+      sp += re_step(m->text, sp);
+      pc += 4;
+      break;
     case RE_SPLIT: {
+      // A greedy loop over one character — `\w+`, `\d*`, `[^,]*`, which is
+      // most of what an input pattern is made of — runs forward as far as it
+      // can and then backs off one character at a time, trying the rest of
+      // the pattern from each place. That is what the general case does too,
+      // but by calling itself once per character it went as deep as the run
+      // was long and paid a call for every step.
+      size_t atom = pc + 3;
+      if ((size_t)m->code[pc + 1] == atom) {
+        int64_t op = m->code[atom];
+        size_t width = op == RE_CHAR ? 2 : op == RE_ANY ? 1 : op == RE_ASCII ? 4
+                     : op == RE_CLASS ? 3 + 2 * (size_t)m->code[atom + 2] : 0;
+        size_t jmp = atom + width;
+        if (width && jmp + 1 < m->codeLen && m->code[jmp] == RE_JMP &&
+            (size_t)m->code[jmp + 1] == pc && (size_t)m->code[pc + 2] == jmp + 2) {
+          size_t start = sp, end = sp;
+          for (;;) {
+            if (end >= m->text->len)
+              break;
+            if (op == RE_CHAR) {
+              if ((int64_t)re_rune(m->text, end) != m->code[atom + 1])
+                break;
+            } else if (op == RE_ANY) {
+              if (m->text->bytes[end] == '\n')
+                break;
+            } else if (op == RE_ASCII) {
+              if (!re_ascii(m->code, atom, re_rune(m->text, end)))
+                break;
+            } else {
+              size_t next;
+              if (!re_class(m->code, atom, re_rune(m->text, end), &next))
+                break;
+            }
+            end += re_step(m->text, end);
+          }
+          size_t rest = jmp + 2;
+          for (size_t at = end;;) {
+            if (re_run(m, rest, at))
+              return true;
+            if (at == start)
+              return false;
+            // Back one character: text is UTF-8, so the start of the one
+            // before is the first byte back that does not continue a rune.
+            at--;
+            while (at > start && ((unsigned char)m->text->bytes[at] & 0xC0) == 0x80)
+              at--;
+          }
+        }
+      }
       // The first branch is tried to the end before the second is touched,
       // which is what makes the machine greedy or lazy according to the order
       // the compiler put them in.
@@ -4228,7 +5232,7 @@ Value wp_idxs(Value v, Value xs) {
   WThread *t = thr_of(xs);
   Buf b = {0};
   for (size_t i = 0; i < t->len; i++)
-    if (w_equal(v, thr_at(t, i)))
+    if (w_equal_quick(v, thr_at(t, i)))
       buf_push(&b, w_earth((int64_t)i));
   return buf_thread(&b);
 }
@@ -4544,17 +5548,13 @@ Value wp_delve(Value shape, Value text) {
   return w_held(buf_thread(&out));
 }
 
-Value wp_ord(Value c) { return w_earth((int64_t)c.fire); }
-Value wp_spark(Value n) { return w_fire((uint32_t)n.earth); }
+Value wp_ord(Value c) { return w_ord_f(c); }
+Value wp_spark(Value n) { return w_spark_e(n); }
 
 // digit is the value of a decimal Fire, which is what a grid of numbers or a
 // run of digits needs. `ord c | sub _ 48` is the same thing written out, and
 // wrong for everything that is not a digit.
-Value wp_digit(Value c) {
-  if (c.fire < '0' || c.fire > '9')
-    return w_stilled();
-  return w_held(w_earth((int64_t)(c.fire - '0')));
-}
+Value wp_digit(Value c) { return w_digit_f(c); }
 
 // repeat lays a Thread or some text end to end n times. `copies` is the other
 // question — n of the same *element* — and `copies n xs | unravel` was how this
@@ -4566,32 +5566,60 @@ Value wp_repeat(Value n, Value xs) {
     WAir *a = air_of(xs);
     size_t total = a->len * (size_t)k;
     char *out = (char *)w_alloc(total ? total : 1);
-    for (int64_t i = 0; i < k; i++)
-      memcpy(out + a->len * (size_t)i, a->bytes, a->len);
+    if (a->len == 1)
+      memset(out, a->bytes[0], total); // `repeat n "0"`, a run of one character
+    else
+      for (int64_t i = 0; i < k; i++)
+        memcpy(out + a->len * (size_t)i, a->bytes, a->len);
     return w_air(out, total);
   }
   WThread *t = thr_of(xs);
   size_t total = t->len * (size_t)k;
   Value *out = (Value *)w_alloc(sizeof(Value) * (total ? total : 1));
-  Value *elems = thr_boxed(t);
   for (int64_t i = 0; i < k; i++)
-    memcpy(out + t->len * (size_t)i, elems, sizeof(Value) * t->len);
+    thr_read(t, 0, t->len, out + t->len * (size_t)i);
   return w_thread(out, total);
 }
 
 // -------------------------------------------------------- more number verbs
 
 Value wp_sign(Value n) {
+  if (n.tag == W_HEART)
+    return w_earth(w_heart_sign(n));
   if (n.tag == W_WATER)
     return w_earth(n.water < 0 ? -1 : (n.water > 0 ? 1 : 0));
   return w_earth(n.earth < 0 ? -1 : (n.earth > 0 ? 1 : 0));
 }
 
 Value wp_sqrt(Value n) { return w_water(sqrt(as_d(n))); }
-Value wp_cbrt(Value n) { return w_water(cbrt(as_d(n))); }
-Value wp_ceil(Value n) { return w_earth((int64_t)ceil(as_d(n))); }
-Value wp_floor(Value n) { return w_earth((int64_t)floor(as_d(n))); }
-Value wp_round(Value n) { return w_earth((int64_t)llround(as_d(n))); }
+// The C library's cube root is not always correctly rounded — cbrt(64) is
+// 3.9999999999999996 — so a perfect cube is answered exactly, and
+// `floor (cbrt 64)` is 4 as anyone would expect.
+Value wp_cbrt(Value n) {
+  double x = as_d(n), r = cbrt(x), k = round(r);
+  return w_water(k * k * k == x ? k : r);
+}
+// A Heartstone is whole already, so rounding it is asking for the Earth it is,
+// which it has to fit.
+static Value heart_whole(Value n, const char *verb) {
+  int64_t e;
+  if (!w_heart_fits(n, &e)) {
+    char msg[160];
+    snprintf(msg, sizeof msg,
+             "`%s`: this Heartstone is too large for an Earth; `earthen` answers Stilled for one", verb);
+    w_fail(msg);
+  }
+  return w_earth(e);
+}
+Value wp_ceil(Value n) {
+  return n.tag == W_HEART ? heart_whole(n, "ceil") : w_earth((int64_t)ceil(as_d(n)));
+}
+Value wp_floor(Value n) {
+  return n.tag == W_HEART ? heart_whole(n, "floor") : w_earth((int64_t)floor(as_d(n)));
+}
+Value wp_round(Value n) {
+  return n.tag == W_HEART ? heart_whole(n, "round") : w_earth((int64_t)llround(as_d(n)));
+}
 
 Value wp_clamp(Value lo, Value hi, Value x) {
   if (w_compare(x, lo) < 0)
@@ -4601,27 +5629,52 @@ Value wp_clamp(Value lo, Value hi, Value x) {
   return x;
 }
 
-Value wp_pow(Value base, Value exp) {
+static const WSite site_pow = {0, "pow", 0, 0, 0};
+Value wp_pow(Value base, Value exp) { return wp_pow_s(base, exp, &site_pow); }
+
+Value wp_pow_s(Value base, Value exp, const WSite *site) {
+  if (EITHER_HEART(base, exp))
+    return w_heart_pow(base, exp);
   if (base.tag == W_WATER || exp.tag == W_WATER)
     return w_water(pow(as_d(base), as_d(exp)));
   int64_t r = 1, b = base.earth, e = exp.earth;
   if (e < 0)
     return w_water(pow((double)b, (double)e));
+  // Squaring by halves goes through the checked multiply, and squares only
+  // when there is a bit left to use it: the last squaring of `pow 2 62` would
+  // overflow on the way to an answer that does not.
   while (e) {
     if (e & 1)
-      r *= b;
-    b *= b;
+      r = w_mul_es(w_earth(r), w_earth(b), site).earth;
     e >>= 1;
+    if (e)
+      b = w_mul_es(w_earth(b), w_earth(b), site).earth;
   }
   return w_earth(r);
 }
 
-Value wp_bor(Value a, Value b) { return w_earth(a.earth | b.earth); }
-Value wp_band(Value a, Value b) { return w_earth(a.earth & b.earth); }
-Value wp_bxor(Value a, Value b) { return w_earth(a.earth ^ b.earth); }
-Value wp_bnot(Value a) { return w_earth(~a.earth); }
-Value wp_shl(Value n, Value x) { return w_earth(x.earth << n.earth); }
-Value wp_shr(Value n, Value x) { return w_earth(x.earth >> n.earth); }
+Value wp_bor(Value a, Value b) { return w_bor_e(a, b); }
+Value wp_band(Value a, Value b) { return w_band_e(a, b); }
+Value wp_bxor(Value a, Value b) { return w_bxor_e(a, b); }
+Value wp_bnot(Value a) { return w_bnot_e(a); }
+Value wp_popcount(Value a) { return w_popcount_e(a); }
+
+// hex writes each element as two lower-case hex digits, the way a hash is
+// written: a knot hash's sixteen bytes are thirty-two characters. An element
+// outside 0-255 contributes its low byte, so nothing here can fail.
+Value wp_hex(Value xs) {
+  static const char digits[] = "0123456789abcdef";
+  WThread *t = thr_of(xs);
+  char *out = (char *)w_alloc(t->len ? 2 * t->len : 1);
+  for (size_t i = 0; i < t->len; i++) {
+    unsigned b = (unsigned)(thr_at(t, i).earth & 0xFF);
+    out[2 * i] = digits[b >> 4];
+    out[2 * i + 1] = digits[b & 0xF];
+  }
+  return w_air(out, 2 * t->len);
+}
+Value wp_shl(Value n, Value x) { return w_shl_e(n, x); }
+Value wp_shr(Value n, Value x) { return w_shr_e(n, x); }
 
 // base and unbase are the two halves of writing a number in something other
 // than ten. This used to be `bin`, which wrote base two and had no reading half
@@ -4704,10 +5757,7 @@ Value wp_unbase(Value b, Value text) {
 // shift adds one Knot to another. `shift d k` is k moved by d, so `dirs4 |
 // bend (shift _ here)` is the four neighbours of a place whether or not they
 // are on the grid — which is the half `around4` does not answer.
-Value wp_shift(Value d, Value k) {
-  return w_knot_make((int64_t)k.knot.row + d.knot.row,
-                     (int64_t)k.knot.col + d.knot.col);
-}
+Value wp_shift(Value d, Value k) { return w_shift_k(d, k); }
 
 // kscale multiplies a Knot by a number, which is what turns a direction into a
 // distance: `kscale 3 dir | shift _ here` is three steps that way, and the
@@ -4822,10 +5872,19 @@ Value wp_turns(Value ks) {
 }
 
 // mdist is the Manhattan distance, the metric most grid puzzles measure in.
-Value wp_mdist(Value a, Value b) {
-  int64_t dr = (int64_t)a.knot.row - b.knot.row;
-  int64_t dc = (int64_t)a.knot.col - b.knot.col;
-  return w_earth((dr < 0 ? -dr : dr) + (dc < 0 ? -dc : dc));
+Value wp_mdist(Value a, Value b) { return w_mdist_k(a, b); }
+Value wp_hexdist(Value a, Value b) { return w_hexdist_k(a, b); }
+
+// hexnear is the six neighbours of a hex cell, in axial coordinates: see
+// w_hexdist_k. A hex grid in a puzzle is nearly always unbounded — a walk, or
+// a floor of tiles that grows — so these take no grid, unlike around4.
+Value wp_hexnear(Value k) {
+  static const int dr[6] = {-1, 1, 0, 0, -1, 1};
+  static const int dc[6] = {0, 0, -1, 1, 1, -1};
+  Value *out = (Value *)w_alloc(sizeof(Value) * 6);
+  for (int i = 0; i < 6; i++)
+    out[i] = w_knot_make(k.knot.row + dr[i], k.knot.col + dc[i]);
+  return w_thread(out, 6);
 }
 
 // ---------------------------------------------------------- more grid verbs
@@ -4881,13 +5940,16 @@ Value wp_mapvals(Value f, Value web) {
   return sealed(out);
 }
 
+// union starts from `a`, as merge does and for the same reason, so it borrows
+// `a` on the same terms: see the note there.
 Value wp_union(Value a, Value b) {
   Value ks = w_web_keys(b);
   WThread *t = thr_of(ks);
+  WObj *lent = w_lend(a);
   Value out = a;
   for (size_t i = 0; i < t->len; i++)
     out = w_web_put_owned(out, thr_at(t, i), W_LIGHT);
-  return sealed(out);
+  return w_unlend(lent, sealed(out));
 }
 
 Value wp_inter(Value a, Value b) {
@@ -5304,19 +6366,24 @@ Value wp_tan(Value x) { return w_water(tan(as_d(x))); }
 // md5 is RFC 1321, over the text's bytes, answered as 32 lower-case hex
 // digits. Advent of Code asks for it in four puzzles across 2015 and 2016, and
 // written in Weave it ran at a hundred and fifty thousand hashes a second.
-static const uint32_t MD5_K[64] = {
-    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-    0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-    0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-    0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-    0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-    0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-    0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391};
-static const uint8_t MD5_R[64] = {7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
-                                  5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20, 5, 9,  14, 20,
-                                  4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
-                                  6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21};
+//
+// The sixty-four steps are written out rather than looped over. In a loop each
+// one reads its rotation and its message word out of a table and picks its
+// mixing function with a test, and the four state words change places every
+// turn; written out, every one of those is a constant and the state stays in
+// four registers. Brute-forcing a hash is the whole of four puzzles, so this
+// function is most of their running time.
+//
+// F and G are the usual equivalents of `(b & c) | (~b & d)` and its mirror,
+// with one operation fewer.
+#define MD5_F(x, y, z) ((z) ^ ((x) & ((y) ^ (z))))
+#define MD5_G(x, y, z) ((y) ^ ((z) & ((x) ^ (y))))
+#define MD5_H(x, y, z) ((x) ^ (y) ^ (z))
+#define MD5_I(x, y, z) ((y) ^ ((x) | ~(z)))
+#define MD5_STEP(f, a, b, c, d, x, k, r)                                       \
+  (a) += f((b), (c), (d)) + (x) + (k);                                         \
+  (a) = ((a) << (r)) | ((a) >> (32 - (r)));                                    \
+  (a) += (b);
 
 static void md5_block(uint32_t h[4], const uint8_t *p) {
   uint32_t w[16];
@@ -5324,34 +6391,86 @@ static void md5_block(uint32_t h[4], const uint8_t *p) {
     w[i] = (uint32_t)p[4 * i] | (uint32_t)p[4 * i + 1] << 8 | (uint32_t)p[4 * i + 2] << 16 |
            (uint32_t)p[4 * i + 3] << 24;
   uint32_t a = h[0], b = h[1], c = h[2], d = h[3];
-  for (int i = 0; i < 64; i++) {
-    uint32_t f;
-    int g;
-    if (i < 16) {
-      f = (b & c) | (~b & d);
-      g = i;
-    } else if (i < 32) {
-      f = (d & b) | (~d & c);
-      g = (5 * i + 1) % 16;
-    } else if (i < 48) {
-      f = b ^ c ^ d;
-      g = (3 * i + 5) % 16;
-    } else {
-      f = c ^ (b | ~d);
-      g = (7 * i) % 16;
-    }
-    uint32_t t = d;
-    d = c;
-    c = b;
-    uint32_t x = a + f + MD5_K[i] + w[g];
-    b = b + ((x << MD5_R[i]) | (x >> (32 - MD5_R[i])));
-    a = t;
-  }
+
+  MD5_STEP(MD5_F, a, b, c, d, w[0], 0xd76aa478, 7)
+  MD5_STEP(MD5_F, d, a, b, c, w[1], 0xe8c7b756, 12)
+  MD5_STEP(MD5_F, c, d, a, b, w[2], 0x242070db, 17)
+  MD5_STEP(MD5_F, b, c, d, a, w[3], 0xc1bdceee, 22)
+  MD5_STEP(MD5_F, a, b, c, d, w[4], 0xf57c0faf, 7)
+  MD5_STEP(MD5_F, d, a, b, c, w[5], 0x4787c62a, 12)
+  MD5_STEP(MD5_F, c, d, a, b, w[6], 0xa8304613, 17)
+  MD5_STEP(MD5_F, b, c, d, a, w[7], 0xfd469501, 22)
+  MD5_STEP(MD5_F, a, b, c, d, w[8], 0x698098d8, 7)
+  MD5_STEP(MD5_F, d, a, b, c, w[9], 0x8b44f7af, 12)
+  MD5_STEP(MD5_F, c, d, a, b, w[10], 0xffff5bb1, 17)
+  MD5_STEP(MD5_F, b, c, d, a, w[11], 0x895cd7be, 22)
+  MD5_STEP(MD5_F, a, b, c, d, w[12], 0x6b901122, 7)
+  MD5_STEP(MD5_F, d, a, b, c, w[13], 0xfd987193, 12)
+  MD5_STEP(MD5_F, c, d, a, b, w[14], 0xa679438e, 17)
+  MD5_STEP(MD5_F, b, c, d, a, w[15], 0x49b40821, 22)
+
+  MD5_STEP(MD5_G, a, b, c, d, w[1], 0xf61e2562, 5)
+  MD5_STEP(MD5_G, d, a, b, c, w[6], 0xc040b340, 9)
+  MD5_STEP(MD5_G, c, d, a, b, w[11], 0x265e5a51, 14)
+  MD5_STEP(MD5_G, b, c, d, a, w[0], 0xe9b6c7aa, 20)
+  MD5_STEP(MD5_G, a, b, c, d, w[5], 0xd62f105d, 5)
+  MD5_STEP(MD5_G, d, a, b, c, w[10], 0x02441453, 9)
+  MD5_STEP(MD5_G, c, d, a, b, w[15], 0xd8a1e681, 14)
+  MD5_STEP(MD5_G, b, c, d, a, w[4], 0xe7d3fbc8, 20)
+  MD5_STEP(MD5_G, a, b, c, d, w[9], 0x21e1cde6, 5)
+  MD5_STEP(MD5_G, d, a, b, c, w[14], 0xc33707d6, 9)
+  MD5_STEP(MD5_G, c, d, a, b, w[3], 0xf4d50d87, 14)
+  MD5_STEP(MD5_G, b, c, d, a, w[8], 0x455a14ed, 20)
+  MD5_STEP(MD5_G, a, b, c, d, w[13], 0xa9e3e905, 5)
+  MD5_STEP(MD5_G, d, a, b, c, w[2], 0xfcefa3f8, 9)
+  MD5_STEP(MD5_G, c, d, a, b, w[7], 0x676f02d9, 14)
+  MD5_STEP(MD5_G, b, c, d, a, w[12], 0x8d2a4c8a, 20)
+
+  MD5_STEP(MD5_H, a, b, c, d, w[5], 0xfffa3942, 4)
+  MD5_STEP(MD5_H, d, a, b, c, w[8], 0x8771f681, 11)
+  MD5_STEP(MD5_H, c, d, a, b, w[11], 0x6d9d6122, 16)
+  MD5_STEP(MD5_H, b, c, d, a, w[14], 0xfde5380c, 23)
+  MD5_STEP(MD5_H, a, b, c, d, w[1], 0xa4beea44, 4)
+  MD5_STEP(MD5_H, d, a, b, c, w[4], 0x4bdecfa9, 11)
+  MD5_STEP(MD5_H, c, d, a, b, w[7], 0xf6bb4b60, 16)
+  MD5_STEP(MD5_H, b, c, d, a, w[10], 0xbebfbc70, 23)
+  MD5_STEP(MD5_H, a, b, c, d, w[13], 0x289b7ec6, 4)
+  MD5_STEP(MD5_H, d, a, b, c, w[0], 0xeaa127fa, 11)
+  MD5_STEP(MD5_H, c, d, a, b, w[3], 0xd4ef3085, 16)
+  MD5_STEP(MD5_H, b, c, d, a, w[6], 0x04881d05, 23)
+  MD5_STEP(MD5_H, a, b, c, d, w[9], 0xd9d4d039, 4)
+  MD5_STEP(MD5_H, d, a, b, c, w[12], 0xe6db99e5, 11)
+  MD5_STEP(MD5_H, c, d, a, b, w[15], 0x1fa27cf8, 16)
+  MD5_STEP(MD5_H, b, c, d, a, w[2], 0xc4ac5665, 23)
+
+  MD5_STEP(MD5_I, a, b, c, d, w[0], 0xf4292244, 6)
+  MD5_STEP(MD5_I, d, a, b, c, w[7], 0x432aff97, 10)
+  MD5_STEP(MD5_I, c, d, a, b, w[14], 0xab9423a7, 15)
+  MD5_STEP(MD5_I, b, c, d, a, w[5], 0xfc93a039, 21)
+  MD5_STEP(MD5_I, a, b, c, d, w[12], 0x655b59c3, 6)
+  MD5_STEP(MD5_I, d, a, b, c, w[3], 0x8f0ccc92, 10)
+  MD5_STEP(MD5_I, c, d, a, b, w[10], 0xffeff47d, 15)
+  MD5_STEP(MD5_I, b, c, d, a, w[1], 0x85845dd1, 21)
+  MD5_STEP(MD5_I, a, b, c, d, w[8], 0x6fa87e4f, 6)
+  MD5_STEP(MD5_I, d, a, b, c, w[15], 0xfe2ce6e0, 10)
+  MD5_STEP(MD5_I, c, d, a, b, w[6], 0xa3014314, 15)
+  MD5_STEP(MD5_I, b, c, d, a, w[13], 0x4e0811a1, 21)
+  MD5_STEP(MD5_I, a, b, c, d, w[4], 0xf7537e82, 6)
+  MD5_STEP(MD5_I, d, a, b, c, w[11], 0xbd3af235, 10)
+  MD5_STEP(MD5_I, c, d, a, b, w[2], 0x2ad7d2bb, 15)
+  MD5_STEP(MD5_I, b, c, d, a, w[9], 0xeb86d391, 21)
+
   h[0] += a;
   h[1] += b;
   h[2] += c;
   h[3] += d;
 }
+
+#undef MD5_STEP
+#undef MD5_F
+#undef MD5_G
+#undef MD5_H
+#undef MD5_I
 
 Value wp_md5(Value text) {
   WAir *s = (WAir *)text.obj;

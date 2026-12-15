@@ -259,9 +259,10 @@ func (p *parser) parseTopLevel(f *ast.File) {
 		p.parseUse(f)
 		return
 	}
-	if p.at(token.Remember) {
-		if p.peek(1).Kind != token.Lower && p.peek(1).Kind != token.Glimpse {
-			p.errf(p.cur().Pos, "`remember` marks a definition, so a name must follow it")
+	if p.at(token.Remember) || p.at(token.Inplace) {
+		next := p.peek(1).Kind
+		if next != token.Lower && next != token.Glimpse && next != token.Remember && next != token.Inplace {
+			p.errf(p.cur().Pos, "`%s` marks a definition, so a name must follow it", p.cur().Lit)
 			p.recover()
 			return
 		}
@@ -274,7 +275,7 @@ func (p *parser) parseTopLevel(f *ast.File) {
 	// line beginning with `f` — by whether the line has an `is` outside
 	// brackets — since a glimpse expression has none: its arms are bracketed or
 	// indented, and either way the lookahead stops before them.
-	if p.at(token.Glimpse) && (p.peek(1).Kind == token.Lower || p.peek(1).Kind == token.Remember) &&
+	if p.at(token.Glimpse) && (p.peek(1).Kind == token.Lower || p.peek(1).Kind == token.Remember || p.peek(1).Kind == token.Inplace) &&
 		p.lineForm() == formDecl {
 		p.parseDecl(f)
 		return
@@ -505,10 +506,14 @@ func (p *parser) parseDecl(f *ast.File) {
 	// questions — whether the results are kept, and whether the clauses are
 	// meant to cover everything — and neither has anything to say about the
 	// other. The formatter picks one order to print them in.
-	var memo, glimpse bool
+	var memo, glimpse, inplace bool
 	for {
 		if p.accept(token.Remember) {
 			memo = true
+			continue
+		}
+		if p.accept(token.Inplace) {
+			inplace = true
 			continue
 		}
 		if p.accept(token.Glimpse) {
@@ -518,8 +523,11 @@ func (p *parser) parseDecl(f *ast.File) {
 		break
 	}
 	if !p.at(token.Lower) {
-		p.errf(p.cur().Pos, "`%s` marks a definition, so a name must follow it",
-			markerWord(memo, glimpse))
+		word := markerWord(memo, glimpse)
+		if inplace && !memo && !glimpse {
+			word = "inplace"
+		}
+		p.errf(p.cur().Pos, "`%s` marks a definition, so a name must follow it", word)
 		p.recover()
 		return
 	}
@@ -556,6 +564,7 @@ func (p *parser) parseDecl(f *ast.File) {
 	// them; the formatter puts it back on the first. `glimpse` is the same.
 	d.Memo = d.Memo || memo
 	d.Glimpse = d.Glimpse || glimpse
+	d.InPlace = d.InPlace || inplace
 	if len(d.Clauses) == 0 {
 		f.Decls = append(f.Decls, d)
 	} else if len(d.Clauses[0].Params) != len(params) {
@@ -918,7 +927,7 @@ func (p *parser) parseAtom() ast.Expr {
 	switch t.Kind {
 	case token.Int:
 		p.next()
-		return &ast.IntLit{Value: t.Int, P: t.Pos}
+		return &ast.IntLit{Value: t.Int, Big: t.Big, P: t.Pos}
 	case token.Float:
 		p.next()
 		return &ast.FloatLit{Value: t.Float, P: t.Pos}
@@ -976,17 +985,182 @@ func (p *parser) parseAtom() ast.Expr {
 	}
 }
 
+// lambdaOverLines reports a lambda whose body did not fit on its line, and
+// steps over the rest of it to its closing bracket.
+func (p *parser) lambdaOverLines(open token.Token) ast.Expr {
+	p.bag.AddHint(open.Pos,
+		"end the line at the `:` and put the whole body on the lines below, indented — "+
+			"`(row :` then `weave cells is row | chars` and `cells | count (eq '#'))` — or name it with `channel`",
+		"this lambda's body goes on past the end of its line")
+	depth := 0
+	// Lines are joined inside brackets, so a newline, an indent or a dedent
+	// means the bracket has already been left — the body's own recovery
+	// stepped past it — and what follows belongs to whatever holds the lambda.
+	for !p.at(token.EOF) && !p.at(token.Newline) && !p.at(token.Dedent) && !p.at(token.Indent) && !p.atTopLevelLine() {
+		switch p.kind() {
+		case token.LParen:
+			depth++
+		case token.RParen:
+			if depth == 0 {
+				p.next()
+				return &ast.Bad{P: open.Pos}
+			}
+			depth--
+		}
+		p.next()
+	}
+	return &ast.Bad{P: open.Pos}
+}
+
+// blockAfterColon reads a body laid out as a block below a bracketed `:` —
+// `(row :` with nothing after it on its line — through to the closing bracket.
+// The lexer turned layout back on for it, so it arrives exactly as a
+// definition's body does after `is`. When it is not indented, the second result
+// is false and the first is what to return in its place.
+func (p *parser) blockAfterColon(open token.Token) (ast.Expr, bool) {
+	p.next()
+	if !p.at(token.Indent) {
+		p.bag.AddHint(p.cur().Pos, "indent the body on the lines below the `:` past the line the lambda starts on",
+			"expected the lambda's body, indented, on the line after its `:`")
+		return p.lambdaOverLines(open), false
+	}
+	p.next()
+	p.joinBodyLines()
+	body := p.parseBlock()
+	p.expect(token.Dedent)
+	p.expectClosing(token.RParen, open)
+	return body, true
+}
+
+// joinBodyLines keeps a lambda body that is one expression written across
+// lines meaning what it always meant. Before bodies could be blocks, every
+// line inside a bracket was joined, so
+//
+//	braid (w o :
+//	    gentle f w
+//	    (span 1 3)) …
+//
+// was one call with its arguments on two lines. With layout on, the second
+// line at the body's indentation would start a new statement, and a body with
+// no bindings has nowhere to put one. So when no line of the block begins a
+// binding, its line breaks are taken out and the lines join as they did. The
+// cursor is just past the block's Indent.
+func (p *parser) joinBodyLines() {
+	nest, depth := 1, 0
+	var breaks []int
+	end := -1
+scan:
+	for i := p.pos; i < len(p.toks); i++ {
+		switch p.toks[i].Kind {
+		case token.Indent:
+			nest++
+		case token.Dedent:
+			nest--
+			if nest == 0 {
+				end = i
+				break scan
+			}
+		case token.LParen, token.LBracket, token.LBrace:
+			depth++
+		case token.RParen, token.RBracket, token.RBrace:
+			depth--
+		case token.Weave, token.Channel:
+			if nest == 1 && depth == 0 && (i == p.pos || p.toks[i-1].Kind == token.Newline) {
+				return
+			}
+		case token.Newline:
+			if nest == 1 && depth == 0 {
+				breaks = append(breaks, i)
+			}
+		case token.EOF:
+			return
+		}
+	}
+	if end < 0 {
+		return
+	}
+	// The break that ends the last line stays, since the block's Dedent
+	// follows it; only those with more of the body after them go.
+	kept := p.toks[:0:0]
+	kept = append(kept, p.toks[:p.pos]...)
+	removed := 0
+	for i := p.pos; i < len(p.toks); i++ {
+		if len(breaks) > 0 && breaks[0] == i {
+			breaks = breaks[1:]
+			if next := p.toks[i+1].Kind; next != token.Dedent && next != token.Newline {
+				if p.armsAt > i-removed {
+					p.armsAt--
+				}
+				removed++
+				continue
+			}
+		}
+		kept = append(kept, p.toks[i])
+	}
+	p.toks = kept
+}
+
+// atTopLevelLine reports whether the current token begins a line of its own in
+// the first column: the next definition, which no recovery should walk into.
+func (p *parser) atTopLevelLine() bool {
+	t := p.cur()
+	return t.Pos.Col == 1 && t.Kind != token.Newline && t.Kind != token.Indent && t.Kind != token.Dedent
+}
+
 // parseParen reads a lambda, a tuple, or a grouped expression.
 func (p *parser) parseParen() ast.Expr {
 	open := p.expect(token.LParen)
+
+	// `(pc is 0)`: a field given by name, as an argument of a constructor
+	// whose fields have names. An `is` inside brackets meant nothing before.
+	if p.at(token.Lower) && p.peek(1).Kind == token.Is {
+		name := p.next()
+		p.next()
+		value := p.parseExpr()
+		p.expectClosing(token.RParen, open)
+		return &ast.NamedArg{Name: name.Lit, NameP: name.Pos, Value: value, P: open.Pos}
+	}
 
 	if p.parenIsLambda() {
 		var params []ast.Pattern
 		for !p.at(token.Colon) && !p.at(token.RParen) && !p.at(token.EOF) {
 			params = append(params, p.parsePatternAtom())
 		}
-		p.expect(token.Colon)
+		colon := p.expect(token.Colon)
+		if len(params) == 0 {
+			// Every function takes something. `( : body)` read as one taking
+			// nothing, which the formatter then printed as `( gives body)` — and
+			// that does not read back at all.
+			p.bag.AddHint(colon.Pos, "name what it takes before the `:`, or write `_` for an argument it ignores",
+				"a lambda needs at least one parameter")
+		}
+		// `(row :` with nothing after it on the line has its body below, laid
+		// out as a block — bindings, then the result, closed by the `)`. The
+		// lexer turned layout back on for it, so it arrives exactly as a
+		// definition's body does after `is`.
+		if p.at(token.Newline) {
+			body, ok := p.blockAfterColon(open)
+			if !ok {
+				return body
+			}
+			return &ast.Lambda{Params: params, Body: body, P: open.Pos}
+		}
+		// Lines join inside brackets, so a body begun on the `:`'s line may
+		// run on below — but a block may not: a `weave … is` without `into`,
+		// or a `ward` with its arms indented beneath it. Those need the body
+		// to start on a line of its own, and left alone they report a missing
+		// `into`, missing arms and a bracket never closed, none of which says
+		// what to do. When the body went wrong across lines, that one message
+		// replaces them.
+		mark := p.bag.Mark()
 		body := p.parseExpr()
+		// Only when the first thing that went wrong is on a later line: a
+		// mistake on the `:` line itself is reported as it stands, rather
+		// than as a body that ran on.
+		if since := p.bag.Since(mark); len(since) > 0 && since[0].Pos.Line > colon.Pos.Line {
+			p.bag.Rollback(mark)
+			return p.lambdaOverLines(open)
+		}
 		p.expectClosing(token.RParen, open)
 		return &ast.Lambda{Params: params, Body: body, P: open.Pos}
 	}
@@ -1058,6 +1232,20 @@ func (p *parser) parseThreadLit() ast.Expr {
 				p.expect(token.Comma)
 			}
 			continue
+		}
+		if k := p.kind(); k == token.Pipe || k == token.Through || k == token.As || k == token.Else || k == token.Failing {
+			// `[mul n 7 | mod _ 5]`: without commas each element is one atom,
+			// so `mul`, `n` and `7` are three of them and the particle has
+			// nothing to stand between.
+			t := p.cur()
+			p.bag.AddHint(t.Pos,
+				"without commas each element is a single atom; bracket an element that is a chain, `[(mul n 7 | mod _ 5)]`, or separate the elements with commas",
+				"`%s` cannot stand between the elements of a `[ ]`", t.Lit)
+			for !p.at(token.RBracket) && !p.endOfBracket() {
+				p.next()
+			}
+			p.accept(token.RBracket)
+			return &ast.Bad{P: open.Pos}
 		}
 		elems = append(elems, p.parseAtom())
 	}
@@ -1154,6 +1342,37 @@ func (p *parser) parseWard() ast.Expr {
 	word := "ward"
 	if glimpse {
 		word = "glimpse"
+	}
+
+	// Nothing after the word: most often `xs through ward` with the arms
+	// below, reading as though a pipeline fed it. It cannot — a `ward` names
+	// what it looks at — and parsing on would only report a missing
+	// expression and then missing arms, neither of which is the mistake.
+	if p.at(token.Newline) || p.at(token.EOF) {
+		p.bag.AddHint(kw.Pos,
+			fmt.Sprintf("write what it looks at after the word, `%s xs`, then the arms; a pipeline cannot hand a `%s` its subject", word, word),
+			"`%s` needs a subject", word)
+		// The arms it was given are below it; step over them too, or each
+		// would be reported again as something unexpected.
+		if p.at(token.Newline) {
+			p.next()
+			if p.at(token.Indent) {
+				depth := 0
+				for !p.at(token.EOF) {
+					if p.at(token.Indent) {
+						depth++
+					} else if p.at(token.Dedent) {
+						depth--
+						if depth == 0 {
+							p.next()
+							break
+						}
+					}
+					p.next()
+				}
+			}
+		}
+		return &ast.Bad{P: kw.Pos}
 	}
 
 	saved := p.armsAt
@@ -1253,6 +1472,16 @@ func (p *parser) parseInlineArms(kw token.Token, subject ast.Expr, glimpse bool)
 			return &ast.Bad{P: kw.Pos}
 		}
 		p.expect(token.Colon)
+		if p.at(token.Newline) {
+			// An arm is written as a lambda is, so it may have a block body
+			// below its `:` the same way.
+			body, ok := p.blockAfterColon(open)
+			if !ok {
+				return body
+			}
+			arms = append(arms, &ast.Arm{Pat: pat, Guard: guard, Body: body, P: open.Pos})
+			continue
+		}
 		body := p.parseExpr()
 		p.expectClosing(token.RParen, open)
 		arms = append(arms, &ast.Arm{Pat: pat, Guard: guard, Body: body, P: open.Pos})
@@ -1290,6 +1519,27 @@ func (p *parser) lineEnd() int {
 	return len(p.toks)
 }
 
+// armsEnd is where a ward's bracketed arms have to run up to: the end of the
+// line, or the `into` or `,` that ends a binding's value on it — so that
+// `weave y is ward x (1 : 2) (_ : 0) into y` finds its arms before the `into`.
+func (p *parser) armsEnd() int {
+	end := p.lineEnd()
+	depth := 0
+	for i := p.pos; i < end; i++ {
+		switch p.toks[i].Kind {
+		case token.LParen, token.LBracket, token.LBrace:
+			depth++
+		case token.RParen, token.RBracket, token.RBrace:
+			depth--
+		case token.Into, token.Comma:
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return end
+}
+
 // blockArmsAhead reports whether an indented block opens after this line, which
 // is what says a ward's arms are down there rather than on the line itself.
 func (p *parser) blockArmsAhead() bool {
@@ -1303,7 +1553,7 @@ func (p *parser) blockArmsAhead() bool {
 // reaching the very end of the line counts, which is what keeps a lambda in the
 // middle of a subject from being mistaken for an arm.
 func (p *parser) inlineArmsStart() int {
-	end := p.lineEnd()
+	end := p.armsEnd()
 	start := end
 	for {
 		open := p.groupBefore(start)
@@ -1528,6 +1778,15 @@ func (p *parser) parsePatternAtom() ast.Pattern {
 		return &ast.PText{Value: t.Lit, P: t.Pos}
 	case token.LParen:
 		p.next()
+		// `(pc is p)` inside a constructor pattern: the field named, and only
+		// it. See ast.PNamed.
+		if p.at(token.Lower) && p.peek(1).Kind == token.Is {
+			name := p.next()
+			p.next()
+			inner := p.parsePattern()
+			p.expect(token.RParen)
+			return &ast.PNamed{Name: name.Lit, NameP: name.Pos, Pat: inner, P: t.Pos}
+		}
 		first := p.parsePattern()
 		if !p.at(token.Comma) {
 			p.expect(token.RParen)

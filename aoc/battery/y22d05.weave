@@ -1,0 +1,26 @@
+# 2022 day 5: Supply Stacks. Each stack is a Thread with its top first.
+
+parts is Source through blocks
+
+drawing is parts through first else "" through lines
+
+count is drawing through last else "" through earths through len
+
+layers is drawing through take (dec (len drawing))
+
+stack i is layers as (nth (add 1 (mul 4 i)) this else ' ') through cull (eq ' ')
+
+stacks is under count as stack
+
+moves is parts through second else "" through lines as earths
+
+shift keep st [n from to] is
+  weave lifted is nth (dec from) st else [] through take n
+  weave placed is pick keep lifted (unwind lifted)
+  st through twist (dec from) (drop n) through twist (dec to) (weld this placed)
+shift _ st _ is st
+
+tops st is st as first through heal through spell
+
+[moves through braid (shift Shadow) stacks through tops, moves through braid (shift Light) stacks through tops]
+  through join "\n"

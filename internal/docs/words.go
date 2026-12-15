@@ -33,6 +33,12 @@ var keywords = []Word{
 	{Name: "remember", Section: "Keywords",
 		Means: "marks a definition memoised.",
 		Gloss: "the answers are kept, keyed on the arguments. Every argument must therefore have Eq, and a definition taking none is already computed once."},
+	{Name: "inplace", Section: "Keywords",
+		Means: "marks a loop whose collections must be written in place.",
+		Gloss: "the update a loop makes to a Thread, grid, map or set it carries is written through when the compiler can prove nothing else sees the old one, and copied when it cannot. `inplace` before the name turns that copy into a compile error, with the reason `weave build -why` would give, so a simulation that has to run in place cannot quietly stop doing so."},
+	{Name: "where", Section: "Keywords",
+		Means: "a guard: the clause or arm is taken only when its test holds.",
+		Gloss: "`trend n where gt 0 n is \"up\"`, or in a `ward` arm, `x where gt 10 x gives \"big\"`. The test is one application, read in the scope the pattern bound; brackets buy a whole pipeline. It was once the particle for `sift`, and gave that up: a pipeline filters with `| sift p`."},
 	{Name: "gives", Section: "Keywords",
 		Means: "`:` spelled as a word.",
 		Gloss: "the same token. A line ending in one opens a block."},
@@ -40,12 +46,9 @@ var keywords = []Word{
 	{Name: "through", Section: "Particles",
 		Means: "`|` spelled as a word.",
 		Gloss: "`x through f` is `f x`, and the value goes in last."},
-	{Name: "where", Section: "Particles",
-		Means: "`through sift`.",
-		Gloss: "feeds the test, not the value, so a hole in it makes a function."},
 	{Name: "as", Section: "Particles",
 		Means: "`through bend`.",
-		Gloss: "feeds the function, for the same reason."},
+		Gloss: "feeds the function, so a hole in it makes one: `xs as mul _ 2` doubles every element."},
 	{Name: "else", Section: "Particles",
 		Means: "`through otherwise`.",
 		Gloss: "feeds the value to fall back on. `cell g k else '.'`"},
@@ -97,7 +100,9 @@ var talentWords = []Word{
 	{Name: "Show", Means: "can be rendered.",
 		Gloss: "what `air` and the printed answer use. Text inside a collection comes back quoted, so what is printed reads back."},
 	{Name: "Reckon", Means: "can be counted with.",
-		Gloss: "Earth and Water, and nothing else. A bare number literal starts here and settles on Earth if nothing decides otherwise."},
+		Gloss: "Earth, Water and Heartstone, and nothing else. A bare number literal starts here and settles on Earth if nothing decides otherwise."},
+	{Name: "Whole", Means: "is a whole number.",
+		Gloss: "Reckon without the Water: Earth and Heartstone. What `mod`, `gcd`, `lcm`, `even`, `odd` and `divby` ask for."},
 	{Name: "Bulk", Means: "has a length.",
 		Gloss: "what `len` asks for. Air, Thread, Web, Circle, Pattern, Taveren."},
 	{Name: "Ply", Means: "has its elements in order.",
@@ -107,7 +112,7 @@ var talentWords = []Word{
 // shapeOrder is the order the types are laid out in, which is the order they
 // are worth meeting rather than alphabetical.
 var shapeOrder = []string{
-	"Earth", "Water", "Fire", "Air", "Spirit",
+	"Earth", "Water", "Fire", "Air", "Spirit", "Heartstone",
 	"Thread", "Twine", "Web", "Circle", "Pattern", "Knot", "Taveren",
 	"Hold", "Weaving",
 
@@ -118,20 +123,21 @@ var shapeOrder = []string{
 }
 
 var shapeKinds = map[string]string{
-	"Earth":   "Power",
-	"Water":   "Power",
-	"Fire":    "Power",
-	"Air":     "Power",
-	"Spirit":  "Power",
-	"Thread":  "a -> Thread a",
-	"Twine":   "(a, b), (a, b, c), …",
-	"Web":     "k -> v -> Web k v",
-	"Circle":  "a -> Circle a",
-	"Pattern": "a -> Pattern a",
-	"Knot":    "Knot",
-	"Taveren": "a -> Taveren a",
-	"Hold":    "a -> Hold a",
-	"Weaving": "a -> e -> Weaving a e",
+	"Earth":      "Power",
+	"Water":      "Power",
+	"Fire":       "Power",
+	"Air":        "Power",
+	"Spirit":     "Power",
+	"Heartstone": "Heartstone",
+	"Thread":     "a -> Thread a",
+	"Twine":      "(a, b), (a, b, c), …",
+	"Web":        "k -> v -> Web k v",
+	"Circle":     "a -> Circle a",
+	"Pattern":    "a -> Pattern a",
+	"Knot":       "Knot",
+	"Taveren":    "a -> Taveren a",
+	"Hold":       "a -> Hold a",
+	"Weaving":    "a -> e -> Weaving a e",
 
 	"Hue":   "Hue",
 	"Glyph": "Glyph",
@@ -140,11 +146,12 @@ var shapeKinds = map[string]string{
 }
 
 var shapeGlosses = map[string]string{
-	"Earth":  "the whole number. Sixty-four bits, wrapping, unless the program was built to stop instead.",
-	"Water":  "the number with a point in it. Printed as the shortest text that reads back the same, always with the point, so it is never mistaken for the Earth it is not.",
-	"Fire":   "the one character. A code point, not a byte: `fires` on Air knows the difference.",
-	"Air":    "the text. Immutable, and every verb over it hands back a new one.",
-	"Spirit": "Light or Shadow, and nothing between them.",
+	"Earth":      "the whole number. Sixty-four bits, wrapping, unless the program was built to stop instead.",
+	"Water":      "the number with a point in it. Printed as the shortest text that reads back the same, always with the point, so it is never mistaken for the Earth it is not.",
+	"Fire":       "the one character. A code point, not a byte: `fires` on Air knows the difference.",
+	"Air":        "the text. Immutable, and every verb over it hands back a new one.",
+	"Spirit":     "Light or Shadow, and nothing between them.",
+	"Heartstone": "the whole number that does not break. Any size, at the cost of a box on the heap, so it is what an Earth that overflowed asks for and not what an Earth should be. `hearten` makes one, `earthen` asks whether one will fit back, and every arithmetic verb takes it.",
 
 	"Thread":  "the sequence. Strict, so it is all there; `take`, `drop`, `sever` and `strands` share its storage rather than copying it, and `mend` writes through when nothing else can see it.",
 	"Twine":   "several strands wound into one, and they need not be of a kind. Two is the usual number, and `former` and `latter` open one without a pattern; `thread` casts a Twine of two of a kind to the Thread it already was.",
@@ -161,4 +168,35 @@ var shapeGlosses = map[string]string{
 	"Glyph": "one cell of the screen: a Fire, the colour it is drawn in, and the colour behind it. `paint` builds one over `Plain`, `glyph` says what is behind. A screen is a `Pattern Glyph`, so `place` writes a cell and `warp` lays a whole one out. Needs `daes daemar`.",
 	"Sense": "what a ticking frame knows: what was pressed, and which frame this is. It is a constructor rather than a pair so that it can learn something new — which keys are down, how long they have been — without every game's `step` changing shape, so read it with `key`, `tick` and `beat` rather than taking it apart. Needs `daes daemar`.",
 	"Key":   "what the player pressed. The four arrows, `Enter`, `Space`, `Escape`, and `Stroke` for an ordinary character. A game that ticks is handed a `Hold Key`, because a frame may pass with nothing pressed; one that waits is handed a Key it can rely on. Needs `daes daemar`.",
+}
+
+// forms are the shapes a declaration can take, which have no word to hang a
+// card on: a type, its named fields, a signature, a guard, a destructuring.
+// The tutorial and the spec explain each, and `weave docs` prints them; these
+// cards are so the page answers "how do I write one" without either.
+var forms = []Word{
+	{Name: "Name is A | B Earth", Section: "Declarations",
+		Means: "declares a type and its constructors.",
+		Gloss: "each alternative is a constructor followed by the types of its fields, and a type may take parameters and name itself: `Tree a is Leaf | Node (Tree a) a (Tree a)`. A declared type sorts, prints and hashes for free when its fields do, and every `ward` over one is checked to cover each constructor."},
+	{Name: "(name Type)", Section: "Declarations",
+		Means: "a named field, in a type with one constructor.",
+		Gloss: "`Wizard is Wizard (health Earth) (mana Earth)`. Each name reads its field (`mana w`), and `mend mana 40 w` and `twist mana (sub _ 73) w` change one. A record inside a record is changed by nesting them: `twist cpu (twist pc inc) game`."},
+	{Name: "Ctor (field is value)", Section: "Declarations",
+		Means: "builds a record by naming its fields.",
+		Gloss: "`Wizard (mana is 500) (health is 50)`, in any order, every field once. A constructor is given its fields all by name or all in order, never a mix."},
+	{Name: "Ctor (field is pattern)", Section: "Declarations",
+		Means: "takes apart only the fields it names.",
+		Gloss: "`drained (Wizard (mana is m)) is lt 100 m` matches every other field whatever it holds, so the pattern stays right when a field is added."},
+	{Name: "name :: Type", Section: "Declarations",
+		Means: "a signature, on the line before the definition.",
+		Gloss: "`double :: Earth -> Earth`. Never required — every type is inferred — but it says what was meant, and the definition is checked against it."},
+	{Name: "f pattern where test is body", Section: "Declarations",
+		Means: "a clause taken only when its test holds.",
+		Gloss: "`collatz n where even n is …`. The test reads what the patterns bound. A guarded clause covers nothing, so a set of them still needs a clause that always matches; `glimpse` before the name supplies one that answers `Stilled`."},
+	{Name: "(a, b) is value", Section: "Declarations",
+		Means: "takes a value apart instead of naming it.",
+		Gloss: "at the top level and after `weave`, a bracketed pattern or `_` binds every name in it: `(rows, cols) is shape g`, `weave [first ..rest] is xs`, `weave (Cpu (pc is p)) is cpu`."},
+	{Name: "# comment", Section: "Declarations",
+		Means: "a comment, to the end of the line.",
+		Gloss: "`weave fmt` keeps every comment where it was written."},
 }

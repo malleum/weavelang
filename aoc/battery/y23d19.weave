@@ -1,0 +1,62 @@
+# 2023 day 19: Aplenty. Rules read with a regular expression; then every part
+# at once, as four ranges cut by each rule they meet.
+
+Rule is Test Earth Air Earth Air | Go Air
+
+category "x" is 0
+category "m" is 1
+category "a" is 2
+category _ is 3
+
+rule text is
+  ward snare "([xmas])([<>])(\\d+):(\\w+)" text
+    Held (c, op, n, to) gives Test (category c) op (earth n else 0) to
+    Stilled gives Go text
+
+workflow line is
+  weave name is split "{" line through first else ""
+  weave body is split "{" line through second else "" through cutend "}"
+  (name, body through split "," as rule)
+
+sections is Source through blocks
+
+flows is sections through first else "" through lines as workflow through web
+
+parts is sections through second else "" through lines as earths
+
+passes part (Test c "<" n _) is lt n (nth c part else 0)
+passes part (Test c _ n _) is gt n (nth c part else 0)
+passes _ (Go _) is Light
+
+target (Test _ _ _ to) is to
+target (Go to) is to
+
+accepted _ "A" is Light
+accepted _ "R" is Shadow
+accepted part name is
+  ward get flows name else [] through seek (passes part)
+    Held r  gives accepted part (target r)
+    Stilled gives Shadow
+
+# Every part at once: a box of four inclusive ranges.
+hollow box is box through any (gt latter former)
+
+tally box _ where hollow box is 0
+tally box "A" is box as ((lo, hi) gives inc (sub hi lo)) through prod
+tally box "R" is 0
+tally box name is
+  get flows name else [] through braid apply (box, 0) through latter
+
+# A rule sends the part of the box it matches on, and leaves the rest for the
+# rules after it.
+apply (box, total) (Go to) is (box, add total (tally box to))
+apply (box, total) (Test c op n to) is
+  weave (lo, hi) is nth c box else (1, 0)
+  weave (yes, no) is
+    pick (eq "<" op) ((lo, min hi (dec n)), (max lo n, hi))
+      ((max lo (inc n), hi), (lo, min hi n))
+  (mend c no box, add total (tally (mend c yes box) to))
+
+[parts through sift (accepted this "in") as sum through sum, tally (copies 4 (1, 4_000)) "in"]
+  as air
+  through join "\n"

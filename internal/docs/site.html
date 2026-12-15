@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if eq .Section "home"}}Weave — a language for Advent of Code{{else}}{{.Title}} · Weave{{end}}</title>
+{{if .Token}}<meta name="weave-run" content="{{.Token}}">{{end}}
+<link rel="stylesheet" href="{{.Root}}assets/site.css">
+<script>
+  // Before anything paints, so a dark page never flashes light.
+  try { var t = localStorage.getItem("weave-theme"); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+</head>
+<body class="section-{{.Section}}" data-root="{{.Root}}">
+<header class="top">
+  <div class="top-bar">
+    <a class="wordmark" href="{{.Root}}index.html">weave<span>.</span></a>
+    <nav class="top-nav">
+      {{range .Nav}}<a href="{{.Path}}"{{if .Current}} class="current"{{end}}>{{.Title}}</a>{{end}}
+    </nav>
+    <div class="grow"></div>
+    <div class="search">
+      <input id="q" type="search" placeholder="Search — press /" autocomplete="off" spellcheck="false" aria-label="Search the docs">
+      <div id="results" hidden></div>
+    </div>
+    <button id="theme" class="icon" title="Switch light and dark" aria-label="Switch light and dark">◐</button>
+    <button id="menu" class="icon" title="Pages" aria-label="Pages">☰</button>
+  </div>
+</header>
+
+<div class="frame{{if not .Side}} wide{{end}}{{if eq .Section "play"}} play{{end}}">
+  {{if .Side}}
+  <aside class="side">
+    <div class="side-inner">
+      {{range .Side}}<a href="{{rel $.Root .Path}}"{{if .Current}} class="current"{{end}}>{{.Title}}{{if .Note}}{{if eq $.Section "reference"}}<span class="n">{{.Note}}</span>{{end}}{{end}}</a>{{end}}
+    </div>
+  </aside>
+  {{end}}
+
+  <main class="content">
+    {{if eq .Section "play"}}
+      <div class="play-head">
+        <h1>Playground</h1>
+        <p class="lead">Write a program, give it input, and run it. The value of every line appears beside it. <kbd>Ctrl</kbd>+<kbd>Enter</kbd> runs; the link in your address bar keeps the program.</p>
+      </div>
+      <div id="playground"></div>
+    {{else}}
+      {{if ne .Section "home"}}
+      <h1 class="page-title">{{.TitleHTML}}</h1>
+      {{if .Lead}}<p class="lead">{{.Lead}}</p>{{end}}
+      {{end}}
+      <article class="doc-body">{{.Body}}</article>
+      {{if or .Prev .Next}}
+      <div class="pager">
+        {{if .Prev}}<a class="prev" href="{{$.Root}}{{.Prev.Path}}"><span>Previous</span>{{.Prev.Title}}</a>{{else}}<span></span>{{end}}
+        {{if .Next}}<a class="next" href="{{$.Root}}{{.Next.Path}}"><span>Next</span>{{.Next.Title}}</a>{{end}}
+      </div>
+      {{end}}
+    {{end}}
+  </main>
+
+  {{if .Outline}}
+  <aside class="outline">
+    <div class="outline-inner">
+      <div class="outline-title">On this page</div>
+      {{range .Outline}}<a href="#{{.ID}}" class="l{{.Level}}">{{.Text}}</a>{{end}}
+    </div>
+  </aside>
+  {{end}}
+</div>
+
+<div id="runbar" hidden></div>
+<script src="{{.Root}}assets/words.js"></script>
+<script src="{{.Root}}assets/site.js"></script>
+</body>
+</html>

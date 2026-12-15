@@ -1,0 +1,52 @@
+# 2022 day 13: Distress Signal. A packet is a number or a list of packets.
+
+Packet is Num Earth | List (Thread Packet)
+
+# Reading one value off the front of some characters: the value, and what is left.
+value ['[' ..rest] is elems rest []
+value cs is
+  weave digits is cs through takewhile isdigit
+  (Num (spell digits through earth else 0), drop (len digits) cs)
+
+elems [']' ..rest] seen is (List seen, rest)
+elems [',' ..rest] seen is elems rest seen
+elems cs seen is
+  weave (v, rest) is value cs
+  elems rest (seen through weld [v])
+
+packet line is line through fires through value through former
+
+# How two packets compare: negative when they are in the right order.
+order (Num a) (Num b) is sign (sub a b)
+order (List xs) (List ys) is lists xs ys
+order (Num a) ys is order (List [(Num a)]) ys
+order xs (Num b) is order xs (List [(Num b)])
+
+lists [] [] is 0
+lists [] _ is neg 1
+lists _ [] is 1
+lists [x ..xs] [y ..ys] is
+  weave o is order x y
+  pick (eq 0 o) (lists xs ys) o
+
+packets is Source through lines through cull empty as packet
+
+pairs2 is packets through chunk 2
+
+part1 is
+  pairs2
+    through enum
+    through sift
+      ((_, pair) gives lt 0 (order (first pair else two) (last pair else two)))
+    as ((i, _) gives inc i)
+    through sum
+
+before d is packets through count (p gives lt 0 (order p d))
+
+two is List [(List [(Num 2)])]
+
+six is List [(List [(Num 6)])]
+
+part2 is mul (inc (before two)) (add 2 (before six))
+
+[part1 part2] as air through join "\n"

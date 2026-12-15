@@ -1,0 +1,63 @@
+# 2021 day 16: Packet Decoder. Hexadecimal to bits, then a packet read off the
+# front: what it is worth, and the bits that follow it.
+
+bits is
+  Source
+    through scour
+    through fires
+    as (c gives unbase 16 (spell [c]) else 0 through base 2 through padl 4 '0')
+    through join ""
+
+number b is unbase 2 b else 0
+
+Packet is Literal Earth Earth | Operator Earth Earth (Thread Packet)
+
+packet b is
+  weave version is number (take 3 b)
+  weave kind is number (take 3 (drop 3 b))
+  pick (eq 4 kind) (literal version (drop 6 b) 0)
+    (operator version kind (drop 6 b))
+
+literal version b acc is
+  weave value is add (mul 16 acc) (number (take 4 (drop 1 b)))
+  pick (starts "1" b) (literal version (drop 5 b) value)
+    (Literal version value, drop 5 b)
+
+operator version kind b where starts "0" b is
+  weave size is number (take 15 (drop 1 b))
+  weave (subs, _) is several (take size (drop 16 b)) []
+  (Operator version kind subs, drop (add 16 size) b)
+operator version kind b is
+  weave (subs, rest) is counted (number (take 11 (drop 1 b))) (drop 12 b) []
+  (Operator version kind subs, rest)
+
+several b seen where empty b is (seen, b)
+several b seen is
+  weave (p, rest) is packet b
+  several rest (seen through weld [p])
+
+counted 0 b seen is (seen, b)
+counted n b seen is
+  weave (p, rest) is packet b
+  counted (dec n) rest (seen through weld [p])
+
+versions (Literal v _) is v
+versions (Operator v _ subs) is subs as versions through sum through add v
+
+worth (Literal _ value) is value
+worth (Operator _ kind subs) is
+  weave vs is subs as worth
+  weave a is first vs else 0
+  weave b is second vs else 0
+  ward kind
+    0 gives sum vs
+    1 gives prod vs
+    2 gives low vs else 0
+    3 gives high vs else 0
+    5 gives pick (gt b a) 1 0
+    6 gives pick (lt b a) 1 0
+    _ gives pick (eq b a) 1 0
+
+top is packet bits through former
+
+[versions top, worth top] as air through join "\n"

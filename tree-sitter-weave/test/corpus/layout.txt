@@ -378,3 +378,99 @@ f taken gems is ward eq (len taken) (len gems)
       (ward_arm
         pattern: (constructor)
         body: (text)))))
+
+================================================================================
+A line opening with `else` or `failing` continues the one above
+================================================================================
+
+answer = [1] | first
+else 0
+
+through_all xs = xs | failing_count
+  failing 0
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    body: (pipeline
+      (pipeline
+        (thread
+          (integer))
+        (identifier))
+      (integer)))
+  (definition
+    name: (identifier)
+    parameters: (identifier)
+    body: (pipeline
+      (pipeline
+        (identifier)
+        (identifier))
+      (integer))))
+
+================================================================================
+A name that starts with a particle is a name
+================================================================================
+
+a = 1
+
+through_all = 2
+
+as_list = 3
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    body: (integer))
+  (definition
+    name: (identifier)
+    body: (integer))
+  (definition
+    name: (identifier)
+    body: (integer)))
+
+================================================================================
+A lambda ending at its colon has a block below it
+================================================================================
+
+c is f (row gives
+  weave x is g row
+  h x)
+
+d is ward 2 (2 gives
+  weave a is 3
+  a) (_ gives 0)
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (definition
+    name: (identifier)
+    body: (application
+      function: (identifier)
+      arguments: (lambda
+        parameters: (identifier)
+        body: (local_binding
+          name: (identifier)
+          value: (application
+            function: (identifier)
+            arguments: (identifier)))
+        body: (application
+          function: (identifier)
+          arguments: (identifier)))))
+  (definition
+    name: (identifier)
+    body: (ward
+      subject: (integer)
+      (ward_arm_inline
+        pattern: (integer)
+        body: (local_binding
+          name: (identifier)
+          value: (integer))
+        body: (identifier))
+      (ward_arm_inline
+        pattern: (wildcard)
+        body: (integer)))))

@@ -313,6 +313,63 @@ step turns (under 5000) | sum
 	}
 }
 
+// The same handover in a loop that answers something other than its set — a
+// seen-set of (position, heading) states, which is Advent of Code 2024 day 6.
+// Like that puzzle it walks many times, once per candidate, and a walk that
+// path-copies outgrows its region and evacuates into staging blocks its answer
+// may still point into: a hundred walks of twenty thousand steps took 308 MB.
+// Written through, the set stays small enough never to evacuate, and the same
+// program fits in 5.6 MB.
+func TestABindingThatHandsASetOverInALoopCostsNoCopy(t *testing.T) {
+	const src = `rounds is earths Source through first else 0
+
+walk s n seen is
+  weave seen2 is insert seen (knot (mod n 60) (div n 60), mod (add n s) 4)
+  ward n
+    0 gives Held seen2
+    _ gives pick (member seen2 (knot 0 0, 9)) Stilled (walk s (dec n) seen2)
+
+under rounds | count (s : walk s 20000 (circle []) | holds)
+`
+	got, done := runCapped(t, "seenset.weave", src, "100\n", 48)
+	if !done {
+		t.Fatalf("a loop that should write through its set ran out of memory:\n%s", got)
+	}
+	if got != "100" {
+		t.Errorf("got %q, want %q", got, "100")
+	}
+}
+
+// What makes that handover safe to leave by is the disown on the way out: the
+// set a loop hands back inside `Held` may be kept, and a second loop over it
+// must copy rather than write through what the first caller still holds. Here
+// `a` is read only after `b` has been built from it, which is the order that
+// shows the difference.
+func TestASetHandedOverInALoopIsSharedWhenItLeaves(t *testing.T) {
+	const src = `collect n seen is
+  weave seen2 is insert seen (n, 0)
+  ward n
+    0 gives Held seen2
+    _ gives collect (dec n) seen2
+
+counted n seen is
+  weave seen2 is insert seen n
+  ward n
+    0 gives Held seen2
+    _ gives counted (dec n) seen2
+
+a is collect 3 (circle []) else circle []
+b is collect 7 a else circle []
+c is counted 3 (circle []) else circle []
+d is counted 7 c else circle []
+
+[len b, len a, len d, len c] as air through join " "
+`
+	if got := strings.TrimSpace(compileAndRun(t, "leaves.weave", src, "")); got != "8 4 8 4" {
+		t.Errorf("got %q, want %q", got, "8 4 8 4")
+	}
+}
+
 // The buffer with nobody to name it: a chain built for one call and reachable
 // from nothing afterwards. Two thousand turns over a two-thousand element chain
 // is 64 MB of arrays that were read once each and then abandoned, and the
@@ -356,5 +413,29 @@ under turns | bend offers | braid (acc w : add acc (get w 5 else 0)) 0
 	// Key 5 is in the Web only while n <= 5, holding (5-n)*n.
 	if got != "20" {
 		t.Errorf("got %q, want %q", got, "20")
+	}
+}
+
+// A cycle found with `flow f s | dupe`: the table of states seen crosses every
+// turn, but nothing else a turn builds does. Each turn here builds and reverses
+// a 2000-element Thread to get from one state to the next, about 32 KB, so the
+// 5000 turns before the cycle closes are 160 MB kept. The ceiling is 32 MB.
+// The table itself and the states in it are copied out with the flow's value,
+// which is what lets the rest go; 2023 day 14 held 560 MB this way.
+func TestAFlowFindingACycleHandsBackItsTurns(t *testing.T) {
+	const src = `step s is
+  weave n is first s else 0
+  weave junk is under 2000 as (i gives add i n) through unwind
+  [mod (sub (first junk else 0) 1998) 5000, n]
+
+flow step [0, 0] through dupe else (0, 0, [0]) through air
+`
+	got, done := runCapped(t, "cycle.weave", src, "", 32)
+	if !done {
+		t.Fatalf("a flow finding a cycle kept its turns:\n%s", got)
+	}
+	want := "(5001, 1, [1 0])"
+	if got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

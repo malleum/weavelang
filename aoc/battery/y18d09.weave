@@ -1,0 +1,36 @@
+# 2018 day 9: the marble game, on a ring kept as two Threads of links.
+#
+# `next` and `prev` say, for each marble, which marble sits after and before
+# it. Placing a marble and taking one away are a handful of `mend`s, and a
+# loop that hands both Threads straight back to itself writes them in place:
+# part two's seven million marbles take a fraction of a second. A deque would
+# do the same job; this is how to do it without one. `inplace` makes the
+# compiler refuse the loop if a change ever made it copy either Thread.
+game is Source through earths
+
+players is nth 0 game else 1
+
+worth is nth 1 game else 0
+
+back prev k n is pick (eq 0 n) k (back prev (nth k prev else 0) (dec n))
+
+inplace play top m cur next prev scores where gt top m is
+  scores through high else 0
+play top m cur next prev scores where divby 23 m is
+  weave r is back prev cur 7
+  weave before is nth r prev else 0
+  weave after is nth r next else 0
+  play top (inc m) after (mend before after next) (mend after before prev)
+    (twist (mod m players) (add (add m r)) scores)
+play top m cur next prev scores is
+  weave a is nth cur next else 0
+  weave b is nth a next else 0
+  play top (inc m) m (next through mend a m through mend m b)
+    (prev through mend m a through mend b m)
+    scores
+
+best top is
+  weave ring is copies (inc top) 0
+  play top 1 0 ring ring (copies players 0)
+
+[best worth, best (mul 100 worth)] as air through join "\n"

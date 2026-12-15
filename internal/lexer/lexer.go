@@ -34,7 +34,12 @@ type lexer struct {
 	line int
 	col  int
 
-	depth   int   // bracket nesting depth; >0 suspends layout
+	depth int // bracket nesting depth; >0 suspends layout
+	// brackets are the kinds of the brackets open, innermost last.
+	brackets []token.Kind
+	// blocks are the lambda bodies written as indented blocks, innermost
+	// last. Inside one, layout is back on at its bracket depth. See openBlock.
+	blocks  []lambdaBlock
 	indents []int // stack of active indentation columns, always starting at 0
 	atLine  bool  // true when positioned at the start of a logical line
 	emitted bool  // whether the current logical line produced any token
@@ -58,6 +63,10 @@ func Lex(src string, bag *diag.Bag) []token.Token {
 // LexAll scans src and returns its tokens along with the comments, which the
 // formatter needs and every other phase ignores.
 func LexAll(src string, bag *diag.Bag) ([]token.Token, []token.Comment) {
+	// A byte-order mark is not part of the program. An editor that writes one
+	// puts it before the first name, and read as a letter it made `x is 1`
+	// define a name nobody could type.
+	src = strings.TrimPrefix(src, "\ufeff")
 	l := &lexer{
 		src:     src,
 		bag:     bag,
@@ -70,9 +79,74 @@ func LexAll(src string, bag *diag.Bag) ([]token.Token, []token.Comment) {
 	return l.toks, l.comments
 }
 
+// lambdaBlock is a lambda whose body is an indented block: `(row :` at the end
+// of a line, the body on the lines below. Brackets suspend layout, so that a
+// call can be broken across lines anywhere inside them; this turns it back on
+// for the lambda's own body, as if the body were a definition's, until the
+// bracket closes.
+type lambdaBlock struct {
+	depth int   // the bracket depth inside the lambda's `(`
+	base  int   // the indentation of the line the `(` is on
+	saved []int // the indentation stack outside, restored at the `)`
+	ward  bool  // whether the line outside had a `ward`
+}
+
+// layoutOn reports whether newlines and indentation mean anything here: at
+// the top level, or directly inside a lambda written as a block.
+func (l *lexer) layoutOn() bool {
+	if l.depth == 0 {
+		return true
+	}
+	n := len(l.blocks)
+	return n > 0 && l.blocks[n-1].depth == l.depth
+}
+
+// opensBlock reports whether the newline at the cursor ends a line whose last
+// token is the `:` of a lambda — `(row :` with nothing after it — directly
+// inside its own `(`. That newline starts an indented body.
+func (l *lexer) opensBlock() bool {
+	n := len(l.brackets)
+	return l.depth > 0 && !l.layoutOn() && l.lastKind == token.Colon &&
+		n > 0 && l.brackets[n-1] == token.LParen
+}
+
+// openBlock turns layout on for a lambda's body. The body is laid out against
+// the line the lambda starts on, so its lines are indented past that line's
+// indentation exactly as a definition's body is past the definition's.
+func (l *lexer) openBlock() {
+	start := strings.LastIndexByte(l.src[:l.off], '\n') + 1
+	base := 0
+	for i := start; i < len(l.src) && (l.src[i] == ' ' || l.src[i] == '\t'); i++ {
+		if l.src[i] == '\t' {
+			base += IndentWidth
+		} else {
+			base++
+		}
+	}
+	l.blocks = append(l.blocks, lambdaBlock{depth: l.depth, base: base, saved: l.indents, ward: l.hasWard})
+	l.indents = []int{base}
+}
+
+// closeBlock ends a lambda's block body at its `)`: the last line ends, every
+// block opened inside it closes, and the indentation outside comes back.
+func (l *lexer) closeBlock(pos token.Pos) {
+	n := len(l.blocks)
+	b := l.blocks[n-1]
+	l.blocks = l.blocks[:n-1]
+	if l.emitted {
+		l.push(token.Token{Kind: token.Newline, Pos: pos})
+	}
+	for len(l.indents) > 1 {
+		l.indents = l.indents[:len(l.indents)-1]
+		l.push(token.Token{Kind: token.Dedent, Pos: pos})
+	}
+	l.indents = b.saved
+	l.hasWard = b.ward
+}
+
 func (l *lexer) run() {
 	for {
-		if l.atLine && l.depth == 0 {
+		if l.atLine && l.layoutOn() {
 			if !l.layout() {
 				break
 			}
@@ -99,6 +173,12 @@ func (l *lexer) layout() bool {
 		width, ok := l.measureIndent()
 		if !ok {
 			return false
+		}
+		// Inside a lambda's block, a line less indented than the line the
+		// lambda began on — the `)` put back under its line, say — closes
+		// what it can and no more; the bracket closes the rest.
+		if n := len(l.blocks); n > 0 && l.depth > 0 && width < l.blocks[n-1].base {
+			width = l.blocks[n-1].base
 		}
 		if l.eof() {
 			return false
@@ -264,6 +344,11 @@ func (l *lexer) newlineToken() {
 // finish closes out the token stream at end of input.
 func (l *lexer) finish() {
 	pos := l.pos()
+	// A lambda block whose bracket never closed is closed here, so the parser
+	// sees its body end and reports the bracket rather than the layout.
+	for len(l.blocks) > 0 {
+		l.closeBlock(pos)
+	}
 	if l.emitted {
 		l.push(token.Token{Kind: token.Newline, Pos: pos})
 	}
@@ -331,31 +416,40 @@ func (l *lexer) scanToken() {
 		// `=` is an accepted alias for `is`.
 		l.push(token.Token{Kind: token.Is, Pos: pos, Lit: "="})
 	case '(':
-		l.depth++
+		l.openBracket(token.LParen)
 		l.push(token.Token{Kind: token.LParen, Pos: pos})
 	case ')':
-		l.closeBracket()
+		l.closeBracket(pos)
 		l.push(token.Token{Kind: token.RParen, Pos: pos})
 	case '[':
-		l.depth++
+		l.openBracket(token.LBracket)
 		l.push(token.Token{Kind: token.LBracket, Pos: pos})
 	case ']':
-		l.closeBracket()
+		l.closeBracket(pos)
 		l.push(token.Token{Kind: token.RBracket, Pos: pos})
 	case '{':
-		l.depth++
+		l.openBracket(token.LBrace)
 		l.push(token.Token{Kind: token.LBrace, Pos: pos})
 	case '}':
-		l.closeBracket()
+		l.closeBracket(pos)
 		l.push(token.Token{Kind: token.RBrace, Pos: pos})
 	default:
 		l.bag.Add(pos, "unexpected character %q", string(c))
 	}
 }
 
-func (l *lexer) closeBracket() {
+func (l *lexer) openBracket(k token.Kind) {
+	l.depth++
+	l.brackets = append(l.brackets, k)
+}
+
+func (l *lexer) closeBracket(pos token.Pos) {
+	if n := len(l.blocks); n > 0 && l.blocks[n-1].depth == l.depth {
+		l.closeBlock(pos)
+	}
 	if l.depth > 0 {
 		l.depth--
+		l.brackets = l.brackets[:len(l.brackets)-1]
 	}
 }
 
@@ -398,10 +492,13 @@ func (l *lexer) scanNumber(pos token.Pos) {
 		return
 	}
 	n, err := strconv.ParseInt(clean, 10, 64)
+	big := ""
 	if err != nil {
-		l.bag.AddHint(pos, "Earth values are 64-bit", "Earth literal %q is out of range", lit)
+		// Too long for an Earth is a Heartstone, which the checker insists on.
+		big = strings.TrimLeft(clean, "0")
+		n = 0
 	}
-	l.push(token.Token{Kind: token.Int, Pos: pos, Lit: lit, Int: n})
+	l.push(token.Token{Kind: token.Int, Pos: pos, Lit: lit, Int: n, Big: big})
 }
 
 func (l *lexer) scanChar(pos token.Pos) {
@@ -488,8 +585,13 @@ func (l *lexer) skipSpaceAndComments() {
 		case '#':
 			l.skipComment()
 		case '\n':
-			// Inside brackets a newline is pure whitespace.
-			if l.depth > 0 {
+			// Inside brackets a newline is pure whitespace — unless it ends
+			// `(row :`, which starts a lambda body laid out as a block.
+			if l.opensBlock() {
+				l.openBlock()
+				return
+			}
+			if !l.layoutOn() {
 				l.advance()
 				continue
 			}
@@ -520,7 +622,7 @@ func (l *lexer) push(t token.Token) {
 		// `glimpse` opens a block of arms exactly as `ward` does — it is the
 		// same form, differing only in what the arms mean — so the layout rule
 		// has to know both or the indented form of one of them does not parse.
-		if (t.Kind == token.Ward || t.Kind == token.Glimpse) && l.depth == 0 {
+		if (t.Kind == token.Ward || t.Kind == token.Glimpse) && l.layoutOn() {
 			l.hasWard = true
 		}
 	}
@@ -551,10 +653,16 @@ func (l *lexer) advance() {
 	if l.src[l.off] == '\n' {
 		l.line++
 		l.col = 1
-	} else {
-		l.col++
+		l.off++
+		return
 	}
-	l.off++
+	// A column is a rune, whichever path through the lexer steps over it: a
+	// name may hold letters past ASCII, and counting their bytes put every
+	// column after one on the line out — in the caret under an error, and in
+	// the editor, which asks about a place by its column.
+	_, size := utf8.DecodeRuneInString(l.src[l.off:])
+	l.col++
+	l.off += size
 }
 
 // advanceRune consumes a multi-byte rune as a single column.

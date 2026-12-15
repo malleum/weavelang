@@ -180,6 +180,13 @@ func (g *gen) emitMergedGroup(group tailGroup) {
 
 	g.decls = append(g.decls, fmt.Sprintf("static Value %s(int which, Value *slots);", loop))
 
+	// Which shared slots may be written through. It is one answer for the whole
+	// group, since the slot is one C variable however many members there are.
+	owned := g.groupOwnedSlots(group.members, width)
+	for _, d := range group.members {
+		g.checkInPlace(d, owned[:d.Arity()], g.consumed[d.Name], true)
+	}
+
 	// Each member's entry point fills the shared slots from its own arguments
 	// and enters the loop at its own index. The copy happens here rather than
 	// inside the loop because the members' arities differ: only the entering
@@ -192,24 +199,27 @@ func (g *gen) emitMergedGroup(group tailGroup) {
 		}
 		g.decls = append(g.decls, fmt.Sprintf("static Value %s(Value *env, Value *args);", cname))
 
-		var copies strings.Builder
+		// A slot the loop writes through is filled here from an argument the
+		// caller may only have lent, so whatever mark it carries comes off on
+		// the way in and goes back on the way out. See w_lend.
+		var copies, unlend strings.Builder
 		for j := 0; j < d.Arity(); j++ {
 			fmt.Fprintf(&copies, "  slots[%d] = args[%d];\n", j, j)
+			if owned[j] {
+				fmt.Fprintf(&copies, "  WObj *lent%d = w_lend(args[%d]);\n", j, j)
+				fmt.Fprintf(&unlend, "  out = w_unlend(lent%d, out);\n", j)
+			}
 		}
 		g.defs = append(g.defs, fmt.Sprintf(
 			"static Value %s(Value *env, Value *args) {\n  (void)env;\n"+
-				"  Value slots[%d];\n%s  return %s(%d, slots);\n}\n",
-			cname, width, copies.String(), loop, i))
+				"  Value slots[%d];\n%s  Value out = %s(%d, slots);\n%s  return out;\n}\n",
+			cname, width, copies.String(), loop, i, unlend.String()))
 	}
 
 	slots := make([]string, width)
 	for i := range slots {
 		slots[i] = fmt.Sprintf("slots[%d]", i)
 	}
-
-	// Which shared slots may be written through. It is one answer for the whole
-	// group, since the slot is one C variable however many members there are.
-	owned := g.groupOwnedSlots(group.members, width)
 
 	b := &body{g: g}
 	b.open("static Value %s(int which, Value *slots) {", loop)
@@ -249,7 +259,9 @@ func (g *gen) emitMergedGroup(group tailGroup) {
 			arity:     arity,
 			slots:     slots,
 		}
+		g.emitting = d.Name
 		g.emitClauses(b, d, params, ti)
+		g.emitting = ""
 		b.close("}")
 	}
 	b.close("}")

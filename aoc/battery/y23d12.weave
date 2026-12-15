@@ -1,0 +1,29 @@
+# 2023 day 12: Hot Springs. Count the arrangements, remembering each suffix.
+
+remember ways [] [] is 1
+ways [] _ is 0
+ways ['.' ..rest] groups is ways rest groups
+ways ['#' ..rest] groups is spring (weld rest "#") groups
+ways ['?' ..rest] groups is
+  add (ways rest groups) (spring (weld rest "#") groups)
+ways [_ ..rest] groups is ways rest groups
+
+# A run of `n` springs starts here: it has to fit, and be followed by a gap.
+spring _ [] is 0
+spring s [n ..more] where lt n (len s) is 0
+spring s [n ..more] where contains "." (take n s) is 0
+spring s [n ..more] where eq '#' (nth n s else '.') is 0
+spring s [n ..more] is ways (drop (inc n) s) more
+
+record line is
+  ward words line
+    [springs counts] gives (springs, earths counts)
+    _ gives ("", [])
+
+unfold (s, g) is (repeat 5 [s] through join "?", repeat 5 g)
+
+records is Source through lines through cull empty as record
+
+[records as (ways former latter) through sum, records as unfold as (ways former latter) through sum]
+  as air
+  through join "\n"

@@ -39,6 +39,7 @@ typedef enum {
   W_TAVEREN, // priority queue
   W_LINK,    // disjoint sets: who is joined to whom
   W_DATA,    // a constructor of a declared sum type
+  W_HEART,   // a whole number of any size: see heart.c
 } WTag;
 
 typedef struct WObj WObj;
@@ -80,6 +81,15 @@ struct WObj {
 // The two states of WObj.rc.
 #define W_SHARED 0
 #define W_OWNED 1
+
+// A Heartstone: a sign and a magnitude in base-2^32 limbs, least significant
+// first, none of them zero at the top. Zero has no limbs. See heart.c.
+typedef struct {
+  WObj obj;
+  int32_t sign;
+  uint32_t len;
+  uint32_t d[];
+} WHeart;
 
 typedef struct {
   WObj obj;
@@ -124,11 +134,66 @@ typedef struct {
 #define W_THR_TAG 0xFFu
 #define W_THR_BORROWED 0x100u
 
+// A Thread that `weld` has added to keeps room for the next thing added.
+//
+// Putting an element on the end of a list is the commonest thing a loop does
+// to one, and it used to copy the list: twenty thousand appends copied two
+// hundred million elements. Now the copy a `weld` makes is given room to
+// spare, and a WRoom in front of its elements says how much there is and how
+// much has been used. A `weld` onto a Thread that reaches exactly as far as
+// its storage has been used — the tip — writes the new elements after the old
+// ones and answers with a new header over the same storage, one element
+// longer. The Thread it was handed is not touched: it still names the elements
+// it named, and nothing ever writes below `used`.
+//
+// Two Threads can therefore share storage without either being a window on
+// the other, which changes two things everything else has to know:
+//
+//   - Neither owns the storage, so neither may hand it back. W_THR_ROOMY is on
+//     every header whose elements start where a WRoom ends.
+//   - Storage older than a region may hold an element built inside it, written
+//     there by a later `weld`. So when a Thread over such storage is copied out
+//     of a region its elements are always looked at, however old the storage
+//     is. A window on it has the same problem and no WRoom to say so, which is
+//     what W_THR_LOOSE is for.
+//
+// Nothing here is ever owned: the Threads `mend` writes through are copies made
+// with a buffer of their own, exactly the right size.
+#define W_THR_ROOMY 0x200u
+#define W_THR_LOOSE 0x400u
+
+// Text that `weld` has added to keeps room the same way, with the same WRoom
+// in front of its bytes and the flag in its header's kind. Text is simpler:
+// its bytes hold no pointers, so nothing about regions changes, and nothing
+// ever frees text storage piecemeal — only a region's release takes it back,
+// and that takes the whole block. A header made by anything but `weld` (a
+// `take` or `drop` of roomy text among them) carries no flag, and so is never
+// added to in place.
+#define W_AIR_ROOMY 0x200u
+
+typedef struct {
+  size_t cap;  // how many elements the storage has room for
+  size_t used; // how many have been written, by anyone
+} WRoom;
+
 // thr_is_packed and thr_tag are how a verb asks which layout it was handed
 // without reaching into the header itself. A verb that can build its answer
 // packed asks these first and takes the other branch; one that cannot asks
 // thr_boxed and forgets there were ever two.
 static inline bool thr_is_packed(const WThread *t) { return t->elems == NULL; }
+
+// thr_shares reports whether a Thread's storage is `weld`'s, with other
+// Threads over it: one that must not be freed with this Thread, and must be
+// read through when this Thread is copied out of a region.
+static inline bool thr_shares(const WThread *t) {
+  return (t->obj.kind & (W_THR_ROOMY | W_THR_LOOSE)) != 0;
+}
+
+// thr_room is the WRoom in front of a roomy Thread's elements.
+static inline WRoom *thr_room(const WThread *t) {
+  const void *at = t->elems != NULL ? (const void *)t->elems : (const void *)t->raw;
+  return (WRoom *)((char *)at - sizeof(WRoom));
+}
 static inline uint32_t thr_tag(const WThread *t) { return t->obj.kind & W_THR_TAG; }
 
 // thr_boxed hands back a Thread's elements as an ordinary array, unpacking it
@@ -279,10 +344,16 @@ static inline Value w_water(double d) {
   v.water = d;
   return v;
 }
+// A Fire fills four bytes of the payload, and the other four are written as
+// zero rather than left as they were. That is what lets a Thread of Fires pack
+// the way a Thread of Earths does: the payload read back as an int64_t is the
+// rune and nothing else, so two packed Threads compare, hash and copy by their
+// payloads alone.
 static inline Value w_fire(uint32_t r) {
   Value v;
   v.tag = W_FIRE;
-  v.fire = r;
+  v.aux = 0;
+  v.earth = (int64_t)r;
   return v;
 }
 static inline Value w_spirit(bool b) {
@@ -317,6 +388,13 @@ extern char *w_bump, *w_bump_end;
 extern uint64_t w_serial, w_frees;
 void *w_alloc_slow(size_t bytes);
 
+// w_fresh_only is non-zero while a region that will be evacuated is open: see
+// w_step_open. An evacuation tells what the region made by its address — what
+// lies in the storage taken since the mark — so nothing inside one may reuse a
+// block freed before it. A Thread's array that did would sit at an old address
+// and be left behind, with the elements it points to released under it.
+extern int w_fresh_only;
+
 static inline void *w_alloc_impl(size_t bytes) {
   bytes = (bytes + 15) & ~(size_t)15; // keep 16-byte alignment
   if (bytes == 0)
@@ -324,7 +402,7 @@ static inline void *w_alloc_impl(size_t bytes) {
   size_t words = bytes >> 4;
   if (words < W_SMALL_CLASSES) {
     void *p = w_small[words];
-    if (p) {
+    if (p && !w_fresh_only) {
       w_small[words] = *(void **)p;
       return p;
     }
@@ -373,6 +451,15 @@ static inline WMark w_mark(void) {
 // This matters more than it looks. The slow path walks the whole chunk list,
 // which on a large heap is long, and a search calls this once per node — day 12
 // releases fifteen million times and allocates on almost none of them.
+#ifdef WEAVE_POISON
+// The build the tests ask for with WEAVE_POISON=1 in the environment: what a
+// region hands back is overwritten before it goes, so a pointer left aimed at
+// it reads as nonsense at once, whatever the next turn would have put there.
+// Without this a stale pointer shows only when the storage is reused for
+// something that looks different, which a small program may never do.
+void w_release_poisoned(WMark m);
+static inline void w_release(WMark m) { w_release_poisoned(m); }
+#else
 static inline void w_release(WMark m) {
   if (w_serial == m.serial && w_frees == m.frees) {
     w_bump = m.bump;
@@ -381,6 +468,7 @@ static inline void w_release(WMark m) {
   }
   w_release_slow(m);
 }
+#endif
 
 // ------------------------------------------------------------ evacuation
 //
@@ -414,22 +502,31 @@ typedef struct {
   const void **from;
   void **to;
   size_t fwdcap, fwdlen;
+  // The slots the fwdlen entries sit in, so that forgetting them before the
+  // next evacuation costs what noting them did rather than the whole table.
+  size_t *fwdused;
   size_t base;   // what the arena held from the OS when the last copy ended
   size_t copied; // what the last copy came to
   size_t staged; // bytes in the current generation
+  // Set for the last copy a loop or search makes, out of its staging blocks
+  // and into the arena. See w_evac_leave.
+  bool into_arena;
 } WEvac;
 
 void w_evac_init(WEvac *e);
 bool w_evac_due(WEvac *e);
 void w_evac_begin(WEvac *e, WMark m);
+void w_evac_keep(WEvac *e, WMark m);
 Value w_evac(WEvac *e, Value v);
 void w_evac_end(WEvac *e);
+Value w_evac_leave(WEvac *e, WMark m, Value v);
 // For the collections, whose layouts live in collections.c.
 bool w_evac_moves(WEvac *e, const void *p);
 void *w_evac_alloc(WEvac *e, size_t bytes);
 void *w_evac_seen(WEvac *e, const void *p);
 void w_evac_note(WEvac *e, const void *from, void *to);
 Value w_evac_map(WEvac *e, Value v);
+void w_evac_map_inside(WEvac *e, Value v);
 Value w_evac_heap(WEvac *e, Value v);
 
 // w_free hands a block back for the next allocation of the same size to reuse.
@@ -458,6 +555,11 @@ void w_raw_free_at(void *p, size_t bytes);
 void w_tally_shrink(void *p, size_t from, size_t to);
 void w_tally_chunk(size_t bytes);
 void w_tally_start(void);
+// The line of the program the generated code is on, set before each call it
+// makes, and the whole-collection copies charged to it. See tally.c.
+extern int w_tally_src;
+void w_tally_copied(size_t bytes);
+#define W_TALLY_COPIED(bytes) w_tally_copied(bytes)
 #define W_AT__(f, l) f ":" #l
 #define W_AT_(f, l) W_AT__(f, l)
 #define w_alloc(bytes) w_alloc_at(W_AT_(__FILE__, __LINE__), (bytes))
@@ -465,6 +567,7 @@ void w_tally_start(void);
 #define w_raw_alloc(bytes) w_raw_alloc_at(W_AT_(__FILE__, __LINE__), (bytes))
 #define w_raw_free(p, bytes) w_raw_free_at((p), (bytes))
 #else
+#define W_TALLY_COPIED(bytes) ((void)0)
 #define w_alloc(bytes) w_alloc_impl(bytes)
 #define w_free(p, bytes) w_free_impl((p), (bytes))
 #define w_raw_alloc(bytes) malloc(bytes)
@@ -474,6 +577,37 @@ void w_tally_start(void);
 // -------------------------------------------------------------------- text
 
 Value w_air(const char *bytes, size_t len);
+
+// Heartstone arithmetic, in heart.c. Every one takes an Earth on either side
+// as the Heartstone it equals.
+Value w_heart_from_i64(int64_t n);
+Value w_heart_add(Value a, Value b);
+Value w_heart_sub(Value a, Value b);
+Value w_heart_mul(Value a, Value b);
+Value w_heart_div(Value a, Value b);
+Value w_heart_mod(Value a, Value b);
+Value w_heart_neg(Value a);
+Value w_heart_abs(Value a);
+Value w_heart_inc(Value a);
+Value w_heart_dec(Value a);
+Value w_heart_pow(Value base, Value exp);
+Value w_heart_gcd(Value a, Value b);
+Value w_heart_lcm(Value a, Value b);
+int w_heart_sign(Value a);
+bool w_heart_odd(Value a);
+int w_heart_compare(Value a, Value b);
+bool w_heart_fits(Value a, int64_t *out);
+double w_heart_to_d(Value a);
+size_t w_heart_room(Value a);
+size_t w_heart_text(Value a, char *out);
+Value w_heart_parse(const char *s, size_t len);
+uint64_t w_heart_digest(Value a);
+Value w_heart_evac(WEvac *e, Value v);
+Value wp_hearten(Value n);
+Value wp_earthen(Value h);
+Value wp_heartstone(Value text);
+Value wp_heartdigits(Value h);
+Value wp_heartbits(Value h);
 Value w_air_cstr(const char *s);
 Value w_source(void); // the program input, read from stdin
 
@@ -569,7 +703,23 @@ static inline bool w_is_immediate(Value v) {
   return v.tag <= W_SPIRIT || v.tag == W_KNOT;
 }
 
-Value w_hold_inner(Value v);
+// w_hold_inner is inline because `X else d` reads every Hold through it, and
+// out of line it was 13% of a ten-million-turn simulation (2020 day 23): a
+// call around two compares. Inline, a Hold the caller has just built is folded
+// away by the C compiler altogether. w_fail is declared again here because
+// its own declaration comes further down.
+_Noreturn void w_fail(const char *msg);
+
+static inline Value w_hold_inner(Value v) {
+  if (v.aux == W_HOLD_NONE)
+    w_fail("tried to read a Stilled value");
+  if (v.aux == W_HOLD_BOXED)
+    return ((WHold *)v.obj)->inner;
+  Value inner = v;
+  inner.tag = v.aux;
+  inner.aux = 0;
+  return inner;
+}
 
 // --------------------------------------------------------------------- data
 
@@ -605,6 +755,16 @@ static inline Value w_closure_value(WClosure *c) {
 // instructions at file scope, and the Thread around it is a header pointing at
 // it. Nothing ever writes through one — it is W_SHARED, so an update copies —
 // and nothing allocates per call.
+// w_const_obj is the Value of a constant the compiler emitted as static data:
+// a text literal, or a Twine of literals. See constant.go in the compiler.
+static inline Value w_const_obj(uint32_t tag, WObj *obj) {
+  Value v;
+  v.tag = tag;
+  v.aux = 0;
+  v.obj = obj;
+  return v;
+}
+
 static inline Value w_thread_value(WThread *t) {
   Value v;
   v.tag = W_THREAD;
@@ -662,6 +822,10 @@ bool w_web_has(Value web, Value key);
 // w_web_find is w_web_has that also hands over what it found, for a caller that
 // wants the value and has no use for the Hold w_web_get would wrap it in.
 bool w_web_find(Value web, Value key, Value *out);
+bool w_web_find_hashed(Value web, Value key, uint64_t h, Value *out);
+uint64_t w_web_trie_hash(Value web, Value key);
+Value w_web_put_hashed(Value web, Value key, uint64_t h, Value val);
+Value w_web_put_owned_hashed(Value web, Value key, uint64_t h, Value val);
 size_t w_web_size(Value web);
 Value w_web_keys(Value web);
 Value w_web_vals(Value web);
@@ -691,10 +855,36 @@ size_t w_taveren_size(Value heap);
 bool w_equal(Value a, Value b);
 int w_compare(Value a, Value b);
 
+// w_equal_quick is w_equal with the common answers decided inline: two values
+// of different tags, and two Earths, Fires, Spirits or Knots. A verb that asks
+// once per element — `has`, `strands`, `index` — compares a Fire or an Earth
+// almost every time, and the call around the comparison cost more than the
+// comparison. Everything else, Water included (0.0 and -0.0 are equal, and
+// that is w_compare's to decide), goes to w_equal, so the two answer alike by
+// construction: each inline case is the same line w_equal itself runs.
+static inline bool w_equal_quick(Value a, Value b) {
+  if (a.tag != b.tag)
+    return false;
+  switch (a.tag) {
+  case W_EARTH:
+    return a.earth == b.earth;
+  case W_FIRE:
+    return a.fire == b.fire;
+  case W_SPIRIT:
+    return a.spirit == b.spirit;
+  case W_KNOT:
+    return a.knot.row == b.knot.row && a.knot.col == b.knot.col;
+  default:
+    return w_equal(a, b);
+  }
+}
+
 // Output. w_render writes a value's text into a freshly allocated buffer,
 // which both printing and `say` are built on, so there is exactly one
 // definition of how each type looks.
 char *w_render(Value v, size_t *len);
+// An Earth in decimal, into at least twenty bytes; answers the length.
+size_t w_earth_text(char *out, int64_t n);
 void w_show(Value v);
 void w_print_result(Value v);
 
@@ -719,6 +909,146 @@ _Noreturn void w_fail(const char *msg);
 // stopped for a reason of its own — the first is reported the same way running
 // out of time is, and the second is not.
 #define W_EXIT_OVER_MEMORY 9
+
+// A priority queue private to one search — `skim`, `waygate`, `foretell` —
+// ordered by a whole number, then by cost, then by the order things went in.
+//
+// The searches used to keep their frontier in a Taveren of Twines, which is a
+// persistent heap built for a Weave program to hold: every push allocated a
+// node and a Twine, and every comparison went through w_compare, which on a
+// tie went on to compare the states themselves. On Advent of Code 2023 day 17,
+// a search over (place, heading, run) states, that was a third of the time.
+// The frontier is never seen outside the search, so it can be a plain array
+// heap compared on integers.
+// An entry names its state by where it sits in the search's WSeen, below,
+// rather than carrying it: the state is in the table already, and popping one
+// then needs no hash to find out whether it was settled.
+typedef struct {
+  int64_t pri, cost;
+  uint64_t seq;
+  size_t at;
+} WPQItem;
+// While every entry's priority is its cost and the costs it is handed never
+// fall behind the cheapest one it has given out — Dijkstra over costs that are
+// not negative, which is nearly every search — the frontier is a ring of
+// buckets, one per cost, each first in first out. That pops in exactly the
+// order the heap would, cost then age, for a constant amount of work instead
+// of a logarithm. The first entry that breaks either rule, or a cost too far
+// ahead for the ring, moves everything to the heap for good.
+typedef struct {
+  WPQItem *v;
+  size_t head, len, cap;
+} WPQBucket;
+typedef struct {
+  WPQItem *items;
+  size_t len, cap;
+  uint64_t seq;
+  bool heap;          // given up on the buckets
+  WPQBucket *buckets; // nb of them, cost c in buckets[c & (nb - 1)]
+  size_t nb, queued;
+  int64_t base; // no queued cost is below it
+} WPQ;
+void w_pq_push(WPQ *q, int64_t pri, int64_t cost, size_t at);
+
+// WSeen is every state a search has met, with what the search knows about it,
+// in the order it was met. The searches used to keep this in two or three
+// persistent maps keyed by the state — the cheapest cost known, the way it was
+// reached, whether it was settled — so that each road out of a state was a
+// trie lookup per map, a trie insert per map, and a rehash of the old key each
+// time two keys collided at one level. None of the maps is ever seen outside
+// the search, so it can be the layout CPython's dict uses: the entries in a
+// dense array that only grows, so an entry's index names a state for good, and
+// an open-addressed index over them holding the hash's top half beside each
+// index, so a probe rarely touches an entry that is not the one it wants.
+//
+// Keys are equal when their w_hash and w_equal agree, which is the same set a
+// Web keyed by them holds. A key must outlive the table: the searches store
+// only states they have copied out of the step's region (w_step_keep) or the
+// start, which is older than the search.
+typedef struct {
+  uint64_t hash;
+  Value key;
+  int64_t best;   // the cheapest cost known to it, for the searches with costs
+  size_t from;    // the entry it was cheapest to come from, or W_SEEN_NONE
+  bool settled;   // popped as the cheapest thing on the frontier
+} WSeenEntry;
+// A search over coordinates — a Knot, a Twine of two or three Earths, or a
+// plain Earth — is nearly every search Advent of Code asks for, and for those
+// the table skips hashing altogether: an entry's index sits in a dense array
+// over the box the coordinates have filled so far, found by arithmetic. The
+// box grows as the search spreads, doubling so that a flood fill copies it a
+// handful of times. A key that is not a coordinate, or coordinates too sparse
+// for their box to be worth its memory, turn it off, and the table carries on
+// with the hashed index, built from the entries it already has.
+typedef struct {
+  WSeenEntry *e;
+  size_t len, cap;
+  // Per slot: the top 32 bits of the hash, then the entry's index plus one in
+  // the bottom 32; nought is an empty slot.
+  uint64_t *slots;
+  size_t mask;
+  // The dense index: 0 not yet decided, 1 in use, -1 given up. `shape` is
+  // which kind of coordinate the keys are, `dims` how many numbers it has,
+  // and `cells` the entry's index plus one at each point of the box from
+  // `lo` with sides `side`, nought where nothing has been met.
+  int8_t dense;
+  uint8_t shape, dims;
+  int64_t lo[3], side[3];
+  uint32_t *cells;
+} WSeen;
+#define W_SEEN_NONE ((size_t)-1)
+size_t w_seen_find(const WSeen *s, Value key, uint64_t h);
+size_t w_seen_add(WSeen *s, Value key, uint64_t h);
+void w_seen_free(WSeen *s);
+
+// WStep is how a search calls the functions it was handed. Off, it is a call.
+// On — which the compiler asks for only when it has proved that the step stores
+// nothing in a global (see regions.go) — each call is a region: what the step
+// answers is copied out to storage the search keeps, and everything else the
+// call built goes back the moment it returns. A search over a million states
+// otherwise keeps every closure, Hold and Thread its step made along the way:
+// 1.5 GB on Advent of Code 2023 day 17.
+typedef struct {
+  bool on;
+  WEvac e;
+} WStep;
+void w_step_init(WStep *s, bool on);
+// A step call in four parts, so that a search can decide what it keeps while
+// the call's storage is still there, copy out only that, and do its own
+// bookkeeping after the release — anything it allocated in between would be
+// released with the rest. Open, call, w_step_called, w_step_keep each value
+// kept, w_step_close; then insert.
+WMark w_step_open(WStep *s);
+void w_step_called(WStep *s, WMark m);
+Value w_step_keep(WStep *s, Value v);
+void w_step_settle(WStep *s);
+Value w_step_out(WStep *s, Value v);
+void w_step_end(WStep *s);
+void w_step_close(WStep *s, WMark m);
+// w_step_scalar is for a function whose answer is an Earth or a Spirit, which
+// points at nothing, so the region needs no copy at all.
+Value w_step_scalar(WStep *s, Value fn, Value arg);
+bool w_pq_pop(WPQ *q, WPQItem *out);
+void w_pq_free(WPQ *q);
+Value wp_foretell_r(Value step, Value guess, Value start, Value done);
+Value wp_waygate_r(Value step, Value start, Value done);
+Value wp_clumps_r(Value step, Value nodes);
+Value wp_reach_r(Value step, Value start);
+Value wp_spread(Value walk, Value g, Value start);
+Value wp_spread_r(Value walk, Value g, Value start);
+Value wp_leap(Value n, Value f, Value x);
+Value wp_leap_r(Value n, Value f, Value x);
+Value wp_churn(Value step, Value x);
+Value wp_churn_r(Value step, Value x);
+Value wp_skim_r(Value step, Value start);
+
+// The exit status of a program that ran out of stack, after saying so. See
+// stack.c.
+#define W_EXIT_STACK 10
+
+// w_run runs the program's body on a stack big enough for a deep recursion,
+// and answers its exit status. The generated main is nothing else.
+int w_run(int (*body)(void));
 
 
 // ------------------------------------------------------- prelude verbs
@@ -850,7 +1180,8 @@ Value wp_weld(Value extra, Value xs);
 Value wp_mend(Value at, Value v, Value xs);
 Value wp_wind(Value at, Value v, Value xs);
 Value wp_wind_owned(Value at, Value v, Value xs);
-Value wp_mend_owned(Value at, Value v, Value xs);
+// wp_mend_owned is inline, further down; this is everything but its fast path.
+Value w_mend_owned_slow(Value at, Value v, Value xs);
 Value wp_sever(Value n, Value xs);
 Value wp_strands(Value key, Value xs);
 Value wp_plait(Value as, Value bs);
@@ -871,7 +1202,8 @@ Value wp_bond(Value a, Value b);
 Value wp_braid(Value a, Value b, Value c);
 Value wp_pick(Value a, Value b, Value c);
 Value wp_place(Value a, Value b, Value c);
-Value wp_place_owned(Value a, Value b, Value c);
+// wp_place_owned is inline, further down, as wp_mend_owned is.
+Value w_place_owned_slow(Value a, Value b, Value c);
 Value wp_put_owned(Value a, Value b, Value c);
 Value wp_tend(Value web, Value key, Value start, Value f);
 Value wp_tend_owned(Value web, Value key, Value start, Value f);
@@ -948,6 +1280,7 @@ Value wp_perms(Value xs);
 Value wp_contains(Value needle, Value text);
 Value wp_mark(Value needle, Value text);
 Value wp_marks(Value needle, Value text);
+Value wp_marks_count(Value needle, Value text);
 Value wp_allmarks(Value needle, Value text);
 Value wp_like(Value prog, Value text);
 Value wp_snare(Value prog, Value text);
@@ -998,6 +1331,46 @@ static inline Value w_own(Value v) {
   return w_own_copy(v);
 }
 
+// w_lend and w_unlend are for the code that writes through a collection, about
+// a collection it was not given.
+//
+// `rc == W_OWNED` says "nobody else can see this, write through it" — but it
+// is one bit on the object, and it says so to whoever looks. A loop that owns
+// its board and hands it to a function to *read* hands over the bit as well,
+// and if that function is itself a loop that updates its parameter, it found
+// the bit set and wrote through: into the board its caller was still using.
+// The owner's proof was sound and so was the reader's, each on its own; what
+// neither covered was the one looking at the other's mark.
+//
+// So every place that may write through something it was merely passed — a
+// loop's parameter, a fold's seed — takes the mark off first, which makes its
+// first update the copy it should always have been, and puts the mark back as
+// it leaves, since the owner it was borrowed from still owns it. It is not put
+// back when the collection is itself what comes out: then there are two names
+// for it, and neither may write.
+//
+// The tags must equal the ones in w_disown.
+static inline WObj *w_lend(Value v) {
+  if (v.tag != W_PATTERN && v.tag != W_WEB && v.tag != W_CIRCLE &&
+      v.tag != W_LINK && v.tag != W_THREAD)
+    return NULL;
+  if (!v.obj || v.obj->rc != W_OWNED)
+    return NULL;
+  v.obj->rc = W_SHARED;
+  return v.obj;
+}
+
+static inline Value w_unlend(WObj *lent, Value out) {
+  if (lent == NULL)
+    return out;
+  bool same = (out.tag == W_PATTERN || out.tag == W_WEB || out.tag == W_CIRCLE ||
+               out.tag == W_LINK || out.tag == W_THREAD) &&
+              out.obj == lent;
+  if (!same)
+    lent->rc = W_OWNED;
+  return out;
+}
+
 // ------------------------------------------------- typed primitive operations
 //
 // The checker knows the type of every expression, so the code generator can
@@ -1015,35 +1388,82 @@ static inline Value w_own(Value v) {
 // there is. `weave build -overflow` compiles these with a check, which turns
 // a silently wrong result into a stopped program that says which verb did it.
 //
-// It is off by default because it is not free: measured on the benchmark
-// suite, a tight arithmetic loop pays 30-75% and a program that also touches
-// memory pays under 5%. See TODO.md.
+// It is on by default: a program that stops and says which verb overflowed
+// costs a re-run, and one that prints a wrapped number costs a wrong answer
+// nobody suspects. It is not free — a loop that does nothing but arithmetic
+// pays 30-75%, a program that also touches memory under 5% — so
+// `weave build -wrap` turns it off. See docs/performance.md.
+// WSite is where in the program an arithmetic verb was written, for the one
+// message that needs it: an overflow. The compiler gives each checked use of
+// `add`, `sub`, `mul`, `neg`, `abs`, `inc` and `dec` at Earth a site of its
+// own — the verb as written, which for a fused `sum` is `sum` and not the
+// `add` inside it, and the line itself — so the program that stops says
+// where, the way a compile error does.
+typedef struct {
+  const char *file;
+  const char *verb;
+  int line, col;
+  const char *text;
+} WSite;
+_Noreturn void w_overflow(const WSite *s, const char *why);
+Value wp_pow_s(Value base, Value exp, const WSite *s);
+Value wp_sum_s(Value xs, const WSite *s);
+Value wp_prod_s(Value xs, const WSite *s);
+
+#define W_EARTH_MAX_WHY "an Earth holds numbers up to 9223372036854775807"
+#define W_EARTH_MIN_WHY "an Earth holds numbers down to -9223372036854775808"
+#define W_EARTH_NEG_WHY "-9223372036854775808 has no positive Earth to match it"
+
 #ifdef WEAVE_CHECK_OVERFLOW
-static inline Value w_add_e(Value a, Value b) {
+static inline Value w_add_es(Value a, Value b, const WSite *s) {
   int64_t r;
   if (__builtin_add_overflow(a.earth, b.earth, &r))
-    w_fail("`add` overflowed: an Earth holds numbers up to 9223372036854775807");
+    w_overflow(s, a.earth < 0 ? W_EARTH_MIN_WHY : W_EARTH_MAX_WHY);
   return w_earth(r);
 }
-static inline Value w_sub_e(Value a, Value b) {
+static inline Value w_sub_es(Value a, Value b, const WSite *s) {
   int64_t r;
   if (__builtin_sub_overflow(a.earth, b.earth, &r))
-    w_fail("`sub` overflowed: an Earth holds numbers down to -9223372036854775808");
+    w_overflow(s, b.earth > 0 ? W_EARTH_MIN_WHY : W_EARTH_MAX_WHY);
   return w_earth(r);
 }
-static inline Value w_mul_e(Value a, Value b) {
+static inline Value w_mul_es(Value a, Value b, const WSite *s) {
   int64_t r;
   if (__builtin_mul_overflow(a.earth, b.earth, &r))
-    w_fail("`mul` overflowed: an Earth holds numbers up to 9223372036854775807");
+    w_overflow(s, (a.earth < 0) != (b.earth < 0) ? W_EARTH_MIN_WHY : W_EARTH_MAX_WHY);
   return w_earth(r);
 }
+static inline Value w_neg_es(Value a, const WSite *s) {
+  if (a.earth == INT64_MIN)
+    w_overflow(s, W_EARTH_NEG_WHY);
+  return w_earth(-a.earth);
+}
+static inline Value w_abs_es(Value a, const WSite *s) {
+  if (a.earth == INT64_MIN)
+    w_overflow(s, W_EARTH_NEG_WHY);
+  return w_earth(a.earth < 0 ? -a.earth : a.earth);
+}
 #else
-static inline Value w_add_e(Value a, Value b) { return w_earth(a.earth + b.earth); }
-static inline Value w_sub_e(Value a, Value b) { return w_earth(a.earth - b.earth); }
-static inline Value w_mul_e(Value a, Value b) { return w_earth(a.earth * b.earth); }
+static inline Value w_add_es(Value a, Value b, const WSite *s) { (void)s; return w_earth(a.earth + b.earth); }
+static inline Value w_sub_es(Value a, Value b, const WSite *s) { (void)s; return w_earth(a.earth - b.earth); }
+static inline Value w_mul_es(Value a, Value b, const WSite *s) { (void)s; return w_earth(a.earth * b.earth); }
+static inline Value w_neg_es(Value a, const WSite *s) { (void)s; return w_earth(-a.earth); }
+static inline Value w_abs_es(Value a, const WSite *s) { (void)s; return w_earth(a.earth < 0 ? -a.earth : a.earth); }
 #endif
-static inline Value w_neg_e(Value a) { return w_earth(-a.earth); }
-static inline Value w_abs_e(Value a) { return w_earth(a.earth < 0 ? -a.earth : a.earth); }
+static inline Value w_inc_es(Value a, const WSite *s) { return w_add_es(a, w_earth(1), s); }
+static inline Value w_dec_es(Value a, const WSite *s) { return w_sub_es(a, w_earth(1), s); }
+
+// The helpers called with no site of their own — from inside the runtime, or
+// where the compiler had nothing to point at — still name their verb.
+static const WSite w_site_add = {0, "add", 0, 0, 0}, w_site_sub = {0, "sub", 0, 0, 0},
+                   w_site_mul = {0, "mul", 0, 0, 0}, w_site_neg = {0, "neg", 0, 0, 0},
+                   w_site_abs = {0, "abs", 0, 0, 0}, w_site_inc = {0, "inc", 0, 0, 0},
+                   w_site_dec = {0, "dec", 0, 0, 0};
+static inline Value w_add_e(Value a, Value b) { return w_add_es(a, b, &w_site_add); }
+static inline Value w_sub_e(Value a, Value b) { return w_sub_es(a, b, &w_site_sub); }
+static inline Value w_mul_e(Value a, Value b) { return w_mul_es(a, b, &w_site_mul); }
+static inline Value w_neg_e(Value a) { return w_neg_es(a, &w_site_neg); }
+static inline Value w_abs_e(Value a) { return w_abs_es(a, &w_site_abs); }
 
 // Division rounds *down* and the remainder takes the sign of the divisor, which
 // is Python's rule rather than C's. See wp_div in prelude.c for why, and for
@@ -1134,6 +1554,139 @@ static inline Value w_and_s(Value a, Value b) { return w_spirit(a.spirit && b.sp
 static inline Value w_or_s(Value a, Value b) { return w_spirit(a.spirit || b.spirit); }
 static inline Value w_not_s(Value a) { return w_spirit(!a.spirit); }
 
+// The rest of the scalar verbs a puzzle's inner loop is made of. Each is one or
+// two instructions, and out of line each was a call around them: the four bit
+// verbs were 14% of 2025 day 12, a search over bitmasks. The general verbs in
+// prelude.c call these, so there is one definition of what each of them means.
+static inline Value w_inc_e(Value a) { return w_inc_es(a, &w_site_inc); }
+static inline Value w_dec_e(Value a) { return w_dec_es(a, &w_site_dec); }
+static inline Value w_inc_w(Value a) { return w_water(a.water + 1.0); }
+static inline Value w_dec_w(Value a) { return w_water(a.water - 1.0); }
+static inline Value w_band_e(Value a, Value b) { return w_earth(a.earth & b.earth); }
+static inline Value w_bor_e(Value a, Value b) { return w_earth(a.earth | b.earth); }
+static inline Value w_bxor_e(Value a, Value b) { return w_earth(a.earth ^ b.earth); }
+static inline Value w_bnot_e(Value a) { return w_earth(~a.earth); }
+// A shift counts modulo 64 and moves a negative number's bits as they stand,
+// which is what the machine's shift instruction did when these were out of
+// line. Spelled out, because C leaves both undefined and an inlined shift by a
+// constant is the C compiler's to fold however it likes.
+static inline Value w_shl_e(Value n, Value x) {
+  return w_earth((int64_t)((uint64_t)x.earth << (n.earth & 63)));
+}
+static inline Value w_shr_e(Value n, Value x) { return w_earth(x.earth >> (n.earth & 63)); }
+static inline Value w_spark_e(Value n) { return w_fire((uint32_t)n.earth); }
+static inline Value w_knot_e(Value r, Value c) { return w_knot_make(r.earth, c.earth); }
+
+static inline Value w_ord_f(Value c) { return w_earth((int64_t)c.fire); }
+// The value of a decimal digit, as a Hold: an immediate, so nothing is built.
+static inline Value w_digit_f(Value c) {
+  if (c.fire < '0' || c.fire > '9')
+    return w_stilled();
+  return w_held(w_earth((int64_t)(c.fire - '0')));
+}
+
+static inline Value w_row_k(Value k) { return w_earth(k.knot.row); }
+static inline Value w_col_k(Value k) { return w_earth(k.knot.col); }
+static inline Value w_shift_k(Value d, Value k) {
+  return w_knot_make((int64_t)k.knot.row + d.knot.row, (int64_t)k.knot.col + d.knot.col);
+}
+// popcount counts the bits of the 64-bit two's complement form, so a negative
+// number has the bits its representation has rather than its magnitude's.
+static inline Value w_popcount_e(Value a) {
+  return w_earth((int64_t)__builtin_popcountll((uint64_t)a.earth));
+}
+// A hex grid is read in axial coordinates, the row and column of a Knot: the
+// six steps are the four a square grid has, less two opposite diagonals, plus
+// those two diagonals' other halves — (-1, 1) and (1, -1). The distance is
+// then the largest of the three cube coordinates' differences.
+static inline Value w_hexdist_k(Value a, Value b) {
+  int64_t dr = (int64_t)a.knot.row - b.knot.row;
+  int64_t dc = (int64_t)a.knot.col - b.knot.col;
+  int64_t ds = dr + dc;
+  return w_earth(((dr < 0 ? -dr : dr) + (dc < 0 ? -dc : dc) + (ds < 0 ? -ds : ds)) / 2);
+}
+static inline Value w_mdist_k(Value a, Value b) {
+  int64_t dr = (int64_t)a.knot.row - b.knot.row;
+  int64_t dc = (int64_t)a.knot.col - b.knot.col;
+  return w_earth((dr < 0 ? -dr : dr) + (dc < 0 ? -dc : dc));
+}
+// Two Knots are equal when both halves are, which is what w_equal answers for
+// them once it has compared the tags and switched on one.
+static inline Value w_eq_k(Value a, Value b) {
+  return w_spirit(a.knot.row == b.knot.row && a.knot.col == b.knot.col);
+}
+static inline Value w_neq_k(Value a, Value b) {
+  return w_spirit(a.knot.row != b.knot.row || a.knot.col != b.knot.col);
+}
+
+// ------------------------------------------- typed reads of a Thread and grid
+//
+// `nth`, `first` and `last` take text as readily as a Thread, so the general
+// verbs branch on the tag before they read; `len` takes every collection
+// there is. Where the checker says the argument is a Thread the code
+// generator calls these instead, and an element read is a bounds check and a
+// load the C compiler can see. On 2020 day 23 — ten million turns of six
+// `nth … else 0` and three `mend`s — the out-of-line forms were two thirds of
+// all the instructions run.
+//
+// The Thread branch of wp_nth, wp_first and wp_last calls these, so the two
+// cannot drift apart. The cast to uint64_t is the `n < 0` test as well: a
+// negative position becomes a number no Thread is that long.
+static inline Value w_nth_t(Value n, Value xs) {
+  WThread *t = (WThread *)xs.obj;
+  if ((uint64_t)n.earth >= t->len)
+    return w_stilled();
+  return w_held(thr_at(t, (size_t)n.earth));
+}
+static inline Value w_first_t(Value xs) {
+  WThread *t = (WThread *)xs.obj;
+  return t->len ? w_held(thr_at(t, 0)) : w_stilled();
+}
+static inline Value w_last_t(Value xs) {
+  WThread *t = (WThread *)xs.obj;
+  return t->len ? w_held(thr_at(t, t->len - 1)) : w_stilled();
+}
+static inline Value w_len_t(Value xs) { return w_earth((int64_t)w_thread_len(xs)); }
+
+// The write-through case of `mend` on a Thread the compiler has proved is not
+// shared, inline; everything else — a position that is not there, the first
+// update of a loop, which copies — is w_mend_owned_slow's, which takes the
+// same branch on the same two facts. Writing through is safe for exactly the
+// reason it was when all of this was out of line: `rc == W_OWNED` is only ever
+// set on a buffer of the Thread's own (see the note on w_mend_owned_slow in
+// prelude.c, and inplace.go). The name is the one the code generator has
+// always emitted, so nothing that reads the generated C has to change.
+static inline Value wp_mend_owned(Value at, Value v, Value xs) {
+  WThread *t = (WThread *)xs.obj;
+  if ((uint64_t)at.earth < t->len && t->obj.rc == W_OWNED) {
+    thr_put(t, (size_t)at.earth, v);
+    return xs;
+  }
+  return w_mend_owned_slow(at, v, xs);
+}
+
+// `cell` and `place` on a grid, on the same terms: the grid is always a
+// Pattern, so these lose only the call. wp_cell calls w_cell_p, and
+// wp_place_owned is inline exactly as wp_mend_owned is.
+static inline bool w_cell_in(const WPattern *p, Value k) {
+  return k.knot.row >= 0 && k.knot.col >= 0 && (size_t)k.knot.row < p->rows &&
+         (size_t)k.knot.col < p->cols;
+}
+static inline Value w_cell_p(Value g, Value k) {
+  WPattern *p = (WPattern *)g.obj;
+  if (!w_cell_in(p, k))
+    return w_stilled();
+  return w_held(p->cells[(size_t)k.knot.row * p->cols + (size_t)k.knot.col]);
+}
+static inline Value wp_place_owned(Value g, Value k, Value cell) {
+  WPattern *p = (WPattern *)g.obj;
+  if (w_cell_in(p, k) && p->obj.rc == W_OWNED) {
+    p->cells[(size_t)k.knot.row * p->cols + (size_t)k.knot.col] = cell;
+    return g;
+  }
+  return w_place_owned_slow(g, k, cell);
+}
+
 
 // Verbs added alongside the rask-aligned naming pass.
 
@@ -1177,6 +1730,13 @@ Value wp_spill(Value a, Value b);
 Value wp_mapvals(Value a, Value b);
 Value wp_maxby(Value a, Value b);
 Value wp_mdist(Value a, Value b);
+Value wp_hexdist(Value a, Value b);
+Value wp_hexnear(Value k);
+Value wp_popcount(Value a);
+Value wp_hex(Value xs);
+Value wp_peek(Value x);
+Value wp_mulmod(Value a, Value b, Value m);
+Value wp_brink(Value test, Value lo, Value hi);
 // Knot vectors, the bounding box of a sparse set, and the two grid verbs that
 // wanted them: a ray, and `windows` in two dimensions.
 Value wp_shift(Value d, Value k);

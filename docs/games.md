@@ -165,7 +165,7 @@ daes daemar
 
 board is place (blank 2 3 (paint '.' Plain)) (knot 0 1) (paint '#' Red)
 
-walls is count (g : eq g (paint '#' Red)) (cells board)
+walls is count (eq this (paint '#' Red)) (cells board)
 
 air walls
 ```
@@ -214,9 +214,9 @@ When the background matters, `glyph` takes both:
 ```weave
 daes daemar
 
-behind k is nth (col k) [Red, Green, Blue] else Plain
+behind k is nth (col k) [Red Green Blue] else Plain
 
-draw w is warp (k : glyph '#' (Bright White) (behind k)) 1 3
+draw w is warp (k gives glyph '#' (Bright White) (behind k)) 1 3
 
 step w s is Gentled "a bright hash on three backgrounds"
 
@@ -246,9 +246,10 @@ daes daemar
 
 Run is Run Earth
 
-step (Run n) s is ward gte 3 n
-  Light  gives Gentled (join "" ["counted to ", air n])
-  Shadow gives Woven (Run (add n 1))
+step (Run n) s is
+  ward gte 3 n
+    Light  gives Gentled (join "" ["counted to ", air n])
+    Shadow gives Woven (Run (add n 1))
 
 draw (Run n) is screen (air n) (Bright Cyan)
 
@@ -277,11 +278,12 @@ There are two, and they differ in one thing: what a turn is.
 puzzle, anything where nothing happens until you act.
 
 ```weave-part
-step w k is ward k
-  Up    gives Woven (north w)
-  Down  gives Woven (south w)
-  Escape gives Gentled "you stopped"
-  _     gives Woven w
+step w k is
+  ward k
+    Up     gives Woven (north w)
+    Down   gives Woven (south w)
+    Escape gives Gentled "you stopped"
+    _      gives Woven w
 
 parley step draw start
 ```
@@ -299,13 +301,14 @@ silence:
 ```weave
 daes daemar
 
-step w s is ward key s
-  Held Escape gives Gentled "you quit"
-  Held _      gives Gentled "you pressed something else"
-  Stilled     gives
-    ward gte 2 (tick s)
-      Light  gives Gentled "nobody was there"
-      Shadow gives Woven w
+step w s is
+  ward key s
+    Held Escape gives Gentled "you quit"
+    Held _      gives Gentled "you pressed something else"
+    Stilled     gives
+      ward gte 2 (tick s)
+        Light  gives Gentled "nobody was there"
+        Shadow gives Woven w
 
 draw w is screen "waiting" Plain
 
@@ -343,14 +346,15 @@ daes daemar
 
 Run is Run Earth Earth
 
-step (Run fast slow) s is ward gte 5 (tick s)
-  Light gives Gentled (join " " ["fast", air fast, "slow", air slow])
-  Shadow gives
-    weave slow2 is
-      ward beat 3 s
-        Light  gives add slow 1
-        Shadow gives slow
-    Woven (Run (add fast 1) slow2)
+step (Run fast slow) s is
+  ward gte 5 (tick s)
+    Light  gives Gentled (join " " ["fast", air fast, "slow", air slow])
+    Shadow gives
+      weave slow2 is
+        ward beat 3 s
+          Light  gives add slow 1
+          Shadow gives slow
+      Woven (Run (add fast 1) slow2)
 
 draw w is screen "." Plain
 
@@ -397,12 +401,13 @@ difference in hardware wearing the clothes of a difference in skill.
 ```weave
 daes daemar
 
-step w s is ward gte 3 (tick s)
-  Light  gives Gentled (join " " ["up was held on", air w, "frames"])
-  Shadow gives
-    ward down Up s
-      Light  gives Woven (add w 1)
-      Shadow gives Woven w
+step w s is
+  ward gte 3 (tick s)
+    Light  gives Gentled (join " " ["up was held on", air w, "frames"])
+    Shadow gives
+      ward down Up s
+        Light  gives Woven (add w 1)
+        Shadow gives Woven w
 
 draw w is screen "." Plain
 
@@ -456,7 +461,7 @@ twice about the same place answers the same thing.
 ```weave
 daes daemar
 
-rolls is span 0 7 as (n : mod (noise 1234 n) 10)
+rolls is span 0 7 as (n gives mod (noise 1_234 n) 10)
 
 join " " (rolls as air)
 ```

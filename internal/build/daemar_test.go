@@ -31,7 +31,7 @@ import (
 // A turn-based game: `parley` waits for a key, so its step is handed a Key it
 // can rely on. Three keystrokes, three frames, and the reason it stopped.
 func TestParleyDrawsATurnAndWaits(t *testing.T) {
-	got := compileAndRun(t, "parley.weave", `daes daemar
+	got := compileAndRunFromFile(t, "parley.weave", `daes daemar
 
 step w k is ward k
   Escape gives Gentled "bye"
@@ -50,7 +50,7 @@ parley step draw 0
 // handed a `Hold Key` and gets `Stilled` on a quiet frame. With no input at all
 // it runs until it gives up on its own.
 func TestPlayTicksWithoutInput(t *testing.T) {
-	got := compileAndRun(t, "play.weave", `daes daemar
+	got := compileAndRunFromFile(t, "play.weave", `daes daemar
 
 step w k is ward (gte 3 w)
   Light gives Gentled "done"
@@ -67,7 +67,7 @@ play 0 step draw 0
 
 // And it sees a key when there is one, as a `Held`, read off the frame.
 func TestPlaySeesAKeyWhenThereIsOne(t *testing.T) {
-	got := compileAndRun(t, "key.weave", `daes daemar
+	got := compileAndRunFromFile(t, "key.weave", `daes daemar
 
 step w s is ward key s
   Held Escape gives Gentled "quit"
@@ -115,7 +115,7 @@ play 0 step draw 0
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := compileAndRun(t, "arrows.weave", src, tc.in)
+			got := compileAndRunFromFile(t, "arrows.weave", src, tc.in)
 			if !strings.HasSuffix(got, tc.want+"\n") {
 				t.Errorf("got %q, want it to end with %q", got, tc.want)
 			}
@@ -128,7 +128,7 @@ play 0 step draw 0
 // costs the real terminal nothing, because the same run at a tty emits all
 // three.
 func TestUnderAPipeAFrameIsPlainText(t *testing.T) {
-	got := compileAndRun(t, "plain.weave", `daes daemar
+	got := compileAndRunFromFile(t, "plain.weave", `daes daemar
 
 step w k is Gentled "end"
 
@@ -146,7 +146,7 @@ parley step draw 0
 
 // `screen` pads short lines, because a Pattern is rectangular and text is not.
 func TestScreenPadsShortLines(t *testing.T) {
-	got := compileAndRun(t, "pad.weave", `daes daemar
+	got := compileAndRunFromFile(t, "pad.weave", `daes daemar
 
 step w k is Gentled "."
 
@@ -164,7 +164,7 @@ parley step draw 0
 // updated through a loop is flat in memory; a string rebuilt per frame is the
 // one shape that still grows.
 func TestBlankIsAScreenToWriteOn(t *testing.T) {
-	got := compileAndRun(t, "blank.weave", `daes daemar
+	got := compileAndRunFromFile(t, "blank.weave", `daes daemar
 
 step w k is Gentled "."
 
@@ -188,7 +188,7 @@ parley step draw 0
 // for a 10x20 board, exactly one copy. See TODO.md — it is the named next step,
 // and a ceiling test here would only pin the wrong number.
 func TestAWorldIsThreadedThroughEveryTurn(t *testing.T) {
-	got := compileAndRun(t, "thread.weave", `daes daemar
+	got := compileAndRunFromFile(t, "thread.weave", `daes daemar
 
 Game is Game (Pattern Glyph) Earth
 
@@ -249,7 +249,7 @@ play 0 step draw 0
 // thing, the loop ticks once and hands the step the frame number: `beat n`
 // is Light every nth frame, and everything slower than the loop gates on one.
 func TestABeatIsEveryNthFrame(t *testing.T) {
-	got := compileAndRun(t, "beat.weave", `daes daemar
+	got := compileAndRunFromFile(t, "beat.weave", `daes daemar
 
 step (fast, slow) s is ward gte 12 (tick s)
   Light gives Gentled (join " " [air fast, air slow])
@@ -276,7 +276,7 @@ play 0 step draw (0, 0)
 // place answers the same thing, so the wall a program drew is the wall it
 // checks you against.
 func TestNoiseIsTheSameEveryTimeAndSpreadOut(t *testing.T) {
-	got := compileAndRun(t, "noise.weave", `daes daemar
+	got := compileAndRunFromFile(t, "noise.weave", `daes daemar
 
 rolls is span 1 60 as (n : mod (noise 99 n) 6)
 
@@ -295,7 +295,7 @@ join " " [air (eq (noise 99 7) (noise 99 7)), air (len (uniq rolls)), air (all (
 // it is 80 by 24 — a size a test can rely on — and the environment overrides
 // both, which is how a game is run at a size nobody's window happens to be.
 func TestTheTerminalSizeIsAValue(t *testing.T) {
-	got := compileAndRun(t, "size.weave", `daes daemar
+	got := compileAndRunFromFile(t, "size.weave", `daes daemar
 
 join " " [air wide, air tall]
 `, "")
@@ -341,7 +341,7 @@ play 0 step draw (0, 0)
 // And the last is the last: a frame that sees several keys acts on the most
 // recent, which is what the player last asked for.
 func TestAFrameActsOnTheMostRecentKey(t *testing.T) {
-	got := compileAndRun(t, "recent.weave", `daes daemar
+	got := compileAndRunFromFile(t, "recent.weave", `daes daemar
 
 step w s is ward key s
   Held Up    gives Gentled "up"
@@ -390,13 +390,13 @@ play 0 step draw (0, 0)
 `
 	// One press and no release: down for every frame there is, and never
 	// loosed. A single keypress, and the game moves for as long as it is held.
-	if got := compileAndRun(t, "held.weave", src, "\x1b[1;1:1A"); !strings.HasSuffix(got, "12 0\n") {
+	if got := compileAndRunFromFile(t, "held.weave", src, "\x1b[1;1:1A"); !strings.HasSuffix(got, "12 0\n") {
 		t.Errorf("a key pressed and not released: got %q, want it to end with %q",
 			got[max(0, len(got)-20):], "12 0\n")
 	}
 	// Pressed and released before the first frame was read: down for none of
 	// it, and loosed exactly once.
-	if got := compileAndRun(t, "loosed.weave", src, "\x1b[1;1:1A\x1b[1;1:3A"); !strings.HasSuffix(got, "0 1\n") {
+	if got := compileAndRunFromFile(t, "loosed.weave", src, "\x1b[1;1:1A\x1b[1;1:3A"); !strings.HasSuffix(got, "0 1\n") {
 		t.Errorf("a key pressed and released: got %q, want it to end with %q",
 			got[max(0, len(got)-20):], "0 1\n")
 	}
@@ -409,7 +409,7 @@ play 0 step draw (0, 0)
 // frames, which is the clock the loop already has, so this is exactly as
 // deterministic as everything else here.
 func TestWithoutReleasesAKeyIsHeldUntilItsRepeatsStop(t *testing.T) {
-	got := compileAndRun(t, "latch.weave", `daes daemar
+	got := compileAndRunFromFile(t, "latch.weave", `daes daemar
 
 step (held, up) s is ward gte 12 (tick s)
   Light gives Gentled (join " " [air held, air up])

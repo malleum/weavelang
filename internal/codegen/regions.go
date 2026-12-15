@@ -1,6 +1,10 @@
 package codegen
 
 import (
+	"fmt"
+	"sort"
+	"strings"
+
 	"github.com/malleum/weave/internal/ast"
 	"github.com/malleum/weave/internal/prelude"
 	"github.com/malleum/weave/internal/types"
@@ -148,6 +152,16 @@ func (g *gen) flowReleasable(p pipeline, braidPlan callPlan, sc *scope) bool {
 		if g.primitiveType(p.braidSeed) == "" || braidPlan.lambda == nil || !g.seesThrough(braidPlan.lambda, sc) {
 			return false
 		}
+	case conDupe:
+		// `dupe` keeps every state it has seen, so its table crosses turns as
+		// the value does, and is copied out with it (see the flow's evacuation
+		// in fuse.go). With no stage between them the table holds exactly the
+		// values the flow was on, which evacuable has already said can be
+		// copied. `flow spin dish | dupe` is how a cycle is found, and it kept
+		// every intermediate grid of every spin: 560 MB for 2023 day 14.
+		if len(p.stages) != 0 {
+			return false
+		}
 	default:
 		return false
 	}
@@ -164,7 +178,17 @@ func (g *gen) flowReleasable(p pipeline, braidPlan callPlan, sc *scope) bool {
 		return false
 	}
 	t, known := g.info.Types[p.producer.flowSeed]
-	return known && g.evacuable(t, map[string]bool{})
+	if !known || !g.evacuable(t, map[string]bool{}) {
+		return false
+	}
+	// What the chain answers with leaves through w_evac_leave, as a loop's
+	// answer does, so it has to be something that can be copied too. A stage
+	// can make it anything: `flow f s | bend g | nth 9` answers what g does.
+	if p.whole == nil {
+		return false
+	}
+	out, known := g.info.Types[p.whole]
+	return known && g.evacuable(out, map[string]bool{})
 }
 
 // stagesSeeThrough reports whether every stage's function stores nothing
@@ -357,11 +381,17 @@ type loopPlan struct {
 //     `inc` and `air` touch `n`: it held 10 GB where the same loop with a
 //     signature held 10 MB.
 //
-// The return path needs no condition at all, and it is worth saying why, since
-// it looks like the hole. A turn releases only when it jumps, so the turn that
-// returns keeps its storage; and because no parameter can point into the arena,
-// a returned value cannot point into any turn but its own. So a result may be a
+// The return path needs no release, and it is worth saying why, since it looks
+// like the hole. A turn releases only when it jumps, so the turn that returns
+// keeps its storage; and because no parameter can point into the arena, a
+// returned value cannot point into any turn but its own. So a result may be a
 // Thread, a Web, anything — it is built in the turn that hands it back.
+//
+// A loop that evacuates is the exception, and it does need something on the
+// way out. What it carries lives in staging blocks outside the arena, and its
+// answer is built from that, so the answer is copied out of them as the loop
+// returns and they are freed: see leaveLoop, and w_evac_leave in the runtime.
+// That is why such a loop's answer has to be evacuable too.
 //
 // What is left is the same global question the fused loop asks. A `remember`
 // table keeps what it is given for the rest of the program, so a loop that can
@@ -410,6 +440,14 @@ func (g *gen) loopReleasable(d *ast.Decl, sc *scope) (loopPlan, bool) {
 			return plan, false
 		}
 		t = types.Resolve(fn.To)
+	}
+	// A loop that evacuates answers through w_evac_leave, which copies the
+	// answer out of the loop's staging blocks before they are freed. So the
+	// answer has to be something that can be copied, on the terms the carried
+	// value was held to. A loop answering with a function, or with a type only
+	// the caller knows, keeps its turns as it did before there were regions.
+	if len(plan.evac) > 0 && !g.evacuable(t, map[string]bool{}) {
+		return plan, false
 	}
 	for _, cl := range d.Clauses {
 		if cl.Guard != nil && !g.storesNothingGlobal(cl.Guard, sc, map[string]bool{}) {
@@ -792,6 +830,17 @@ func (g *gen) staysOutsideTheRegion(d *ast.Decl, i int, t types.Type, owned []bo
 	if con.Name != types.ThreadCon && con.Name != types.PatternCon {
 		return false
 	}
+	// And only when what goes in a slot is a Power carried in the Value. The
+	// buffer is older than the region, which is the whole point — but a slot
+	// that holds a Thread, some text or a Twine holds a pointer, and the value
+	// a turn writes there was built in that turn. The release would take it
+	// back with the board still pointing at it: a board of rows written
+	// through one row a turn summed to the wrong number. Such a board is
+	// carried the way any other collection is, copied out when the region is
+	// due.
+	if len(con.Args) != 1 || !immediateType(con.Args[0]) {
+		return false
+	}
 	return g.slotIsNeverReplaced(d, i, con.Name)
 }
 
@@ -898,11 +947,26 @@ func (g *gen) loopTopValues(d *ast.Decl, sc *scope) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, cl := range d.Clauses {
+		// A parameter is not the top-level value it shares a name with: `walk
+		// 0 w is w` inside `w is walk 300 …` forced `w` from the loop that was
+		// building it, and that went round until the stack ran out.
+		bound := map[string]bool{}
+		for _, param := range cl.Params {
+			ast.BindPatternVars(param, bound)
+		}
+		free := map[string]bool{}
 		for _, e := range []ast.Expr{cl.Guard, cl.Body} {
-			if e == nil {
-				continue
+			if e != nil {
+				ast.FreeVars(e, bound, free)
 			}
-			for _, name := range g.reachable(e, sc, seen) {
+		}
+		names := make([]string, 0, len(free))
+		for name := range free {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, n := range names {
+			for _, name := range g.reachable(&ast.Var{Name: n}, sc, seen) {
 				if g.topVals[name] {
 					out = append(out, name)
 				}
@@ -984,4 +1048,140 @@ func (g *gen) topValuesReached(e ast.Expr, sc *scope) []string {
 		}
 	}
 	return out
+}
+
+// searchVerbs are the graph searches that call a function of the program's
+// once per state, and which of their arguments are functions and which is the
+// state (or the Thread of them) they start from.
+var searchVerbs = map[string]struct {
+	fns   []int
+	start int
+	many  bool
+	// answer is set when what the verb answers is copied out of its staging
+	// too, so it has to be data that can be copied, like the states.
+	answer bool
+	// arity is how many arguments the verb takes, when that is more than its
+	// functions and its start: `leap` takes a count as well.
+	arity int
+}{
+	"skim":     {fns: []int{0}, start: 1},
+	"reach":    {fns: []int{0}, start: 1},
+	"spread":   {fns: []int{0}, start: 2, arity: 3},
+	"clumps":   {fns: []int{0}, start: 1, many: true},
+	"waygate":  {fns: []int{0, 2}, start: 1},
+	"foretell": {fns: []int{0, 1, 3}, start: 2},
+	// Not searches, but the same arrangement: a function of the program's
+	// called once per state, and every state but the ones kept thrown away.
+	"leap":  {fns: []int{1}, start: 2, arity: 3},
+	"churn": {fns: []int{0}, start: 1, answer: true},
+}
+
+// searchInRegions compiles a search verb to its region form when every
+// function it is handed stores nothing global — the question a fused loop
+// asks of its stages — and the states are data that can be copied: then each
+// call of the step is a region, and what it answers is all that is kept. See
+// WStep in weave.h. The top-level values those functions reach are built
+// first, outside every region, for the reason a loop builds them first.
+func (g *gen) searchInRegions(b *body, e *ast.App, name string, sc *scope) (string, bool) {
+	sv, isSearch := searchVerbs[name]
+	arity := sv.arity
+	if arity == 0 {
+		arity = len(sv.fns) + 1
+	}
+	if !isSearch || g.opts.DisableRegions || len(e.Args) != arity {
+		return "", false
+	}
+	g.regionForce = nil
+	var reached []string
+	for _, i := range sv.fns {
+		if !g.seesThrough(e.Args[i], sc) {
+			return "", false
+		}
+		reached = append(reached, g.topValuesReached(e.Args[i], sc)...)
+	}
+	t, known := g.info.Types[e.Args[sv.start]]
+	if !known {
+		return "", false
+	}
+	if sv.many {
+		con, isCon := types.Resolve(t).(*types.Con)
+		if !isCon || con.Name != types.ThreadCon || len(con.Args) != 1 {
+			return "", false
+		}
+		t = con.Args[0]
+	}
+	if !g.evacuable(t, map[string]bool{}) {
+		return "", false
+	}
+	if sv.answer {
+		out, known := g.info.Types[e]
+		if !known || !g.evacuable(out, map[string]bool{}) {
+			return "", false
+		}
+	}
+	seen := map[string]bool{}
+	for _, n := range append(reached, g.regionForce...) {
+		if !seen[n] {
+			seen[n] = true
+			b.line("(void)%s();", g.cnames[n])
+		}
+	}
+	args := g.args(b, e.Args, sc)
+	return fmt.Sprintf("wp_%s_r(%s)", name, strings.Join(args, ", ")), true
+}
+
+// accReleasable reports whether a fused `braid` or `gentle` whose accumulator
+// is not a Power may copy that accumulator out of a region every so often and
+// give the rest of its turns' storage back, the way a fused flow carries its
+// seed. turnReleasable only allows a region when the accumulator is a Power,
+// since then nothing crosses a turn at all; this is the case where one value
+// does, and evacuation is how a loop keeps one value and forgets the rest.
+//
+// `span 1 2_000_000 | braid ((i, xs) _ : (inc i, xs | bend f)) (0, [1 2 3])`
+// built a new Thread every turn and kept all of them, past 300 MB, where the
+// same loop written as a tail call ran in a few. `churn`, which is compiled as
+// a `gentle`, did the same.
+//
+// The conditions are flowReleasable's: the step and every stage see through,
+// no stage keeps a value of its own, and the accumulator and the answer are
+// data evacuation can copy. The producer has to be one whose storage was all
+// made before the mark — a flow carries a value of its own across turns and a
+// sieve grows as it goes.
+// accReleasableFresh is accReleasable with what the region has to force
+// collected afresh, since turnReleasable may have left its own behind.
+func (g *gen) accReleasableFresh(p pipeline, braidPlan callPlan, sc *scope) bool {
+	g.regionForce = nil
+	return g.accReleasable(p, braidPlan, sc)
+}
+
+func (g *gen) accReleasable(p pipeline, braidPlan callPlan, sc *scope) bool {
+	if g.opts.DisableRegions {
+		return false
+	}
+	if p.consumer != conBraid && p.consumer != conGentle {
+		return false
+	}
+	if p.producer.isFlow() || p.producer.isSieve() {
+		return false
+	}
+	if braidPlan.lambda == nil || !g.seesThrough(braidPlan.lambda, sc) {
+		return false
+	}
+	for _, st := range p.stages {
+		if st.kind == stageScan {
+			return false
+		}
+	}
+	if !g.stagesSeeThrough(p, sc) {
+		return false
+	}
+	t, known := g.info.Types[p.braidSeed]
+	if !known || !g.evacuable(t, map[string]bool{}) {
+		return false
+	}
+	if p.whole == nil {
+		return false
+	}
+	out, known := g.info.Types[p.whole]
+	return known && g.evacuable(out, map[string]bool{})
 }

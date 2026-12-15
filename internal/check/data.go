@@ -123,7 +123,7 @@ func (c *checker) loadTypes(decls []*ast.TypeDecl) {
 				Scheme: sch,
 			}
 			// Constructors are ordinary values too, so `bend Node xs` works.
-			c.global.bind(ct.Name, sch)
+			c.bindAt(c.global, ct.Name, sch, ct.NamePos)
 			names = append(names, ct.Name)
 		}
 		c.typeCtors[b.decl.Name] = names

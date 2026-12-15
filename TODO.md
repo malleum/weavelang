@@ -20,11 +20,10 @@ worked on only when it is asked for by name.
 
 ## Red now
 
-- [ ] **`Source` read for the first time inside a region is a segfault.** The
-  same shape as the nullary-constructor bug below, and the last of the three
-  memoised globals to be unaccounted for. `w_get_source()` reads the input once
-  and keeps it in a static; a loop whose turn is the first to touch it leaves
-  that static pointing into storage the turn is about to take back.
+- [x] **`Source` read for the first time inside a region was a segfault.**
+  `w_get_source()` reads the input once and keeps it in a static, and a loop
+  whose turn was the first to touch it left that static pointing into storage
+  the turn then took back:
 
   ```
   loop 0 acc is acc
@@ -33,20 +32,13 @@ worked on only when it is asked for by name.
   loop 6 0
   ```
 
-  Segfaults with regions on, answers 18 with `-no-regions`. Two of the three
-  globals are handled — a `remember` table refuses the region, a top-level value
-  is forced before it — and this one wants the same treatment as the second:
-  force it before the mark when the loop body can reach it. What it needs that
-  the others did not is a way to *see* it, since `Source` is a constructor and
-  the reachability walk is built on `ast.FreeVars`, which collects variables. A
-  sibling of `FreeVars` that answers "does this mention the `Source`
-  constructor" is the missing piece; teaching `FreeVars` itself to report it
-  would change what four other analyses see.
+  Fixed in the runtime rather than in the reachability analysis the entry
+  proposed: the bytes of the input were already malloc'd, and now the header
+  that holds them is too, so the value is outside every region wherever it is
+  first read. It costs one allocation per run and needs no analysis to see
+  `Source` at all. `TestSourceReadFirstInsideALoopSurvivesIt`.
 
-  Rarer than it sounds, which is why it is here rather than fixed alongside the
-  other: idiomatic Weave binds the input to a top-level value — `sheet is Source
-  through pattern` — and those are already forced. It bites only where `Source`
-  is named directly inside a hot loop. `TestATimeoutClimbsTheOptimisationLadder` failed a `nix build` of the
+`TestATimeoutClimbsTheOptimisationLadder` failed a `nix build` of the
 flake — a machine slower or more heavily emulated than the ones this was
 developed on could not clear `-O1` inside the 2s the test gave it either, so
 the ladder ran out of rungs and the definition it was proving *would* come
@@ -316,6 +308,68 @@ One line each; the detail lives in the commits.
 - [x] **A fused fold hands back what its turn allocated**, so a backtracking search forgets the branches it abandons: day 10 went 893 ms to 98 ms and 297 MB to 7 MB, behind four escape conditions and `-no-regions`.
 
 ## Performance
+
+- [x] **A verb handed to an inlined definition is called directly, not built as a
+  closure** (substitute.go), and `contains` scans with memchr: 2022 day 11 went from
+  703 to 483 million instructions.
+
+- [x] **A loop that allocates nothing no longer marks a region every turn.** See
+  allocfree.go: the `loop` benchmark went from 132 ms to 94 ms.
+
+- [x] **Memory bugs a profile found.** The pass over the slowest Advent of Code
+  programs (`docs/performance.md`) read the code the hot loops run, and found
+  nine ways a checked program could give a wrong answer or crash. All nine were
+  in the compiler before the pass began; each has a regression test.
+
+  1. Blocks on a free list when an evacuating region opened looked older than
+     the region, so what a turn built in one was not copied out
+     (`staging_test.go`).
+  2. What a loop, a `flow` or a search kept in staging blocks outlived it, and
+     pointed at storage an outer loop then released.
+  3. A `Held` of a Thread, text or Web is that value where it stands, and was
+     taken for an immediate: carried across a turn, it pointed at released
+     storage.
+  4. A board with heap cells, written through in a loop that releases its
+     turns, kept cells the release took back.
+  5. A packed Thread was unpacked where it stood by any verb that wanted an
+     array — inside a region, the release took the array (`weld` onto a parsed
+     input corrupted the input).
+  6. A flat map shared by two Webs was turned into a trie in place by an insert
+     through one of them.
+  7. A collection *lent* to a reader was written through, because the reader —
+     a loop updating its own parameter, or a fold seeded with it — found the
+     owner's mark on it. Eight shapes, every collection type (`lent_test.go`).
+  8. `union` and `merge` did the same in the runtime: they start from their
+     first argument and insert in place into anything marked owned.
+  9. `cells g` is the grid's own cell array and was freed as if freshly built:
+     `g through cells through count (eq '#')`, then any allocation that size,
+     wiped the grid.
+
+- [x] **Adding to the end of a list no longer copies it.** `weld [x] acc` in a
+  fold of 40,000 steps: 7.4 s and 12 GB to 0.01 s and 6 MB. See "Adding to the
+  end of a list does not copy the list" in `docs/performance.md`.
+
+- [x] **Adding to text no longer copies it.** `weld "x" text` keeps room the
+  way a Thread does (W_AIR_ROOMY): a forty-thousand-character string built a
+  character at a time went from 1.5 s and 771 MB to under 10 ms and 6 MB.
+
+- [ ] **Adding to the front of a list still copies.** `weld acc [x]` puts `x`
+  first and copies `acc` every time. Room at the front cannot be found from a
+  Thread's header without a field every header would pay for, so the answer for
+  a program that pushes on both ends is a structure made for it — see the deque
+  entry in AOC-TODO — and for one that only prepends, append and `unwind` once.
+
+- [x] **A set of pairs goes in the flat table.** A Twine of two or three
+  immediates, up to four parts in all, is packed into one word whose order is
+  the Twine's (TWINE_KEY in collections.c); one that does not fit goes to the
+  trie as before. 2024 day 6 part 2: 1.55 s to 0.98 s.
+
+- [x] **A map built every turn kept its table.** The flat table's arrays were
+  malloc'd and nothing freed one when its map died: a loop building a fresh
+  2000-entry map each turn held 190 MB at the end. They come from the arena now
+  and go back with the turn — 6 MB. An evacuated table is marked foreign, so its
+  staging copy is never handed to the arena, which also closes a latent crash
+  where a carried boxed map that then grew passed a staging pointer to `free`.
 
 - [x] **Two of the three shapes the ownership proof could not see.** A
   reference count would have covered these and is not being built, so they were
@@ -779,6 +833,24 @@ One line each; the detail lives in the commits.
   message.
 
 ## Asked for, not built yet
+
+- [x] **An evacuating loop trusted that nothing older than its mark is freed
+  during it — and the free lists it trusted were not empty when it started.**
+  The lists are emptied as an evacuating region opens (`forget_free_lists`, from
+  `w_evac_init`), which is the first of the bugs under "Memory bugs a profile
+  found" below. The rest of this entry is how it stood before. Evacuation tells what a region made by its address, so a value
+  built during a turn in a block taken from a free list — a block allocated
+  *before* the mark and freed since — looks old: it is not copied, and its
+  children, which are in the region, go with the release. The shortest-path
+  searches met exactly this and are guarded by `w_fresh_only`, which keeps the
+  free lists out of use while their regions are open. The loops of
+  `loopReleasable` are not guarded, and today they need not be: every arena
+  free a turn can make is of something the turn built (escape analysis, a
+  throwaway argument, a fused loop's own buffer), a Web's table lives in
+  malloc, and an owned parameter is taken only when it never grows. A change
+  that lets a turn free older arena storage — growing an owned Thread in place,
+  say — opens it, and the fix is the searches' one: `w_fresh_only` up across
+  the loop when it evacuates, and down on every way out of the function.
 
 These came out of using the language. They are in the order they were raised.
 
@@ -1444,10 +1516,13 @@ immediately, and both are WoT-correct — the Warder bond, and binding two
 circles in a `Link`. It is the one row of the fifteen where the new name is
 harder to tell from an existing one than the old name was.
 
-- [ ] **Nothing checks the names in a `weave-part` block.** A fragment is parsed and not compiled — that is the point of it, since it is an illustration written with names it never defines — so SPEC showed `bend fst` for years and `fst` has never been a verb. A check was written and taken back out: flagging a free *callee* would not have caught it, because `fst` sat in argument position, and flagging every free name reports `walk` and `flip` in the fragments that show one function's body, which are exactly the placeholders a fragment is for. Telling a placeholder from a missing verb needs something in the block to say which, and inventing that notation for one class of bug is not obviously worth it. Recorded rather than solved.
+- [x] **Nothing checks the names in a `weave-part` block.** Checked now, by the narrower question that does tell a placeholder from a missing verb: a name a fragment uses and defines nowhere, which another language uses for one of Weave's verbs — `fst`, `filter`, `foldl` — is reported with the Weave name (internal/mdblock/fragments_test.go). `fst` and `snd` joined the alias table, leading to `former` and `latter`. Two placeholders, `flip` and `next`, were renamed so they read as placeholders. Was: A fragment is parsed and not compiled — that is the point of it, since it is an illustration written with names it never defines — so SPEC showed `bend fst` for years and `fst` has never been a verb. A check was written and taken back out: flagging a free *callee* would not have caught it, because `fst` sat in argument position, and flagging every free name reports `walk` and `flip` in the fragments that show one function's body, which are exactly the placeholders a fragment is for. Telling a placeholder from a missing verb needs something in the block to say which, and inventing that notation for one class of bug is not obviously worth it. Recorded rather than solved.
 
-- [ ] **The grammar does not parse a block-form `ward` as the program's output
-  expression, and the compiler does.** Found while adding corpus cases for the
+- [x] **The grammar did not parse a block-form `ward` as the program's output
+  expression, and the compiler did.** Fixed: the corpus case "A block ward as
+  the body of `is`, and as the program's answer" parses it, and the grammar
+  test now parses every program in the repository in all three spellings. What
+  follows is the history. Found while adding corpus cases for the
   clause-set `glimpse`. This compiles and runs:
 
   ```

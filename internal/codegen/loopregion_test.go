@@ -133,12 +133,15 @@ step 100 0
 // keeps it in a global. Built inside a region, that global would point at
 // storage the loop is about to forget — and go on pointing there. Forcing them
 // before the mark puts them outside it.
+//
+// The turn builds a Thread, so the loop has a region at all: one that builds
+// nothing gets none (allocfree.go), and there is no mark to be before.
 func TestLoopRegionForcesTopValuesFirst(t *testing.T) {
 	src := `
 table is under 16 as (i gives mul i i)
 
 step 0 acc is acc
-step n acc is step (sub n 1) (add acc (nth (mod n 16) table else 0))
+step n acc is step (sub n 1) (add acc (len (copies (nth (mod n 16) table else 0) 0)))
 
 step 100 0
 `
@@ -150,6 +153,32 @@ step 100 0
 	}
 	if force > mark {
 		t.Errorf("the top-level value should be forced before the mark:\n%s", body)
+	}
+}
+
+// A parameter that shares its name with a top-level value is the parameter.
+// Forcing the value instead, from inside the loop that builds it, recursed
+// until the stack ran out.
+func TestALoopDoesNotForceAValueItsParameterIsNamedAfter(t *testing.T) {
+	src := `
+walk 0 w is w
+walk n w is walk (sub n 1) (put w n (mul n 3))
+
+w is walk 300 (web [])
+
+len w
+`
+	// With in-place updating on, `w` is updated where it lies and nothing is
+	// forced; off, the Web is evacuated and the loop forces what it reaches.
+	for _, opts := range []Options{{}, {DisableInPlace: true}} {
+		bag, file, info := parseAndCheck(t, src)
+		out := Generate(file, info, bag, opts)
+		if !bag.Empty() {
+			t.Fatalf("codegen failed:\n%s", bag)
+		}
+		if body := functionBody(t, out, "wu_walk"); strings.Contains(body, "wu_w()") {
+			t.Errorf("the loop forces the value it is building (%+v):\n%s", opts, body)
+		}
 	}
 }
 

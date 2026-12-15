@@ -187,3 +187,65 @@ func TestPackedBuildersAtAwkwardLengths(t *testing.T) {
 		})
 	}
 }
+
+// `copies n 0` is how a program makes an array to count into, and `mend` is
+// how it writes one: a Thread of Earths made the first way is packed, and the
+// copy the second makes of a packed Thread is packed too. Neither may show.
+// The answers here were the same when both built an array of Values.
+func TestCopiesAndMendKeepEarthsPackedInvisibly(t *testing.T) {
+	const src = `xs is copies 3 7
+
+ys is mend 1 9 xs
+
+[ air (len (copies 0 7))
+, air (copies 1 7)
+, air [xs, ys]
+, air (mend 5 9 xs)
+, air (mend (neg 1) 9 xs)
+, air (mend 0 9 (drop 1 xs))
+, air (xs through mend 0 1 through mend 2 3 through sort through unwind)
+, air (weld (copies 2 1) (copies 3 2))
+, air (copies 4 0 through windows 2)
+, copies 3 "a" through join ""
+, air (copies 2 1.5 through mend 0 2.5)
+, air (copies 2 [1] through mend 1 [2 3])
+, air (sum (copies 5 (neg 3)))
+]
+  through join "\n"
+`
+	const want = `0
+[7]
+[[7 7 7] [7 9 7]]
+[7 7 7]
+[7 7 7]
+[9 7]
+[7 3 1]
+[2 2 2 1 1]
+[[0 0] [0 0] [0 0]]
+aaa
+[2.5 1.5]
+[[1] [2 3]]
+-15`
+	if got := strings.TrimRight(compileAndRun(t, "copies.weave", src, ""), "\n"); got != want {
+		t.Errorf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Two million Earths made by `copies` and written through by a loop: 16 MB
+// packed, and the same again for the copy the loop's first `mend` makes. As
+// arrays of Values each was twice that, and the 48 MB ceiling was passed
+// before the loop began.
+func TestAnArrayMadeByCopiesIsEightBytesAnElement(t *testing.T) {
+	const src = `fill i n xs where eq i n is xs
+fill i n xs is fill (inc i) n (mend i i xs)
+
+fill 0 2000000 (copies 2000000 0) through sum
+`
+	got, ok := runCapped(t, "fill.weave", src, "", 48)
+	if !ok {
+		t.Fatalf("went over 48 MB: %s", got)
+	}
+	if got != "1999999000000" {
+		t.Errorf("got %q", got)
+	}
+}

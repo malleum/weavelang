@@ -10,7 +10,9 @@ import (
 // that are logic rather than editor: reading a year and a day out of a path,
 // deciding which part the cursor is in, reading what the site said, turning the
 // page into Markdown, and — in calls_spec — finding the definition the cursor
-// is in and laying a watched function's calls out as a table.
+// is in and laying a watched function's calls out as a table, and — in
+// input_spec — choosing which input a program is traced against and reading
+// `weave verbs` back.
 //
 // It is skipped where no Lua is installed. The alternative — leaving the
 // awkward parts of a plugin unchecked because the language they are written in
@@ -28,7 +30,7 @@ func TestAocSpec(t *testing.T) {
 		t.Skip("no Lua on PATH")
 	}
 
-	for _, spec := range []string{"test/aoc_spec.lua", "test/calls_spec.lua"} {
+	for _, spec := range []string{"test/aoc_spec.lua", "test/calls_spec.lua", "test/input_spec.lua", "test/diagnostics_spec.lua", "test/docs_spec.lua"} {
 		args := []string{spec}
 		if strings.HasSuffix(lua, "nvim") {
 			args = []string{"-l", spec}

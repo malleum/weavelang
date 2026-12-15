@@ -72,6 +72,21 @@ type tailInfo struct {
 	// copies them out of the region before releasing it. See regions.go.
 	evac      []string
 	evacState string
+	// kept pairs each parameter the loop writes through with the C variable
+	// holding the object it was when the loop began. The release at a jump
+	// rests on that buffer being the one the parameter still names — it is
+	// older than the region, so nothing the region takes back is in it — and
+	// that is the generator's promise rather than a fact about the value: an
+	// update compiled as a copy for any reason hands the slot a Thread the
+	// turn built. So the jump looks, and a turn that changed the object keeps
+	// its storage. With fusion off a helper's fold is a runtime call that
+	// copies, and the loop it was called from released the copy.
+	kept [][2]string
+	// lent names the C variables holding what each parameter the loop writes
+	// through was marked as when it arrived: the object, if it came in owned by
+	// somebody else, or NULL. The mark is taken off on the way in and put back
+	// on the way out. See w_lend in the runtime.
+	lent []string
 
 	// The three fields below are set only for a merged group of mutually
 	// tail-recursive definitions. `which` names the C variable selecting the
@@ -99,7 +114,12 @@ func (ti *tailInfo) jumpTarget(name string, argc int) (int, bool) {
 // that control jumped, so the caller must not also emit a return.
 func (g *gen) exprTail(b *body, e ast.Expr, sc *scope, ti *tailInfo) (string, bool) {
 	if ti == nil {
-		return g.expr(b, e, sc), false
+		// Still a tail position, though not a loop's: a call here stays a
+		// tail call. See callRegion.
+		g.tailExpr = e
+		out := g.expr(b, e, sc)
+		g.tailExpr = nil
+		return out, false
 	}
 
 	switch e := e.(type) {
@@ -116,6 +136,10 @@ func (g *gen) exprTail(b *body, e ast.Expr, sc *scope, ti *tailInfo) (string, bo
 	case *ast.Let:
 		inner := newScope(sc)
 		for _, bind := range e.Binds {
+			if g.handsOverLoopOwned(bind, inner, ti) {
+				g.bindHandedOver(b, bind, inner, ti)
+				continue
+			}
 			g.bind(b, bind, inner)
 		}
 		return g.exprTail(b, e.Body, inner, ti)
@@ -146,7 +170,93 @@ func (g *gen) exprTail(b *body, e ast.Expr, sc *scope, ti *tailInfo) (string, bo
 		}
 	}
 
-	return g.expr(b, e, sc), false
+	g.tailExpr = e
+	out := g.expr(b, e, sc)
+	g.tailExpr = nil
+	return out, false
+}
+
+// handsOverLoopOwned reports whether a binding in the loop's tail position moves
+// a collection the loop owns into a new name: `weave seen2 is insert seen k`,
+// where `seen` is a parameter the loop threads without duplicating.
+//
+// The analysis has allowed that since it learned about moves (see movesInto in
+// inplace.go), but only the jump held the loop's parameters owned, so the
+// binding was compiled as an ordinary update and copied. A consumed parameter
+// never had the problem, since it is owned for the whole body; a loop whose
+// result is something else — `Held seen2`, `len seen2` — always did. Advent of
+// Code 2024 day 6 is that loop, and it path-copied its seen-set on every step.
+//
+// Writing through here is sound because the proof for an owned parameter
+// leaves exactly one way for an update of it to appear in a binding: as a move,
+// with the old name never read again after it. Any other binding of an update
+// names the collection outside tail position and refuses the whole parameter,
+// in which case it is not in ownedVars and this answers no.
+func (g *gen) handsOverLoopOwned(bind *ast.Bind, sc *scope, ti *tailInfo) bool {
+	if g.opts.DisableInPlace || ti == nil || len(ti.ownedVars) == 0 {
+		return false
+	}
+	if bind.Pat != nil || bind.Name == "" || len(bind.Params) > 0 {
+		return false
+	}
+	_, isApp := bind.Value.(*ast.App)
+	return isApp && g.reachesLoopOwned(bind.Value, sc, ti)
+}
+
+// reachesLoopOwned reports whether e is one of the loop's owned collections
+// handed on: the variable itself, or an update or consuming call applied to
+// one, however deeply chained. It mirrors yieldsOwned, asked of ownedVars.
+func (g *gen) reachesLoopOwned(e ast.Expr, sc *scope, ti *tailInfo) bool {
+	switch e := e.(type) {
+	case *ast.Var:
+		cname, bound := sc.lookup(e.Name)
+		return bound && ti.ownedVars[cname]
+	case *ast.App:
+		callee, isVar := e.Fn.(*ast.Var)
+		if !isVar {
+			return false
+		}
+		if _, shadowed := sc.lookup(callee.Name); shadowed {
+			return false
+		}
+		if site, isUpdate := updateVerbs[callee.Name]; isUpdate && len(e.Args) == site.verb.arity {
+			if _, isTop := g.topFns[callee.Name]; isTop {
+				return false
+			}
+			return g.reachesLoopOwned(e.Args[site.kind.at(len(e.Args))], sc, ti)
+		}
+		if slots, consumes := g.consumed[callee.Name]; consumes && len(e.Args) == len(slots) {
+			for i, takes := range slots {
+				if takes && g.reachesLoopOwned(e.Args[i], sc, ti) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// bindHandedOver compiles a binding handsOverLoopOwned accepted. The loop's
+// collections are held owned while its value is compiled, as they are while a
+// jump's arguments are, so the update writes through; and the new name joins
+// ownedVars, so that it is disowned if it escapes — `Held seen2` hands the
+// collection to a caller who may keep it — and so that a later binding moving
+// it on is recognised in turn.
+func (g *gen) bindHandedOver(b *body, bind *ast.Bind, sc *scope, ti *tailInfo) {
+	var held []string
+	for v := range ti.ownedVars {
+		if !g.owned[v] {
+			g.owned[v] = true
+			held = append(held, v)
+		}
+	}
+	g.bind(b, bind, sc)
+	for _, v := range held {
+		delete(g.owned, v)
+	}
+	if cname, bound := sc.lookup(bind.Name); bound && g.owned[cname] {
+		ti.ownedVars[cname] = true
+	}
 }
 
 // ctorEscape emits a constructor the loop is answering with, marking shared
@@ -230,6 +340,9 @@ func (g *gen) emitTailJump(b *body, e *ast.App, sc *scope, ti *tailInfo, member 
 		var tests []string
 		for _, p := range ti.checked {
 			tests = append(tests, fmt.Sprintf("w_is_immediate(%s)", p))
+		}
+		for _, k := range ti.kept {
+			tests = append(tests, fmt.Sprintf("(%s).obj == %s", k[0], k[1]))
 		}
 		switch {
 		case len(ti.evac) > 0:

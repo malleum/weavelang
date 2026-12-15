@@ -1,0 +1,49 @@
+# 2021 day 22: Reactor Reboot. Signed cuboids: each step cancels its overlap
+# with everything counted so far, and adds itself if it is on.
+
+Box is Box (x0 Earth) (x1 Earth) (y0 Earth) (y1 Earth) (z0 Earth) (z1 Earth)
+
+step line is
+  weave ns is earths line
+  channel at i is nth i ns else 0
+  (starts "on" line, Box (at 0) (at 1) (at 2) (at 3) (at 4) (at 5))
+
+steps is Source through lines through cull empty as step
+
+meet (Box a0 a1 b0 b1 c0 c1) (Box p0 p1 q0 q1 r0 r1) is
+  weave box is
+    Box (max a0 p0) (min a1 p1) (max b0 q0) (min b1 q1) (max c0 r0) (min c1 r1)
+  pick
+    (and (lte (x1 box) (x0 box))
+      (and (lte (y1 box) (y0 box)) (lte (z1 box) (z0 box))))
+    (Held box)
+    Stilled
+
+volume b is
+  mul (inc (sub (x1 b) (x0 b)))
+    (mul (inc (sub (y1 b) (y0 b))) (inc (sub (z1 b) (z0 b))))
+
+# What is counted: each box with how many times it counts, negative to cancel.
+apply counted (on, b) is
+  weave deltas is
+    counted
+      through items
+      through glean
+        ((c, n) gives
+          (ward (meet c b)
+            (Held m  gives Held (m, neg n))
+            (Stilled gives Stilled)))
+  weave added is pick on (deltas through weld [(b, 1)]) deltas
+  added through braid (acc (box, n) gives tend acc box 0 (add n)) counted
+
+total chosen is
+  chosen
+    through braid apply (web [])
+    through items
+    as ((c, n) gives mul n (volume c))
+    through sum
+
+near (_, Box p0 p1 q0 q1 r0 r1) is
+  [p0 p1 q0 q1 r0 r1] through all (v gives and (gte (neg 50) v) (lte 50 v))
+
+[total (steps through sift near), total steps] as air through join "\n"

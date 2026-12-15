@@ -10,7 +10,7 @@ import (
 func mainReleases(t *testing.T, src string) bool {
 	t.Helper()
 	c := generate(t, src)
-	i := strings.Index(c, "int main(void) {")
+	i := strings.Index(c, "static int w_program(void) {")
 	if i < 0 {
 		t.Fatalf("no main in:\n%s", c)
 	}
@@ -116,14 +116,11 @@ func TestEveryEarlyExitHandsTheTurnBack(t *testing.T) {
 	}
 }
 
-// Where the boundary is today. The producers that yield pairs are safe by
-// exactly the argument above — they read out of
-// something older than the mark, and they carry nothing of their own from one
-// turn to the next — but the mark is emitted in each producer's own branch of
-// the loop, so reaching them is several edits and a differential run. The ones
-// that walk a Pattern have been reached; see TestAGridWalkReleasesItsTurns. Pinned so that widening it further is a deliberate act with
-// a test to change.
-func TestTheProducersThisHasNotBeenWidenedTo(t *testing.T) {
+// The producers that yield pairs read out of something older than the mark and
+// carry nothing of their own from one turn to the next, so the fold over them
+// hands its turns back too — through the accumulator's evacuation, which copies
+// the one value a turn hands on out of the region before it is let go.
+func TestPairProducersHandTheirTurnsBack(t *testing.T) {
 	cases := []struct{ name, src string }{
 		{"enum", `[10, 20, 30] | enum | braid (acc pair : add acc (len [pair, pair])) 0
 `},
@@ -132,21 +129,23 @@ func TestTheProducersThisHasNotBeenWidenedTo(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if mainReleases(t, tc.src) {
-				t.Error("this producer is outside what was widened; the comment above needs rewriting")
+			if !mainReleases(t, tc.src) {
+				t.Error("a fold over this producer should hand its turns back")
 			}
 		})
 	}
 }
 
-// An accumulator that is not immediate still rules the fold out, since it is
-// the one value a turn is meant to hand on — and it would be handing on a
-// pointer into the storage the release takes back.
-func TestAFoldWithACollectionAccumulatorDoesNotRelease(t *testing.T) {
+// An accumulator that is not immediate is the one value a turn hands on, and
+// it would be a pointer into the storage the release takes back. So it is
+// evacuated — copied out of the region — before the turns are let go, rather
+// than ruling the release out and keeping every turn's garbage.
+func TestAFoldWithACollectionAccumulatorEvacuatesIt(t *testing.T) {
 	src := `under 100 | braid (acc n : join "" [acc, air n]) ""
 `
-	if mainReleases(t, src) {
-		t.Error("a fold whose accumulator is a Thread must not release")
+	c := generate(t, src)
+	if !strings.Contains(c, "w_evac(") || !strings.Contains(c, "w_release(") {
+		t.Errorf("a fold whose accumulator is a Thread should evacuate it and release:\n%s", c)
 	}
 }
 
@@ -306,7 +305,7 @@ func TestAStageForcesTheValuesItReachesFirst(t *testing.T) {
 under 100 | bend (n : len table) | sum
 `
 	c := generate(t, src)
-	i := strings.Index(c, "int main(void) {")
+	i := strings.Index(c, "static int w_program(void) {")
 	body := c[i:]
 	mark := strings.Index(body, "w_mark()")
 	if mark < 0 {
@@ -314,5 +313,26 @@ under 100 | bend (n : len table) | sum
 	}
 	if !strings.Contains(body[:mark], "wu_table();") {
 		t.Errorf("expected table to be built before the mark:\n%s", body)
+	}
+}
+
+// A search calls the program's step once per state, and each call is a region
+// when nothing the step reaches stores into a global. With a `remember` in
+// reach it keeps the ordinary call, since the table outlives every region.
+func TestASearchCallsItsStepInRegions(t *testing.T) {
+	plain := "roads n is [(1, inc n)] | sift ((c, m) : lt 50 m)\n\nskim roads 0 | len\n"
+	if c := generate(t, plain); !strings.Contains(c, "wp_skim_r(") {
+		t.Errorf("expected the region form of skim:\n%s", c)
+	}
+	memo := "remember roads n is [(1, inc n)] | sift ((c, m) : lt 50 m)\n\nskim roads 0 | len\n"
+	if c := generate(t, memo); strings.Contains(c, "wp_skim_r(") {
+		t.Errorf("a remembered step must not run in regions:\n%s", c)
+	}
+	// And the values it reaches are built before the search, not inside it.
+	forced := "limit is 50\n\nroads n is [(1, inc n)] | sift ((c, m) : lt limit m)\n\nskim roads 0 | len\n"
+	c := generate(t, forced)
+	i, j := strings.Index(c, "(void)wu_limit();"), strings.Index(c, "wp_skim_r(")
+	if i < 0 || j < 0 || i > j {
+		t.Errorf("expected limit to be built before the search:\n%s", c)
 	}
 }

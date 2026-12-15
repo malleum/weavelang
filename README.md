@@ -19,19 +19,15 @@ Minimal syntax · One-Power vocabulary · compiled through C by `clang -O3`
 [Vocabulary](docs/verbs.md) ·
 [Specification](SPEC.md) ·
 [Performance](docs/performance.md) ·
-[Editor setup](docs/nixvim.md)
+[Editors](docs/editors.md)
 
 </div>
 
 ```weave
 # Sum every number in the input.
-nums is
-  Source
-    | lines
-    | bend earth
-    | bend (otherwise 0)
+nums is Source through lines as earth as otherwise 0
 
-nums | sum
+nums through sum
 ```
 
 New to the language? [docs/tutorial.md](docs/tutorial.md) starts from nothing
@@ -86,7 +82,7 @@ and works up to two solved Advent of Code puzzles. The full design lives in
   groups of a graph that can reach one another, and a `Link` answers the same
   question while the joining is still going on, which is what Kruskal's
   algorithm needs.
-- **279 verbs**, named after [rask](https://github.com/malleum/rask) wherever
+- **294 verbs**, named after [rask](https://github.com/malleum/rask) wherever
   there is no One-Power word for the job, so the two read alike. `weave verbs`
   prints them all, and [docs/verbs.md](docs/verbs.md) is the same list with
   types, generated from the compiler's own prelude.
@@ -169,7 +165,7 @@ commands
   trace    file.weave     print every definition's value, one record per line
 
   verbs    [search]       the built-in vocabulary, with types
-  docs                    serve the reference as a page, with search (-o writes it out)
+  docs     [search]       serve the reference as a page; docs tutorial|spec|puzzles prints those
   lsp                     run the language server on stdin and stdout
   version                 print the compiler version
 
@@ -208,36 +204,71 @@ loop with nothing to explain says nothing, and `weave run -why` says the same
 thing. Where `weave build -tally` says *where* the memory went, this says
 *why*.
 
-`weave build -overflow` compiles Earth arithmetic with an overflow check, so a
-number too large for an `int64` stops the program and names the verb instead of
-wrapping round to a wrong answer. It costs a third to three quarters on a loop
-that does nothing but arithmetic, and nothing measurable on a program that also
-touches memory — [docs/performance.md](docs/performance.md) has the table.
+Earth arithmetic is checked for overflow: a number too large for an `int64`
+stops the program and says where, the way a compile error does —
+`` day11.weave:14:9: `mul` overflowed ``, the line, and a caret — instead of
+wrapping round to a wrong answer that looks like any other. When the answer
+really is that big, a `Heartstone` is the whole number of any size: `hearten`
+makes one, and every arithmetic verb takes it. `weave build -wrap`
+compiles C's wrapping instead. The check costs a third to three quarters on a
+loop that does nothing but arithmetic, and nothing measurable on a program that
+also touches memory — [docs/performance.md](docs/performance.md) has the table.
+
+A program gets a 1 GB stack, reserved rather than taken, so a recursion that is
+not a tail call can still go a million levels deep — a flood fill over a big
+grid, written the obvious way. One with no bottom stops with `ran out of stack`
+and exit status 10, rather than dying with no word. `WEAVE_STACK` sets another
+size in bytes.
 
 `weave verbs` searches the vocabulary by name, type or description:
 
 ```
-$ weave verbs skim
-Priority queues and graphs
-  skim :: (a -> Thread (Earth, a)) -> a -> Web a Earth  where Ord a
-    cheapest cost to every node reachable from here, given a step function
+$ weave verbs perms
+Sequences
+  perms :: Thread a -> Thread (Thread a)
+    permutations — perms xs: every ordering of the elements, in the order itertools.permutations gives them. `perms [1 2 3]` starts `[1 2 3] [1 3 2] [2 1 3]`
 
-1 of 292 built-ins
+1 of 307 built-ins
 ```
 
-`weave docs` serves the same vocabulary as a page, with search over every name,
-signature and description at once:
+Each verb leads with what it would be called somewhere else — `Dijkstra`,
+`re.findall`, `itertools.permutations`, `dict.get` — and the search reads
+those too, so `weave verbs findall` or `weave verbs "binary search"` finds
+the verb you are looking for under the name you already know.
+
+`weave doc <word>` draws one word's card — a verb, or a keyword like
+`through` or `ward` — with its type, a short example that runs, and the kinds
+of puzzle it is for; `weave doc` alone prints the puzzle cheat sheet, the shape
+a puzzle has and the verbs for it. The editor shows both on `K`.
+
+`weave docs` serves the documentation as a site on localhost:
 
 ```
 $ weave docs
-the reference is at http://127.0.0.1:7373
+the docs are at http://127.0.0.1:7373
 ```
 
-It is one file with nothing fetched from anywhere, so it works with the network
-off; `weave docs -o page.html` writes it out. It is a reference rather than an
-introduction — every verb there is explained by other verbs and every type by
-other types, which is no use at all until you already write Weave, and exactly
-what you want once you do.
+The tutorial is there a chapter to a page, with five worked puzzles after it,
+a reference to every verb, type and keyword, and a playground. Every example
+runs where it stands. Change one and it runs again, with each line's value
+written beside the line and the output checked against what the page says.
+The examples run on your machine, through the same `weave` that serves them,
+and the server answers only the pages it served. Nothing is fetched from
+anywhere, so it works with the network off. `weave docs -o site/` writes the
+same pages out as files, where the examples show what they print but do not
+run.
+
+The tutorial, this repository's SPEC and [the puzzle index](docs/puzzles.md)
+are built into the compiler, for the
+questions that are not about one verb — how a type names its fields, what a
+guard may say:
+
+```
+$ weave docs tutorial              # the whole tutorial
+$ weave docs named fields          # the sections of both titled with those words
+$ weave docs spec guard            # where the spec mentions it, when no heading does
+$ weave docs puzzles               # from a puzzle's shape to the verbs that do it
+```
 
 ### Editor support
 
@@ -255,9 +286,22 @@ disagree — a full parse and type-check takes about 4 ms, so it re-checks on
 every keystroke rather than debouncing.
 
 It provides diagnostics (with the compiler's hints), hover showing inferred
-types and built-in documentation, completion over the 279 built-ins and your
+types and built-in documentation, completion over the 294 built-ins and your
 own definitions with their signatures, signature help while applying a verb,
-and formatting.
+formatting, go to definition, references, rename, the outline, highlights of
+the name under the cursor, and the inferred type after each definition written
+without a signature.
+
+It also knows what the verbs are called **everywhere else**, for the moment
+the Weave word will not come. Type `map` and completion lists `map → bend`;
+accept it and `bend` is what gets written. The same goes for `filter`, `fold`,
+`reduce`, `range`, `flatMap`, `groupBy`, `HashMap` and about three hundred
+more, taken from the "known elsewhere as" names
+`weave verbs` prints plus a longer list kept for this. If one slips through
+anyway, the diagnostic says `Weave's `map` is `bend``, hovering it describes
+`bend`, and a quick fix — `vim.lsp.buf.code_action()` in Neovim — replaces
+it. A plain misspelling gets the same fix from the compiler's "did you mean".
+A name your own file defines is never second-guessed.
 
 Hover answers where a name is **bound** as well as where it is used — a
 parameter in the list, a `weave` name, a name a pattern takes apart — which is
@@ -276,8 +320,8 @@ vim.lsp.enable("weave")
 ```
 
 `weave.nvim/` shows every definition's value at the end of its line, run
-against the largest input file next to the program — which for Advent of Code
-is the real one and not the sample. A chain written one stage to a line gets a
+against `./in` beside the program — or, a keystroke away, against the sample in
+`./test` — and searches the built-in verbs from inside the editor. A chain written one stage to a line gets a
 value for *every* line it spans, so a pipeline reads as a sequence of shapes.
 It builds on `weave trace`, which reports one record per line and is dull
 enough to drive from anything.
@@ -298,8 +342,8 @@ is to loop for ever — which matters when this runs on every save.
 There is a third mark, **`⊠`**, for a definition that *crashed*. Nearly always
 that is a recursion with no base case which is not tail-recursive: a tail call
 costs what a loop costs, so the one that loops for ever is caught by the clock,
-and the one that is not tail-recursive runs the C stack out instead and the
-operating system ends the process with a signal. That used to report nothing at
+and the one that is not tail-recursive runs the stack out instead and stops
+with `ran out of stack`. That used to report nothing at
 all — no value, no mark, and nothing on stderr to say a crash was why — which
 was worst exactly where it mattered, since `-watch` would show the calls before
 the crash and then go quiet where the answer was wanted. Unlike the other two it
@@ -334,6 +378,12 @@ answer in. Which puzzle a file belongs to is read off the directories above it.
 
 [docs/nixvim.md](docs/nixvim.md) wires all four pieces up in about thirty
 lines.
+
+**VS Code** has the same: an extension in [`editors/vscode/`](editors/vscode)
+with the language server, values at the ends of lines as you type, run and
+test, the vocabulary search and cards, and the Advent of Code commands. It is
+installed from a file rather than the Marketplace; [docs/editors.md](docs/editors.md)
+says how to build and install it.
 
 ### Formatting
 
@@ -574,7 +624,7 @@ every optimisation above. It is not built, and the note in
 A pipeline compiles to a single loop, not a call per stage:
 
 ```weave
-span 1 1000000 | bend (x : mul x x) | sum
+span 1 1_000_000 as (mul this this) through sum
 ```
 
 becomes one counted loop with the span generated in the header, the lambda
@@ -607,7 +657,7 @@ a structural comparison that switches on tags. Neither is needed once the types
 are known, and the checker records the type of every expression, so
 
 ```weave
-span 1 20 | bend (x : mul x x) | sift (gt 50) | sum
+span 1 20 as (mul this this) through sift (gt 50) through sum
 ```
 
 compiles with `w_mul_e`, `w_gt_e` and `w_add_e` — an integer multiply, a
@@ -687,7 +737,7 @@ costs what a loop costs:
 total 0 acc is acc
 total n acc is total (sub n 1) (add acc n)
 
-total 100000000 0
+total 100_000_000 0
 ```
 
 runs in 0.34 s in one stack frame. Before this, a five-million-step count
@@ -708,19 +758,15 @@ would have cost every call an allocation whether it needed one or not.
 | [docs/tutorial.md](docs/tutorial.md) | learn the language, from `Source` to two solved puzzles |
 | [docs/plain.md](docs/plain.md) | what every verb does in plain words, each with an example and what it prints |
 | [docs/games.md](docs/games.md) | build a terminal game with `daes daemar`, a piece at a time |
-| [docs/verbs.md](docs/verbs.md) | all 279 verbs with types, generated from the prelude |
-| `weave docs` | the same vocabulary as a page on localhost, with search |
+| [docs/verbs.md](docs/verbs.md) | all 294 verbs with types, generated from the prelude |
+| `weave docs` | all of the above as a site on localhost, every example live and traced |
 | [docs/performance.md](docs/performance.md) | Weave against Go, raw and on Advent of Code 2024 |
-| [docs/nixvim.md](docs/nixvim.md) | grammar, LSP, formatter and plugin in one nixvim block |
+| [docs/editors.md](docs/editors.md) | VS Code and Neovim: setting either up, and what each does |
+| [docs/walkthroughs/](docs/walkthroughs) | five puzzles solved a step at a time |
 | [SPEC.md](SPEC.md) | the language design, and why each piece is the way it is |
 
 The reference is generated by `make docs`, and a test fails if it is stale, so
-a verb cannot be added without being documented. `weave docs` builds the same
-thing as one self-contained page — no font, no script, no stylesheet fetched
-from anywhere — with search over every name, signature and description at once.
-There each name carries a second description written for someone who already
-writes Weave: every verb explained by other verbs and every type by other
-types, which is a poor introduction and a good reference. Every ` ```weave ` block in
+a verb cannot be added without being documented. Every ` ```weave ` block in
 every one of these files is compiled by the test suite, and where a block shows
 its output, that output is checked — the examples cannot rot.
 

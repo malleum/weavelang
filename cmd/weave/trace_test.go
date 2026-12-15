@@ -263,9 +263,13 @@ func TestTheOverMemoryExitCodeMatchesTheRuntime(t *testing.T) {
 	if !ok {
 		t.Fatal("the runtime has no weave.h")
 	}
-	want := fmt.Sprintf("#define W_EXIT_OVER_MEMORY %d", wOverMemory)
-	if !strings.Contains(string(header), want) {
-		t.Errorf("weave.h does not say %q, so the tracer would read an exit as an ordinary failure", want)
+	for _, want := range []string{
+		fmt.Sprintf("#define W_EXIT_OVER_MEMORY %d", wOverMemory),
+		fmt.Sprintf("#define W_EXIT_STACK %d", wStack),
+	} {
+		if !strings.Contains(string(header), want) {
+			t.Errorf("weave.h does not say %q, so the tracer would read an exit as an ordinary failure", want)
+		}
 	}
 }
 

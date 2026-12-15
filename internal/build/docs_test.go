@@ -28,6 +28,13 @@ func TestDocumentationExamplesRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The walkthroughs are the site's hands-on tutorials: every step is a
+	// program with its input, and the page shows what it prints.
+	walks, err := filepath.Glob(filepath.Join("..", "..", "docs", "walkthroughs", "*.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	docs = append(docs, walks...)
 	// SPEC.md and README.md sit at the root rather than in docs/, and SPEC.md
 	// was outside this check for long enough to grow examples that no longer
 	// printed what they said. The whole point is that a reader cannot tell which
@@ -96,7 +103,7 @@ func checkBlock(t *testing.T, doc string, b mdblock.Block) {
 	cmd := exec.Command(res.Executable)
 	var out bytes.Buffer
 	cmd.Stdout = &out
-	cmd.Stdin = strings.NewReader("")
+	cmd.Stdin = strings.NewReader(b.Input)
 	if err := cmd.Run(); err != nil {
 		t.Fatalf("%s failed to run: %v", name, err)
 	}

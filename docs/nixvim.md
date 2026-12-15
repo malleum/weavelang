@@ -76,6 +76,16 @@ That is the whole thing. Opening a `.weave` file now gives you highlighting,
 diagnostics as you type, hover, completion, signature help, and each
 definition's value at the end of its line.
 
+Completion also answers to the names other languages use: type `map` and it
+offers `map → bend`, type `filter` and it offers `filter → sift`, and accepting
+one writes the Weave verb. A name like that left in the file is underlined with
+a hint saying which verb was meant, and a quick fix replaces it — bind
+`vim.lsp.buf.code_action` to a key if you have not already:
+
+```lua
+vim.keymap.set("n", "<leader>ca", vim.lsp.buf.code_action, { desc = "LSP: code action" })
+```
+
 ## Formatting
 
 `weave lsp` implements `textDocument/formatting`, so **the language server is
@@ -152,15 +162,21 @@ Nothing to configure: `extraPlugins = [ weave.weave-nvim ]` above is enough.
 ## Tracing, more precisely
 
 `require("weave").setup()` turns on the ghost text for every Weave buffer and
-re-runs it on write. It runs `weave trace` over the buffer with **the largest
-file in the program's own directory** on stdin, which for Advent of Code is
-always the real input rather than the sample you pasted in.
+re-runs it on write. It runs `weave trace` over the buffer with **`./in`** on
+stdin, the file of that name beside the program. `:WeaveInputToggle` swaps that
+for the sample you pasted in — `./test`, or `./test.txt` — and back. `K` on
+any word, `through` and `ward` included, opens its card with an example, and
+`:WeaveDocToggle` shows or hides that window (`<localleader>k` with
+`keymaps = true`); `:WeaveDoc` alone is the puzzle cheat sheet, with the
+keys that are set listed at its top.
 
 ```lua
 require("weave").setup({
   auto = false,             -- do not start until :WeaveTrace
   on_save = true,
-  input_patterns = { "*.txt", "*.in", "*.input", "input*" },
+  input = "in",
+  test_inputs = { "test", "test.txt" },
+  input_patterns = { "*.txt", "*.in", "*.input", "input*" },  -- only where there is no `in`
   timeout_ms = 5000,
   prefix = "  = ",
   highlight = "WeaveTrace", -- links to Comment unless you set it

@@ -1,0 +1,44 @@
+# 2023 day 5: If You Give A Seed A Fertilizer. Seeds, then a chain of maps.
+
+parts is Source through blocks
+
+seeds is parts through first else "" through earths
+
+# A map is a Thread of (destination, source, length).
+maps is
+  parts
+    through drop 1
+    as
+      (this
+        through lines
+        through drop 1
+        as earths
+        through glean ([d s n] gives (d, s, n)))
+
+one x m is
+  ward m through seek ((d, s, n) gives and (gte s x) (lt (add s n) x))
+    Held (d, s, n) gives add d (sub x s)
+    _ gives x
+
+located x is maps through braid one x
+
+# Ranges are inclusive (lo, hi). Each map cuts a range into the piece it moves
+# and the pieces it leaves, and carries on with what is left.
+moved m r is
+  ward m through seek ((d, s, n) gives overlaps (s, add s (dec n)) r)
+    Held (d, s, n) gives
+      weave (lo, hi) is r
+      weave (a, b) is overlapping (s, add s (dec n)) r else r
+      weave rest is [(lo, dec a) (inc b, hi)] through sift (lte latter former)
+      [(add d (sub a s), add d (sub b s))]
+        through weld (rest through spill (moved m))
+    _ gives [r]
+
+through_all rs is
+  maps through braid (acc m gives acc through spill (moved m)) rs
+
+ranges is seeds through chunk 2 through glean ([s n] gives (s, add s (dec n)))
+
+[seeds as located through low else 0, ranges through through_all as (former) through low else 0]
+  as air
+  through join "\n"

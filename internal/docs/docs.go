@@ -1,16 +1,10 @@
-// Package docs builds Weave's reference as a page: every verb, every
-// constructor, every keyword, with its type, and a search over the lot.
+// Package docs is Weave's documentation: the model of every verb, type and
+// keyword (Build), the cards `weave doc` and the editors show, and the site
+// `weave docs` serves (site.go) — the tutorial, walkthroughs, guides and a
+// reference in which every example runs.
 //
-// It is deliberately a poor introduction and a good reference. Everything a
-// verb is compared to is another Weave verb, everything a type is explained by
-// is another Weave type, and the words are the ones the language is named out
-// of. Someone who has not written Weave will not learn it here. Someone who
-// has will find the signature they came for in one keystroke, which is what a
-// reference is for.
-//
-// The page is one file with nothing fetched from anywhere, so it works with
-// the network off and keeps working when whatever it would have fetched stops
-// existing. `weave docs` serves it; `weave docs -o page.html` writes it out.
+// Nothing on the site is fetched from anywhere, so it works with the network
+// off and keeps working when whatever it would have fetched stops existing.
 package docs
 
 import (
@@ -26,9 +20,6 @@ import (
 	"github.com/malleum/weave/internal/token"
 )
 
-//go:embed page.html
-var pageTemplate string
-
 // Verb is one entry as the page needs it.
 type Verb struct {
 	Name  string
@@ -39,6 +30,8 @@ type Verb struct {
 	Doc   string
 	Gloss string
 	Group string
+	// Aka is what the verb is called in other languages; see prelude.Elsewhere.
+	Aka string
 	// Search is everything a query is matched against, lower-cased once here
 	// rather than on every keystroke.
 	Search string
@@ -84,6 +77,7 @@ type Page struct {
 	Groups []Group
 	Shapes []Shape
 	Words  []Word
+	Forms  []Word
 	Talent []Word
 }
 
@@ -103,9 +97,10 @@ func Build() Page {
 				Doc:   e.Doc,
 				Gloss: glossOf(e.Name, e.Group),
 				Group: e.Group,
+				Aka:   prelude.Elsewhere[e.Name],
 			}
 			v.Search = strings.ToLower(strings.Join(
-				[]string{v.Name, v.Sig, v.Where, v.Doc, v.Gloss, v.Group}, " "))
+				[]string{v.Name, v.Sig, v.Where, v.Doc, v.Gloss, v.Group, v.Aka}, " "))
 			grp.Verbs = append(grp.Verbs, v)
 			p.Count++
 		}
@@ -121,9 +116,10 @@ func Build() Page {
 			v := Verb{
 				Name: e.Name, Sig: e.Sig, Where: e.Where, Doc: e.Doc,
 				Gloss: glossOf(e.Name, e.Group), Group: e.Group,
+				Aka: prelude.Elsewhere[e.Name],
 			}
 			v.Search = strings.ToLower(strings.Join(
-				[]string{v.Name, v.Sig, v.Where, v.Doc, v.Gloss, v.Group}, " "))
+				[]string{v.Name, v.Sig, v.Where, v.Doc, v.Gloss, v.Group, v.Aka}, " "))
 			grp.Verbs = append(grp.Verbs, v)
 		}
 		p.Groups = append(p.Groups, grp)
@@ -131,24 +127,9 @@ func Build() Page {
 
 	p.Shapes = shapes()
 	p.Words = words()
+	p.Forms = searchable(forms)
 	p.Talent = talents()
 	return p
-}
-
-// Render writes the page as one self-contained file.
-func Render() (string, error) {
-	t, err := template.New("page").Funcs(template.FuncMap{
-		"sig":   renderSig,
-		"prose": renderProse,
-	}).Parse(pageTemplate)
-	if err != nil {
-		return "", err
-	}
-	var b strings.Builder
-	if err := t.Execute(&b, Build()); err != nil {
-		return "", err
-	}
-	return b.String(), nil
 }
 
 // renderSig marks up a signature so the types in it stand out from the arrows
@@ -239,6 +220,14 @@ func words() []Word {
 	for _, w := range keywords {
 		w.Search = strings.ToLower(w.Name + " " + w.Means + " " + w.Gloss)
 		out = append(out, w)
+	}
+	return out
+}
+
+func searchable(ws []Word) []Word {
+	out := append([]Word(nil), ws...)
+	for i := range out {
+		out[i].Search = strings.ToLower(out[i].Name + " " + out[i].Means + " " + out[i].Gloss)
 	}
 	return out
 }
