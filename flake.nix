@@ -33,6 +33,10 @@
 
           nativeBuildInputs = [ pkgs.makeWrapper ];
 
+          # The docs-server tests compile and run programs, which needs the
+          # same C compiler the installed wrapper pins.
+          nativeCheckInputs = [ pkgs.clang ];
+
           # `weave build` shells out to a C compiler, so pin clang onto the
           # wrapper's PATH rather than trusting whatever the user happens to
           # have installed.
