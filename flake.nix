@@ -72,6 +72,66 @@
           meta.description = "Weave in Neovim: every definition's value beside its line";
         };
 
+        # The VS Code extension, laid out the way nixpkgs lays out every other
+        # one (share/vscode/extensions/<id>), so `vscode-with-extensions` and
+        # home-manager's `programs.vscode` can take it. See docs/editors.md.
+        #
+        # Only the extension's runtime dependencies are fetched: the lock is
+        # read by importNpmLock, which needs no hash kept in step with it, and
+        # its dev entries (the test harness and the packager) are dropped.
+        # `weave.path` defaults to this flake's compiler, which brings clang
+        # with it, so nothing has to be on PATH.
+        vscode-weave =
+          let
+            lib = nixpkgs.lib;
+            root = ./editors/vscode;
+            package = lib.importJSON (root + "/package.json");
+            lock = lib.importJSON (root + "/package-lock.json");
+          in
+          pkgs.vscode-utils.buildVscodeExtension {
+            pname = "weave";
+            version = package.version;
+            vscodeExtPublisher = package.publisher;
+            vscodeExtName = package.name;
+            vscodeExtUniqueId = "${package.publisher}.${package.name}";
+
+            src = lib.fileset.toSource {
+              inherit root;
+              fileset = lib.fileset.unions (map (p: root + "/${p}") [
+                "package.json"
+                "package-lock.json"
+                "README.md"
+                "language-configuration.json"
+                "src"
+                "syntaxes"
+                "snippets"
+                "data"
+                "media"
+              ]);
+            };
+            sourceRoot = "source";
+
+            npmDeps = pkgs.importNpmLock {
+              package = removeAttrs package [ "devDependencies" ];
+              packageLock = lock // {
+                packages = lib.filterAttrs (_: p: !(p.dev or false))
+                  (lock.packages // { "" = removeAttrs lock.packages."" [ "devDependencies" ]; });
+              };
+            };
+            npmFlags = [ "--omit=dev" ];
+            nativeBuildInputs = [ pkgs.nodejs pkgs.importNpmLock.npmConfigHook ];
+
+            postPatch = ''
+              substituteInPlace package.json \
+                --replace-fail '"default": "weave",' '"default": "${weave}/bin/weave",'
+            '';
+
+            meta = {
+              description = "Weave in VS Code: errors, every line's value, run and test, Advent of Code";
+              license = nixpkgs.lib.licenses.mit;
+            };
+          };
+
         # Everything mvim (github:malleum/nixos, mvim/) needs for Weave, shaped
         # like a runtimepath directory: the plugin, the grammar under the name
         # neovim looks it up by, and a server config. Named on $MVIM_RTP by the
@@ -176,7 +236,7 @@
       });
 
       checks = forAllSystems (system: pkgs: {
-        inherit (self.packages.${system}) weave tree-sitter-weave weave-nvim mvim-weave;
+        inherit (self.packages.${system}) weave tree-sitter-weave weave-nvim mvim-weave vscode-weave;
 
         tests = pkgs.stdenv.mkDerivation {
           name = "weave-tests";

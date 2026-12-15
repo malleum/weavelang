@@ -793,6 +793,7 @@ With Nix:
 
 ```sh
 nix build          # -> result/bin/weave, with clang on its PATH
+nix build .#vscode-weave  # the VS Code extension; docs/editors.md installs it on NixOS
 nix develop        # dev shell: go, gopls, staticcheck, clang
 nix flake check    # builds the compiler and runs the tests
 ```

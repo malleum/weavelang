@@ -32,10 +32,12 @@ On a Mac, `Ctrl+Alt` is `Cmd+Alt`.
 2. Install this extension from `weave.vsix`: **Extensions → … → Install from
    VSIX…**, or `code --install-extension weave.vsix`. To build the file:
    `make vscode` in the weave repository (needs Node.js 18+).
-3. For Advent of Code, run **Advent of Code: Set the Session Cookie…** once.
+3. On NixOS, use the flake instead: it builds `weave` and this extension
+   (`vscode-weave`), already pointed at each other. The guide below shows how.
+4. For Advent of Code, run **Advent of Code: Set the Session Cookie…** once.
 
-The full guide, with Windows (WSL), every command and every setting, is
-[docs/editors.md](https://github.com/malleum/weave/blob/main/docs/editors.md).
+The full guide, with Windows (WSL), NixOS, every command and every setting, is
+[docs/editors.md](https://github.com/malleum/weavelang/blob/main/docs/editors.md).
 
 ## Developing the extension
 

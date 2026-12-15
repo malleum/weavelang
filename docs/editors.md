@@ -6,6 +6,7 @@ beside each line. That means you need `weave` itself first, and that the
 editor and `weave check` always agree.
 
 - [Install weave](#install-weave)
+- [NixOS](#nixos): weave and the VS Code extension from the flake
 - [VS Code](#vs-code): [install](#install-the-extension),
   [first program](#a-first-program), [what it does](#what-it-does),
   [Advent of Code](#advent-of-code), [settings](#settings),
@@ -21,12 +22,12 @@ You need **Go 1.24 or newer** and **clang**.
 | macOS | `xcode-select --install` gives you clang. Get Go from <https://go.dev/dl/> or with `brew install go`. |
 | Linux | `sudo apt install clang` (or your distribution's package). If the packaged Go is older than 1.24, get Go from <https://go.dev/dl/>. |
 | Windows | Use WSL: `wsl --install` in PowerShell, then follow the Linux steps inside Ubuntu. Weave is built and tested on Linux and macOS. |
-| Nix | `nix build` builds the compiler into `result/`, with clang on its PATH. |
+| NixOS, or Nix | Use the flake instead, for weave and the extension: see [NixOS](#nixos). |
 
 Then build weave and put it on your `PATH`:
 
 ```sh
-git clone https://github.com/malleum/weave
+git clone https://github.com/malleum/weavelang weave
 cd weave
 make build                        # -> bin/weave
 sudo cp bin/weave /usr/local/bin/ # or: export PATH="$PWD/bin:$PATH" in your shell's rc file
@@ -52,6 +53,87 @@ $ printf '3\n1\n4\n1\n5\n' | weave run first.weave
 
 The first answer is the sum. The second counts how often a number is bigger
 than the one before it.
+
+## NixOS
+
+The repository is a flake, and it builds both halves:
+
+- `weave`, the compiler, with clang wrapped in, so nothing else has to be
+  installed;
+- `vscode-weave`, the VS Code extension, already pointed at that compiler, so
+  there is no setting to make.
+
+**To try weave first**, without installing anything:
+
+```sh
+nix run github:malleum/weavelang -- version
+nix shell github:malleum/weavelang   # a shell with weave on PATH
+```
+
+**In your system configuration**, add the flake as an input, and pass
+`inputs` to your modules (`specialArgs = { inherit inputs; };`):
+
+```nix
+# flake.nix
+inputs.weave.url = "github:malleum/weavelang";
+```
+
+Then install the compiler and a VS Code that has the extension:
+
+```nix
+# configuration.nix
+{ pkgs, inputs, ... }:
+
+let
+  weave = inputs.weave.packages.${pkgs.stdenv.hostPlatform.system};
+in
+{
+  environment.systemPackages = [
+    weave.weave
+    (pkgs.vscode-with-extensions.override {
+      vscodeExtensions = [ weave.vscode-weave ];
+    })
+  ];
+
+  # VS Code itself is unfree. Not needed for VSCodium.
+  nixpkgs.config.allowUnfree = true;
+}
+```
+
+For VSCodium, add `vscode = pkgs.vscodium;` inside the override.
+`vscode-with-extensions` fixes the set of extensions, so put any others in the
+same list, from `pkgs.vscode-extensions`.
+
+**With home-manager**, other extensions can still be installed from the
+Marketplace as usual:
+
+```nix
+# home.nix
+{ pkgs, inputs, ... }:
+
+let
+  weave = inputs.weave.packages.${pkgs.stdenv.hostPlatform.system};
+in
+{
+  home.packages = [ weave.weave ];
+
+  programs.vscode = {
+    enable = true;
+    profiles.default.extensions = [ weave.vscode-weave ];
+    # home-manager before 25.05: extensions = [ weave.vscode-weave ];
+  };
+}
+```
+
+Rebuild (`sudo nixos-rebuild switch` or `home-manager switch`), and open a
+`.weave` file. **To update**, run `nix flake update weave` in your
+configuration and rebuild.
+
+**Without touching your configuration**, the `.vsix` works on NixOS too, with
+VS Code from nixpkgs. Put weave on your `PATH` with
+`nix profile install github:malleum/weavelang`, then install `weave.vsix` as
+below. To build the `.vsix` yourself, `nix develop` in a clone gives Go, clang
+and Node.js, and `make vscode` does the rest.
 
 ## VS Code
 
@@ -86,7 +168,8 @@ Open your folder from inside WSL (`code .` in the Ubuntu shell), then install
 shell, or use **Install from VSIX…** while the window is connected to WSL. The
 extension runs in WSL, next to the compiler.
 
-If `weave` is on your `PATH`, there is nothing to set up. If it is not, set
+If `weave` is on your `PATH`, or the extension came from the flake, there is
+nothing to set up. If it is not, set
 **`weave.path`** to the binary's full path (Settings, search for *weave path*),
 which is the file `make build` made in your weave checkout.
 
